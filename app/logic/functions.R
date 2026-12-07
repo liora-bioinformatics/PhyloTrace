@@ -3,7 +3,6 @@
 # Shared UI component generators and helper utilities for Shiny modules.
 
 box::use(
-  shiny[div, actionButton, icon, tagList],
   bslib[
     as_fill_carrier,
     card,
@@ -12,6 +11,9 @@ box::use(
     value_box,
     value_box_theme
   ],
+  jsonlite[toJSON],
+  shiny[actionButton, div, icon, p, tagList],
+  shinyjs[runjs],
 )
 
 #' Build a Vertical Sidebar Menu of Action Buttons
@@ -113,4 +115,67 @@ render_info <- function(output) {
     output,
     "' UI"
   )
+}
+
+# The spinner and message the table loading overlays centre.
+loading_inner <- function(label) {
+  div(
+    class = "loci-loading-inner",
+    div(class = "loci-spinner"),
+    p(label, class = "loci-loading_text")
+  )
+}
+
+#' Table Loading Overlay
+#'
+#' @description A dark overlay with a spinner and a message, laid over a
+#'   DataTable until its first draw. Positioned absolutely against the nearest
+#'   positioned ancestor, so it never disturbs the table's fill layout.
+#'
+#' @param label Character loading message.
+#' @return A `div.loci-table-loading`.
+#' @export
+table_loading <- function(label) {
+  div(class = "loci-table-loading", loading_inner(label))
+}
+
+#' Color a Nucleotide Sequence
+#'
+#' Wraps each run of one nucleotide in a span so the sequence viewers can color
+#' it via SCSS; a run takes one element instead of one per base.
+#'
+#' @param sequence Character scalar nucleotide sequence.
+#' @return Character scalar of HTML markup.
+#' @export
+color_sequence <- function(sequence) {
+  sequence <- gsub("(A+)", "<span class='base-a'>\\1</span>", sequence, perl = TRUE)
+  sequence <- gsub("(T+)", "<span class='base-t'>\\1</span>", sequence, perl = TRUE)
+  sequence <- gsub("(G+)", "<span class='base-g'>\\1</span>", sequence, perl = TRUE)
+  sequence <- gsub("(C+)", "<span class='base-c'>\\1</span>", sequence, perl = TRUE)
+  sequence
+}
+
+#' Copy Text to the Clipboard
+#'
+#' Pushes text to the client-side clipboard of the current session.
+#'
+#' @param text Character scalar to copy.
+#' @param confirm_input Optional namespaced input id. When given, the browser sets it
+#'   once the clipboard write has succeeded, so an observer can confirm the copy; a
+#'   refused write (e.g. no clipboard permission) leaves it untouched.
+#' @export
+copy_to_clipboard <- function(text, confirm_input = NULL) {
+  confirm <- if (is.null(confirm_input)) {
+    ""
+  } else {
+    sprintf(
+      ".then(function() { Shiny.setInputValue(%s, Date.now(), {priority: 'event'}); })",
+      toJSON(confirm_input, auto_unbox = TRUE)
+    )
+  }
+  runjs(sprintf(
+    "navigator.clipboard.writeText(%s)%s;",
+    toJSON(text, auto_unbox = TRUE),
+    confirm
+  ))
 }

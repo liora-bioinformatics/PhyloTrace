@@ -11,6 +11,7 @@ box::use(
     expect_lt,
     expect_lte,
     expect_named,
+    expect_null,
     expect_true,
     test_that,
   ],
@@ -805,35 +806,142 @@ test_that("the legend accounts for the isolates no cluster claimed", {
   expect_false(any(grepl("Unclustered", labels())))
 })
 
-test_that("a legend too long to draw is capped and says how much it left out", {
-  layer <- list(
-    title = "Country",
-    levels = paste("Country", 1:46),
-    colors = stats::setNames(rep("#123456", 46), paste("Country", 1:46)),
-    shapes = stats::setNames(rep("dot", 46), paste("Country", 1:46))
+# A mapping layer's legend record: `n` levels named "<title> <i>", each met
+# `counts` times on the drawing (the most frequent first unless told otherwise).
+legend_layer <- function(title, n, counts = rev(seq_len(n)), width = 0L) {
+  lev <- paste(strrep("x", width), title, seq_len(n))
+  list(
+    title = title,
+    levels = lev,
+    counts = setNames(as.integer(counts), lev),
+    colors = setNames(rep("#123456", n), lev),
+    shapes = setNames(rep("dot", n), lev)
   )
-  items <- mst_plot$mst_legend_items(list(layer))
-  keys <- Filter(function(i) identical(i$kind, "key"), items)
-  expect_identical(length(keys), as.integer(impl$MST_LEGEND_MAX_KEYS))
-  expect_true(grepl(
-    "\\+ 22 more",
-    items[[length(items)]]$label
-  ))
+}
+
+legend_keys <- function(items) {
+  vapply(
+    Filter(function(i) identical(i$kind, "key"), items),
+    function(i) i$label,
+    character(1)
+  )
+}
+
+legend_labels <- function(items) vapply(items, function(i) i$label, character(1))
+
+test_that("a mapped variable's level counts follow the drawn isolates", {
+  vals <- mst_plot$mst_node_values(c("a", "b\nc", "e"), demo_meta(), "country")
+  expect_identical(
+    vals$counts[c("Kenya", "Peru", "Not recorded")],
+    c(Kenya = 2L, Peru = 1L, `Not recorded` = 1L)
+  )
+  # Chile is a level of the column but on no drawn node.
+  expect_identical(vals$counts[["Chile"]], 0L)
 })
 
-test_that("two mapped variables share the key budget instead of doubling it", {
-  wide <- function(title, n) {
-    lev <- paste(title, seq_len(n))
-    list(title = title, levels = lev,
-         colors = stats::setNames(rep("#123456", n), lev),
-         shapes = stats::setNames(rep("dot", n), lev))
-  }
-  items <- mst_plot$mst_legend_items(list(wide("A", 40), wide("B", 40)))
-  keys <- Filter(function(i) identical(i$kind, "key"), items)
-  expect_true(length(keys) <= impl$MST_LEGEND_MAX_KEYS)
-  # And each section still says something: a legend of one key per variable
-  # would be no legend at all.
-  expect_true(length(keys) >= 2L * impl$MST_LEGEND_MIN_KEYS)
+test_that("the legend's items list every key; the layout decides how many fit", {
+  items <- mst_plot$mst_legend_items(list(legend_layer("Country", 46)))
+  expect_identical(length(legend_keys(items)), 46L)
+})
+
+test_that("a long legend wraps into columns before its type shrinks (L1)", {
+  items <- mst_plot$mst_legend_items(list(legend_layer("Host", 12)))
+  # 13 entries; one column at 16px holds 9 of them on a 300px-high canvas.
+  geom <- mst_plot$mst_legend_layout(items, c(900, 300))
+  expect_identical(geom$font_size, impl$MST_LEGEND_FONT_PX)
+  expect_identical(geom$ncol, 2L)
+  expect_true(geom$complete)
+  expect_identical(length(legend_keys(geom$items)), 12L)
+  # Never more than the wrap allows, however short the canvas.
+  short <- mst_plot$mst_legend_layout(items, c(900, 200))
+  expect_lte(short$ncol, impl$MST_LEGEND_WRAP_MAX)
+})
+
+test_that("a legend too wide to wrap shrinks its type before any key is cut", {
+  # Labels long enough that the width holds one column at any size.
+  items <- mst_plot$mst_legend_items(list(legend_layer("Host", 14, width = 24L)))
+  geom <- mst_plot$mst_legend_layout(items, c(900, 360))
+  expect_identical(geom$ncol, 1L)
+  expect_lt(geom$font_size, impl$MST_LEGEND_FONT_PX)
+  expect_gte(geom$font_size, impl$MST_LEGEND_FONT_MIN_PX)
+  expect_true(geom$complete)
+  expect_identical(length(legend_keys(geom$items)), 14L)
+})
+
+test_that("keys are cut only at the floor, least frequent first, and say so", {
+  layer <- legend_layer("Host", 14, counts = c(1, 9, 2, 8, 3, 7, 4, 6, 5, 10:14),
+                        width = 24L)
+  # The value nobody recorded keeps its key however rare: its grey cannot be
+  # guessed from the others.
+  layer$levels[[1]] <- "Not recorded"
+  names(layer$counts)[[1]] <- "Not recorded"
+  items <- mst_plot$mst_legend_items(list(layer))
+  geom <- mst_plot$mst_legend_layout(items, c(900, 250))
+  expect_identical(geom$font_size, impl$MST_LEGEND_FONT_MIN_PX)
+  expect_false(geom$complete)
+  kept <- legend_keys(geom$items)
+  # The room the canvas has, not a fixed budget: header, keys and the note.
+  per_col <- floor(250 * impl$MST_LEGEND_HEIGHT_SHARE /
+                     round(impl$MST_LEGEND_FONT_MIN_PX * impl$MST_LEGEND_ROW_EM))
+  expect_identical(length(geom$items), as.integer(per_col))
+  expect_identical(kept[[1]], "Not recorded")
+  # The rest are the most frequent, in the scale's own order.
+  others <- layer$levels[-1]
+  top <- others[sort(order(-layer$counts[-1])[seq_len(length(kept) - 1L)])]
+  expect_identical(kept[-1], top)
+  last <- geom$items[[length(geom$items)]]
+  expect_identical(last$kind, "note")
+  expect_identical(last$label, sprintf("+ %d more", 14L - length(kept)))
+})
+
+test_that("a mapped variable lists at most LEGEND_FULL_MAX keys, room or not (L2)", {
+  items <- mst_plot$mst_legend_items(list(legend_layer("Country", 46)))
+  geom <- mst_plot$mst_legend_layout(items, c(4000, 4000))
+  expect_identical(length(legend_keys(geom$items)), 18L)
+  expect_identical(legend_labels(geom$items)[[length(geom$items)]], "+ 28 more")
+  # A legend under the cap is left whole.
+  whole <- mst_plot$mst_legend_items(list(legend_layer("Host", 18)))
+  expect_identical(
+    length(legend_keys(mst_plot$mst_legend_layout(whole, c(4000, 4000))$items)),
+    18L
+  )
+})
+
+test_that("two mapped variables share the room instead of doubling it", {
+  items <- mst_plot$mst_legend_items(
+    list(legend_layer("A", 40, width = 24L), legend_layer("B", 40, width = 24L))
+  )
+  geom <- mst_plot$mst_legend_layout(items, c(900, 600))
+  per_col <- floor(600 * impl$MST_LEGEND_HEIGHT_SHARE / round(geom$font_size * 1.9))
+  expect_lte(length(geom$items), per_col * geom$ncol)
+  labels <- legend_keys(geom$items)
+  # Each section still says something: one key per variable is no legend.
+  expect_gte(sum(grepl(" A ", labels)), 4L)
+  expect_gte(sum(grepl(" B ", labels)), 4L)
+  expect_identical(sum(grepl("^\\+ \\d+ more$", legend_labels(geom$items))), 2L)
+})
+
+test_that("a trimmed cluster section keeps the largest and the unclustered note", {
+  n <- 30L
+  clusters <- data.frame(
+    cluster = sprintf("Cluster %d", seq_len(n)),
+    nodes = rep(2L, n),
+    isolates = rev(seq_len(n)) + 1L,
+    stringsAsFactors = FALSE
+  )
+  items <- mst_plot$mst_legend_items(
+    clusters = clusters,
+    cluster_colors = setNames(rep("#111111", n), clusters$cluster),
+    threshold = 5,
+    unclustered = 3
+  )
+  geom <- mst_plot$mst_legend_layout(items, c(900, 300))
+  labels <- legend_labels(geom$items)
+  expect_identical(labels[[length(labels)]], "Unclustered \u2013 3 isolates")
+  expect_true(grepl("^\\+ \\d+ more$", labels[[length(labels) - 1L]]))
+  # Clusters come ordered by size, so the kept ones are the head of the list.
+  kept <- legend_keys(geom$items)
+  expect_identical(sub(" \u2013.*", "", kept), clusters$cluster[seq_along(kept)])
 })
 
 test_that("the legend gains columns and loses type size as it grows", {
@@ -907,6 +1015,15 @@ test_that("frames carry a laid-out, crossing-free drawing", {
   expect_identical(real$edges$dashes, c(FALSE, FALSE, TRUE, FALSE))
   # Nothing is mapped, so the cheap native shapes are used.
   expect_false(fr$custom)
+})
+
+test_that("frames report the clusters at the threshold even with the regions hidden", {
+  fr <- mst_plot$mst_frames(demo_graph(), demo_meta(), base_opts(show_clusters = FALSE))
+  expect_null(fr$clusters)
+  expect_identical(nrow(fr$cluster_table), 1L)
+  # Four nodes, five isolates: the far branch (400 alleles) stays outside.
+  expect_identical(fr$cluster_table$nodes, 4L)
+  expect_identical(fr$cluster_table$isolates, 5L)
 })
 
 test_that("no branch is drawn exactly level, where vis-network loses its label", {
@@ -1024,10 +1141,13 @@ test_that("the region is one path at the fixed opacity", {
   ))
   expect_equal(impl$MST_CLUSTER_OPACITY, 0.77)
   # One beginPath and one fill per region: a fill per disc and capsule is what
-  # made a translucent region composite into a patchwork. The second fill is the
-  # cut around the nodes in no cluster, which runs once for all of them.
-  fills <- lengths(regmatches(hook, gregexpr("ctx.fill()", hook, fixed = TRUE)))
-  expect_identical(fills, 2L)
+  # made a translucent region composite into a patchwork. The cut around the
+  # nodes in no cluster is a single fill of its own, run once for all of them.
+  count <- function(js, what) {
+    lengths(regmatches(js, gregexpr(what, js, fixed = TRUE)))
+  }
+  expect_identical(count(hook, "c.fillStyle=b.c;c.fill()"), 1L)
+  expect_identical(count(hook, "ctx.fill()"), 1L)
   bare <- mst_plot$build_mst_visnetwork(
     demo_graph(),
     demo_meta(),
@@ -1039,10 +1159,55 @@ test_that("the region is one path at the fixed opacity", {
     )
   )$x$events$beforeDrawing
   # Nothing outside the cluster, nothing to cut.
-  expect_identical(
-    lengths(regmatches(bare, gregexpr("ctx.fill()", bare, fixed = TRUE))),
-    1L
+  expect_identical(count(bare, "ctx.fill()"), 0L)
+})
+
+test_that("an outlined cluster is stroked in the edge colour, not filled", {
+  opts <- base_opts(
+    show_clusters = TRUE, cluster_threshold = 5, cluster_style = "outline",
+    edge_color = "#123456"
   )
+  fr <- mst_plot$mst_frames(demo_graph(), demo_meta(), opts)
+  expect_true(length(fr$blobs) > 0L)
+  expect_true(all(fr$cluster_colors == "#123456"))
+  keys <- Filter(function(i) identical(i$kind, "key"), fr$legend)
+  expect_true(all(vapply(keys, function(k) k$shape, "") == "outline"))
+  hook <- mst_plot$build_mst_visnetwork(
+    demo_graph(), demo_meta(), opts, fr
+  )$x$events$beforeDrawing
+  expect_true(grepl(
+    paste0("var OW=", impl$MST_CLUSTER_OUTLINE_WIDTH, ";"),
+    hook,
+    fixed = TRUE
+  ))
+  expect_true(grepl('"c":"#123456"', hook, fixed = TRUE))
+  filled <- mst_plot$build_mst_visnetwork(
+    demo_graph(), demo_meta(), base_opts(show_clusters = TRUE, cluster_threshold = 5)
+  )$x$events$beforeDrawing
+  expect_true(grepl("var OW=0;", filled, fixed = TRUE))
+})
+
+test_that("the legend lists only the sections it is asked to", {
+  layer <- list(
+    field = "country", title = "Country", aesthetic = "node_fill",
+    palette = "viridis"
+  )
+  headers <- function(...) {
+    fr <- mst_plot$mst_frames(
+      demo_graph(),
+      demo_meta(),
+      base_opts(
+        show_clusters = TRUE, cluster_threshold = 5, layers = list(layer), ...
+      )
+    )
+    vapply(Filter(function(i) identical(i$kind, "header"), fr$legend), function(i) i$label, "")
+  }
+  both <- headers()
+  expect_true("Country" %in% both)
+  expect_true(any(startsWith(both, "Clusters")))
+  expect_false(any(startsWith(headers(legend_clusters = FALSE), "Clusters")))
+  expect_false("Country" %in% headers(legend_layers = FALSE))
+  expect_length(headers(legend_clusters = FALSE, legend_layers = FALSE), 0L)
 })
 
 test_that("a cluster's name is drawn over the graph, not under it", {
@@ -1308,7 +1473,7 @@ test_that("the caption states what the drawing is made of", {
   # both are named rather than one summary.
   expect_match(
     mst_plot$mst_stats_caption(c(1, 2, 1, 1, 1), c(1, 3, 400, 2)),
-    "allelic distance median 2.5, mean 101.5, range 1.400"
+    "branch length median 2.5, mean 101.5, range 1.400 alleles"
   )
   # A tree of one node has no branches to summarise, and no plural either.
   expect_identical(mst_plot$mst_stats_caption(1, numeric(0)), "1 isolate in 1 node.")

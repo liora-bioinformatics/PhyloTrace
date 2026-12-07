@@ -5,7 +5,6 @@
 # notification; the screenshot is taken in JS before the modal covers the page.
 
 box::use(
-  bslib[nav_item],
   later[later],
   shiny[
     actionButton, checkboxInput, div, icon, modalButton, modalDialog,
@@ -20,16 +19,16 @@ box::use(
 #' @export
 ui <- function(id) {
   ns <- NS(id)
-  nav_item(
-    tags$button(
-      id = "report-issue",
-      type = "button",
-      class = "btn btn-default",
-      title = "Report issue / Contact",
-      # report-issue.js posts {kind, message, screenshot} to this input
-      `data-report-input` = ns("report_issue"),
-      icon("life-ring")
-    )
+  # Bare button: main.R places it inside the navbar-utilities cluster.
+  tags$button(
+    id = "report-issue",
+    type = "button",
+    class = "btn btn-default",
+    title = "Report issue / Contact",
+    `aria-label` = "Report issue or contact support",
+    # report-issue.js posts {kind, message, screenshot} to this input
+    `data-report-input` = ns("report_issue"),
+    icon("life-ring")
   )
 }
 

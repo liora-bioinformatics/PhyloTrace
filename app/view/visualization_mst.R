@@ -75,6 +75,7 @@ box::use(
     logic /
     mst_plot[
       MST_CLUSTER_FIELD,
+      MST_CLUSTER_STYLES,
       MST_FIT_DEFAULTS,
       MST_LENGTH_MODES,
       MST_MAX_EDGE_MULT,
@@ -84,18 +85,24 @@ box::use(
       mst_threshold_default,
       save_mst_html,
     ],
-  app / logic / phylo[mst_from_distance],
+  app / logic / phylo[distance_summary, mst_from_distance],
   app /
     logic /
     viz_helpers[
+      PLOT_SETTLE_MS,
       apply_controls,
       collect_input_snapshot,
       control_families,
+      count_label,
+      distance_issue_lines,
+      end_plot_loading,
       field_select,
       granularity_select,
       on_confirmed_reset,
+      plot_loading_overlay,
       reset_button_row,
       scale_select,
+      status_line,
       suitable_scale_categories,
       update_field_select,
       viz_color,
@@ -183,9 +190,12 @@ MST_CONTROLS <- control_families(
     "mst_show_edge_label",
     "mst_background_transparent",
     "mst_show_legend",
+    "mst_legend_clusters",
+    "mst_legend_layers",
     "mst_show_scale_caption"
   ),
   pickers = c(
+    "mst_cluster_style",
     "mst_cluster_col_scale",
     "mst_length_mode",
     "mst_legend_ori"
@@ -216,6 +226,7 @@ MST_CONTROL_DEFAULTS <- c(
   FITTED_DEFAULTS,
   list(
     mst_show_clusters = TRUE,
+    mst_cluster_style = "fill",
     mst_cluster_threshold = THRESHOLD_PLACEHOLDER,
     mst_cluster_col_scale = "turbo",
     mst_collapse_threshold = 0,
@@ -225,6 +236,8 @@ MST_CONTROL_DEFAULTS <- c(
     mst_cap_mult = MST_MAX_EDGE_MULT,
     mst_background_transparent = TRUE,
     mst_show_legend = TRUE,
+    mst_legend_clusters = TRUE,
+    mst_legend_layers = TRUE,
     mst_legend_ori = "left",
     mst_show_scale_caption = TRUE,
     mst_text_color = "#000000",
@@ -269,7 +282,14 @@ mst_controls <- function(ns, options_ui = NULL) {
                 # tip would sit over the field.
                 options = list(trigger = "hover")
               ),
-              scale_select(ns, "mst_cluster_col_scale", selected = "turbo"),
+              pickerInput(ns("mst_cluster_style"), "Style", MST_CLUSTER_STYLES),
+              # Greyed out under "Outline", which draws every boundary in the
+              # edge colour.
+              shiny$div(
+                id = ns("mst_cluster_scale_wrap"),
+                class = "mst-cluster-scale",
+                scale_select(ns, "mst_cluster_col_scale", selected = "turbo")
+              ),
             ),
             accordion_panel(
               "Cluster Options",
@@ -512,6 +532,11 @@ mst_controls <- function(ns, options_ui = NULL) {
             "Legend",
             icon = shiny$icon("list"),
             input_switch(ns("mst_show_legend"), "Show legend", TRUE),
+            # Which sections the legend lists; the regions and the mapping are
+            # drawn whether or not they are named here.
+            shiny$tags$label(class = "control-label", "Include"),
+            input_switch(ns("mst_legend_clusters"), "Clusters", TRUE),
+            input_switch(ns("mst_legend_layers"), "Mapped variables", TRUE),
             pickerInput(
               ns("mst_legend_ori"),
               "Position",
@@ -541,8 +566,50 @@ mst_controls <- function(ns, options_ui = NULL) {
   )
 }
 
+#' MST Status for the Setup Sidebar
+#'
+#' The network's summary and any data problems, mounted by
+#' app/view/visualization_plot.R at the bottom of the plot tab's left sidebar.
+#' Rendered by this module's `output$mst_status_ui`.
+#'
+#' @param id The engine's namespaced id, the same one passed to `ui()`.
+#' @return A `uiOutput`.
 #' @export
-ui <- function(id, generate_id, options_ui = NULL) {
+setup_ui <- function(id) {
+  shiny$uiOutput(shiny$NS(id, "mst_status_ui"), class = "map-geocode-status")
+}
+
+# The status lines for a drawn network: the distance matrix's problems first,
+# then how the isolates came out as nodes, the mean pairwise distance and how
+# many clusters the threshold finds. The cluster line counts what the threshold
+# finds, not what is painted, so it stays true with the regions switched off.
+mst_status <- function(fr, dist, threshold, na_handling) {
+  isolates <- sum(fr$counts)
+  n_clusters <- nrow(fr$cluster_table)
+  shiny$tagList(
+    distance_issue_lines(dist, na_handling),
+    status_line(sprintf(
+      "%s in %s",
+      count_label(isolates, "isolate"),
+      count_label(length(fr$counts), "node")
+    )),
+    if (!is.null(dist) && is.finite(dist$mean)) {
+      status_line(sprintf("Mean pairwise distance %s alleles", format(round(dist$mean, 1))))
+    },
+    if (is.finite(threshold %||% NA_real_)) {
+      status_line(
+        if (n_clusters == 0L) {
+          sprintf("No clusters at \u2264 %s alleles", format(threshold))
+        } else {
+          sprintf("%s at \u2264 %s alleles", count_label(n_clusters, "cluster"), format(threshold))
+        }
+      )
+    }
+  )
+}
+
+#' @export
+ui <- function(id, options_ui = NULL) {
   ns <- shiny$NS(id)
 
   layout_sidebar(
@@ -569,37 +636,6 @@ ui <- function(id, generate_id, options_ui = NULL) {
     shinyjs::useShinyjs(),
     # Loads waiter.js so the flower spinner used in the loading overlay is styled.
     waiter::useWaiter(),
-    # Loading overlay: shown the moment Generate (parent namespace) is clicked,
-    # scoped to this engine's own stage id. Cleared by the network's first
-    # completed draw (mst_plot$MST_DRAWN_JS) — there is no stabilization event to
-    # wait for any more, because there is no physics. The timeout is a safety net.
-    shiny$tags$script(
-      shiny$HTML(
-        paste0(
-          "(function(){",
-          "var gen='",
-          generate_id,
-          "';var out='",
-          ns("mst_plot"),
-          "';var stage='",
-          ns("plot_stage"),
-          "';var timer;",
-          "function set(on){var s=document.getElementById(stage);if(!s)return;",
-          # Ignore Generate clicks while this engine's panel is hidden (the
-          # sibling engine is active) — offsetParent is null when display:none.
-          "if(on&&s.offsetParent===null)return;",
-          "s.classList.toggle('is-loading',on);",
-          "if(on){var p=s.querySelector('.viz-plot-prompt');if(p)p.style.display='none';",
-          "clearTimeout(timer);timer=setTimeout(function(){set(false);},45000);}",
-          "else{clearTimeout(timer);}}",
-          "$(document).on('click','#'+gen.replace(/([:.])/g,'\\\\$1'),",
-          "function(){set(true);});",
-          "$(document).on('shiny:error',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "})();"
-        )
-      )
-    ),
     card(
       full_screen = TRUE,
       class = "plot-card",
@@ -613,7 +649,6 @@ server <- function(
   id,
   db_path = shiny$reactive(NULL),
   db_rev = db_events$new_bus(),
-  session_reset = shiny$reactive(0L),
   viz_metadata = shiny$reactive(NULL),
   # Per-column profile of the metadata: declared type, distinct-value count,
   # coverage and group, built once by the coordinator
@@ -843,7 +878,7 @@ server <- function(
           )
         } else {
           sprintf(
-            "%d is this scheme's own complex-type distance (cgMLST.org).",
+            "%d is the complex-type distance published with this scheme.",
             value
           )
         },
@@ -930,6 +965,19 @@ server <- function(
     # after mount is enough; every later change is a live reactive update with
     # the DOM already in place.
     shinyjs::delay(400, shiny$isolate(apply_capping_state()))
+
+    # Grey out the cluster colour scale while clusters are outlined: every
+    # boundary is drawn in the edge colour, so the scale has nothing to colour.
+    apply_cluster_style_state <- function() {
+      shinyjs::toggleClass(
+        id = "mst_cluster_scale_wrap",
+        class = "is-disabled",
+        condition = identical(input$mst_cluster_style, "outline")
+      )
+    }
+    shiny$observe(apply_cluster_style_state())
+    # Same mount race as apply_capping_state() above.
+    shinyjs::delay(400, shiny$isolate(apply_cluster_style_state()))
 
     # Grey out the node colour swatch while a mapping layer owns the fill: a
     # fixed colour loses to the per-node one, so the swatch is genuinely dead.
@@ -1192,6 +1240,10 @@ server <- function(
     # the guarded Generate observer below when MST is the active engine.
     mst_obj <- shiny$reactiveVal(NULL)
 
+    # What the last Generate's distance matrix looked like (see
+    # phylo$distance_summary()), for output$mst_status_ui.
+    distance_status <- shiny$reactiveVal(NULL)
+
     # Fit the controls the data can decide: the length transform (a scheme whose
     # distances span three orders of magnitude cannot be drawn proportionally),
     # the node and font sizes (which follow from the shortest edge), and whether
@@ -1225,7 +1277,7 @@ server <- function(
       fit <- mst_fit_drawing(
         graph,
         shiny$isolate(viz_metadata()),
-        shiny$isolate(mst_opts()),
+        shiny$isolate(opts_source()),
         label_chars = label_chars(graph)
       )
 
@@ -1278,15 +1330,18 @@ server <- function(
 
         populate_metadata_selects()
 
+        distance_status(NULL)
         graph <- tryCatch(
-          mst_from_distance(
-            dist_cache$get(
+          {
+            dist_mat <- dist_cache$get(
               db_path(),
               na_handling(),
               selected_isolates(),
               imported_sets()
             )
-          ),
+            distance_status(distance_summary(dist_mat, selected_isolates()))
+            mst_from_distance(dist_mat)
+          },
           error = function(e) {
             shiny$showNotification(
               paste("MST computation failed:", conditionMessage(e)),
@@ -1300,10 +1355,9 @@ server <- function(
             "Could not build an MST: need at least 2 isolates in the database.",
             type = "warning"
           )
-          # No network will render, so the draw event that normally clears the
-          # loading overlay never fires — hide it now instead of leaving the
-          # spinner up until the 45s client-side safety timeout.
-          shinyjs::removeClass(id = "plot_stage", class = "is-loading")
+          # No network will render, so the draw that normally ends the loading
+          # overlay and the UI hold never comes — end both now.
+          end_plot_loading()
         } else {
           refit_layout(graph)
         }
@@ -1321,7 +1375,7 @@ server <- function(
     # reactiveValues, so merely reading it inside a reactive takes a dependency
     # on it. Without this every browser report of a new size — the first layout
     # pass, a font finishing loading, a scrollbar appearing, a window drag —
-    # invalidates mst_opts(), which rebuilds every frame and pushes it into the
+    # invalidates opts_source(), which rebuilds every frame and pushes it into the
     # network again. The comment here used to claim there was no dependency;
     # there was, and it is a large part of what put three "Rendering mst_plot"
     # lines in the log for a single Generate.
@@ -1337,10 +1391,10 @@ server <- function(
       })
     }
 
-    # Resolved control values, gathered once so the live render, the incremental
-    # update and the HTML export share an identical configuration. Fitted
-    # controls are read from `fitted`, never from `input`.
-    mst_opts <- shiny$reactive(
+    # Resolved control values as the controls hold them now. The fit reads these;
+    # everything drawn reads them through the settle barrier below (`mst_opts`).
+    # Fitted controls are read from `fitted`, never from `input`.
+    opts_source <- shiny$reactive(
       list(
         # Labels.
         show_label = isTRUE(fitted$mst_show_label),
@@ -1371,23 +1425,74 @@ server <- function(
         layers = mst_layers(),
         # Clustering.
         show_clusters = input$mst_show_clusters,
+        cluster_style = input$mst_cluster_style,
         cluster_threshold = fitted$mst_cluster_threshold,
         cluster_col_scale = input$mst_cluster_col_scale,
         cluster_width = fitted$mst_cluster_width,
         cluster_label_size = fitted$mst_cluster_label_size,
         # Legend.
         show_legend = input$mst_show_legend,
+        legend_clusters = input$mst_legend_clusters,
+        legend_layers = input$mst_legend_layers,
         legend_ori = input$mst_legend_ori,
         show_caption = input$mst_show_scale_caption,
         canvas_px = canvas_px()
       )
     )
 
+    # Everything the drawing is built from: the graph, the metadata and the
+    # resolved options.
+    plot_source <- shiny$reactive({
+      list(
+        generation = generate(),
+        graph = shiny$req(mst_obj()),
+        metadata = viz_metadata(),
+        opts = opts_source()
+      )
+    })
+
+    # The drawing's inputs as last published, republished only when they settle
+    # on a value that differs from what was drawn.
+    #
+    # frames() used to read the controls directly, so every invalidation re-ran
+    # mst_frames() — the layout, the clusters and their regions — whether or not
+    # the value had changed: each browser echo of a Generate's update*Input()
+    # messages, each picker that re-reported its selection, each value a slider
+    # passed through on the way to the one the reader let go of. The pushes
+    # downstream were already gated by identical(), but only after the whole
+    # computation had run. Settled and value-compared, as the AMR heatmap's
+    # `plot_inputs` and the Tree's are, a burst is one computation and an echo
+    # none. The graph and the metadata settle with the options, so a Generate
+    # never draws its new graph with the controls' pre-fit values first.
+    #
+    # Nothing here is a live interaction: panning, zooming, hovering and the
+    # tooltips are vis.js's own and never reach the server.
+    #
+    # `generation` keeps a Generate that changes nothing visible: the loading
+    # overlay comes down on the widget's draw event. priority: the barrier
+    # settles before outputs are recalculated in the same flush.
+    plot_inputs <- shiny$reactiveVal(NULL)
+    settled_source <- shiny$debounce(plot_source, PLOT_SETTLE_MS)
+    shiny$observe(
+      {
+        current <- settled_source()
+        shiny$req(current)
+        if (!identical(shiny$isolate(plot_inputs()), current)) {
+          plot_inputs(current)
+        }
+      },
+      priority = 100
+    )
+
+    # The options the drawing on screen was built from, which the live render,
+    # the incremental update and the HTML export share.
+    mst_opts <- shiny$reactive(shiny$req(plot_inputs())$opts)
+
     # Node and edge tables. Everything in here can be pushed into a running
     # network; see `shell` for what cannot.
     frames <- shiny$reactive({
-      shiny$req(mst_obj())
-      mst_frames(mst_obj(), viz_metadata(), mst_opts())
+      p <- shiny$req(plot_inputs())
+      mst_frames(p$graph, p$metadata, p$opts)
     })
 
     # How many branches the threshold folded, and into how few nodes — stated
@@ -1412,12 +1517,21 @@ server <- function(
       )
     })
 
+    # Status pinned to the bottom of the left sidebar (setup_ui()). Reads the
+    # frames, so it follows the cluster threshold and collapse threshold live.
+    output$mst_status_ui <- shiny$renderUI({
+      shiny$req(generated(), mst_obj())
+      mst_status(frames(), distance_status(), mst_opts()$cluster_threshold, na_handling())
+    })
+
     # What the widget's *shell* is built from: the parts that live in the
     # widget's options rather than in its data, and so cannot be updated in
     # place — the canvas background, the legend, the custom node renderer, and
     # the beforeDrawing hook that paints the cluster regions. A change to any of
     # these rebuilds the network; a change to anything else is a data push.
-    shell <- shiny$reactive(
+    shell <- shiny$reactive({
+      p <- shiny$req(plot_inputs())
+      o <- p$opts
       list(
         # Which Generate this is the answer to. Everything else here is
         # value-compared, which is the point — but it makes a Generate that
@@ -1428,46 +1542,49 @@ server <- function(
         # was already correct. Pressing Generate is an explicit request for the
         # plot, so it draws one; the echoing controls this gate exists to
         # absorb do not touch this field.
-        generation = generate(),
-        graph = mst_obj(),
+        generation = p$generation,
+        graph = p$graph,
         # Collapsing changes which nodes exist, not just what is drawn on
         # them — the incremental path only updates and adds rows by id, it
         # never removes one, so a node the threshold has just folded away
         # would be stranded on screen forever without a full rebuild.
-        collapse_threshold = input$mst_collapse_threshold,
-        transparent = input$mst_background_transparent,
-        background = input$mst_background_color,
-        shadow = input$mst_shadow,
-        legend = input$mst_show_legend,
-        legend_ori = input$mst_legend_ori,
-        show_caption = input$mst_show_scale_caption,
+        collapse_threshold = o$collapse_threshold,
+        transparent = o$transparent,
+        background = o$background,
+        shadow = o$shadow,
+        legend = o$show_legend,
+        legend_clusters = o$legend_clusters,
+        legend_layers = o$legend_layers,
+        legend_ori = o$legend_ori,
+        show_caption = o$show_caption,
         # Both the legend's type and an untinted cluster caption are painted by
         # hooks, so the text colour is a shell input as well as node data.
-        text_color = input$mst_text_color,
+        text_color = o$node_font_color,
         # Any mapping at all installs the pie/border renderer, and the
         # legend's keys come from the layers.
-        layers = mst_layers(),
+        layers = o$layers,
         # The cluster regions are painted by a hook, and their geometry follows
         # the coordinates and the node radii. Everything the hook is built from
         # belongs here — a beforeDrawing handler is baked into the widget and
         # cannot be pushed through the proxy.
-        clusters = input$mst_show_clusters,
-        cluster_threshold = fitted$mst_cluster_threshold,
-        cluster_col_scale = input$mst_cluster_col_scale,
-        cluster_width = fitted$mst_cluster_width,
-        cluster_label_size = fitted$mst_cluster_label_size,
-        scale_nodes = input$mst_scale_nodes,
-        node_size = fitted$mst_node_size,
-        length_mode = fitted$mst_length_mode,
-        spread = fitted$mst_edge_length_scale,
-        shorten_long = input$mst_shorten_long,
-        cap_mult = input$mst_cap_mult,
+        clusters = o$show_clusters,
+        cluster_style = o$cluster_style,
+        cluster_threshold = o$cluster_threshold,
+        cluster_col_scale = o$cluster_col_scale,
+        cluster_width = o$cluster_width,
+        cluster_label_size = o$cluster_label_size,
+        scale_nodes = o$scale_nodes,
+        node_size = o$node_size,
+        length_mode = o$length_mode,
+        spread = o$spread,
+        shorten_long = o$shorten_long,
+        cap_mult = o$cap_mult,
         # Rotation moves every coordinate, and the cluster regions are baked
         # from those coordinates at build time — so it belongs here for the
         # same reason spread and length_mode do.
-        rotation = fitted$mst_rotation
+        rotation = o$rotation
       )
-    )
+    })
 
     # The frames currently on the canvas, so an incremental update can tell
     # whether it has anything to do.
@@ -1483,7 +1600,9 @@ server <- function(
     # writes six mirrors and then sends six update*Input() messages, each of
     # which the browser echoes back in its own flush — and every echo was a
     # rebuilt canvas. Comparing the resolved value makes it value-driven
-    # instead, which no echo can defeat.
+    # instead, which no echo can defeat. The shell is read off the settled
+    # `plot_inputs`, so this gate is what keeps a change that is only a data
+    # push (a colour, a font size) from rebuilding the network as well.
     #
     # priority: the gate has to settle before outputs are recalculated in the
     # same flush, or the widget is built once from the stale value and again
@@ -1493,7 +1612,6 @@ server <- function(
     shell_built <- shiny$reactiveVal(NULL)
     shiny$observe(
       {
-        shiny$req(mst_obj())
         current <- shell()
         if (!identical(shiny$isolate(shell_built()), current)) {
           shell_built(current)
@@ -1505,14 +1623,10 @@ server <- function(
     output$mst_plot <- renderVisNetwork({
       render_info("visualization_mst mst_plot")
       shiny$req(shell_built())
+      p <- shiny$isolate(plot_inputs())
       fr <- shiny$isolate(frames())
       shiny$isolate(drawn(fr))
-      build_mst_visnetwork(
-        shiny$isolate(mst_obj()),
-        shiny$isolate(viz_metadata()),
-        shiny$isolate(mst_opts()),
-        fr
-      )
+      build_mst_visnetwork(p$graph, p$metadata, p$opts, fr)
     })
 
     # The incremental path: push the new node and edge tables into the network
@@ -1531,22 +1645,6 @@ server <- function(
       visUpdateNodes(proxy, fr$nodes)
       visUpdateEdges(proxy, fr$edges)
     })
-
-    # Top-level app-reset: clear the computed graph so the stale visNetwork is
-    # torn down (not just hidden behind the re-shown prompt), and restore the
-    # sidebar controls to their defaults — mirroring the local "Reset settings"
-    # button.
-    shiny$observeEvent(
-      session_reset(),
-      {
-        mst_obj(NULL)
-        drawn(NULL)
-        shell_built(NULL)
-        generated(FALSE)
-        reset_mst_settings()
-      },
-      ignoreInit = TRUE
-    )
 
     # The plot output element is kept mounted so that each Generate re-renders
     # the *same* output. The "press Generate" prompt is an overlay toggled
@@ -1569,15 +1667,8 @@ server <- function(
         )
       )
 
-      # Loading overlay, shown/hidden client-side via the `.is-loading` class.
-      loading <- shiny$div(
-        class = "viz-loading",
-        shiny$div(
-          class = "spinner-custom viz-spinner-dark",
-          waiter::spin_flower(),
-          shiny$tags$h5("Generating plot …", class = "viz-loading_text")
-        )
-      )
+      # Shown while the stage has `.is-loading`; see app/js/plot-reveal.js.
+      loading <- plot_loading_overlay()
 
       # The canvas is sized by CSS (.mst-canvas-wrap's --mst-aspect), not by
       # clientData and not by a user control.
@@ -1599,6 +1690,10 @@ server <- function(
       shiny$div(
         class = "viz-plot-stage mst-stage",
         id = ns("plot_stage"),
+        # What app/js/plot-reveal.js waits on before it ends the loading
+        # overlay and the UI hold Generate put up.
+        `data-pt-output` = ns("mst_plot"),
+        `data-pt-reveal` = "drawn",
         prompt,
         loading,
         shiny$div(
@@ -1640,13 +1735,9 @@ server <- function(
       label = "MST",
       ready = shiny$reactive(isTRUE(generated())),
       save = function(file, format, opts) {
+        p <- plot_inputs()
         save_mst_html(
-          build_mst_visnetwork(
-            mst_obj(),
-            viz_metadata(),
-            mst_opts(),
-            frames()
-          ),
+          build_mst_visnetwork(p$graph, p$metadata, p$opts, frames()),
           file,
           export_bg()
         )

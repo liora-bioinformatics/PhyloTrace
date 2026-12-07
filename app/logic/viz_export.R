@@ -24,8 +24,9 @@
 box::use(
   base64enc[base64decode],
   digest[digest],
-  ggplot2[ggsave],
-  grDevices[cairo_pdf, jpeg, png, tiff],
+  ggplot2[calc_element, ggplot_build, ggplot_gtable, ggsave, theme_get],
+  grDevices[cairo_pdf, dev.cur, dev.off, dev.set, jpeg, png, tiff],
+  grid[deviceLoc, grid.draw, grid.layout, grid.newpage, pushViewport, unit, viewport],
   shiny[
     actionButton,
     div,
@@ -33,6 +34,7 @@ box::use(
     icon,
     modalDialog,
     reactive,
+    span,
     tagList,
     tags,
     uiOutput,
@@ -132,6 +134,23 @@ export_qualities <- c(
   `Print` = 300L,
   `Journal` = 600L
 )
+
+# Failsafe for the UI hold an export takes out. Save blocks the UI from the
+# click until the server reports the file handed over (or the export failed).
+# The server always releases it; this bound only matters if that release is
+# lost, and is set well past the slowest real export (a poster-width browser
+# capture of a dense map).
+export_hold_ms <- 120000L
+
+# Starts the export hold; see `export_hold_ms`.
+hold_js <- sprintf(
+  "if (window.__ptHoldShield) window.__ptHoldShield(%d);",
+  export_hold_ms
+)
+
+#' JavaScript that ends the export hold.
+#' @export
+export_release_js <- "if (window.__ptReleaseShieldHold) window.__ptReleaseShieldHold();"
 
 
 # --- UI ----------------------------------------------------------------------
@@ -244,8 +263,12 @@ export_modal <- function(
           width = "100%"
         )
       },
+      # Rendered hidden when the remembered format has no resolution: the
+      # caller's toggle observer only fires when the format *changes*, so a
+      # modal reopened on HTML would otherwise show the slider.
       div(
         id = id("quality_wrap"),
+        class = if (!held("filetype", "png") %in% raster_formats) "d-none",
         if (identical(kind, "ggplot")) {
           sliderTextInput(
             id("quality"),
@@ -269,14 +292,39 @@ export_modal <- function(
       uiOutput(id("hint"), class = "viz-export-hint small text-muted"),
       footer = tagList(
         actionButton(id("cancel"), "Cancel"),
-        actionButton(
-          id("download"),
-          "Save",
-          icon = icon("download"),
-          class = "btn-primary"
-        )
+        # Rendered by the caller (see `export_save_button()`), since whether
+        # Save is allowed depends on the format picked and the engine's state.
+        uiOutput(id("save"), inline = TRUE)
       ),
       easyClose = TRUE
+    )
+  )
+}
+
+#' Export Save Button
+#'
+#' The modal's Save button, disabled with a hover title when `reason` says why
+#' the chosen format cannot be written. The title sits on a wrapper because
+#' Bootstrap gives a disabled button `pointer-events: none`, so it never sees
+#' the hover. The click starts the UI hold in the browser: a server-sent one
+#' would only arrive once a synchronous export had already finished.
+#'
+#' @param ns Function. Module namespace function (`session$ns`).
+#' @param prefix Character. ID prefix unique to the calling module.
+#' @param reason Character or NULL. Why the chosen format is blocked.
+#' @return A `span` wrapping the `actionButton`.
+#' @export
+export_save_button <- function(ns, prefix, reason = NULL) {
+  span(
+    class = "d-inline-block",
+    title = reason,
+    actionButton(
+      ns(paste0(prefix, "_download")),
+      "Save",
+      icon = icon("download"),
+      class = "btn-primary",
+      onclick = hold_js,
+      disabled = !is.null(reason)
     )
   )
 }
@@ -517,8 +565,7 @@ write_data_uri <- function(uri, file) {
 #' @return `file`, invisibly.
 #' @export
 render_canvas_png <- function(plot, file, width_in, height_in, res = PLOT_RES) {
-  longest <- max(width_in, height_in, 1e-3)
-  res <- max(12, min(res, floor(PLOT_MAX_PX / longest)))
+  res <- .canvas_res(width_in, height_in, res)
   ggsave(
     filename = file,
     plot = plot,
@@ -528,6 +575,82 @@ render_canvas_png <- function(plot, file, width_in, height_in, res = PLOT_RES) {
     limitsize = FALSE
   )
   invisible(file)
+}
+
+# The resolution a canvas is rasterised at: `res`, lowered only where the canvas
+# would pass `PLOT_MAX_PX`.
+.canvas_res <- function(width_in, height_in, res) {
+  longest <- max(width_in, height_in, 1e-3)
+  max(12, min(res, floor(PLOT_MAX_PX / longest)))
+}
+
+#' Rasterise a fixed-canvas ggplot to PNG and report where its panel landed.
+#'
+#' The same drawing as `render_canvas_png()`: the same device, resolution and
+#' theme background, so the two write the same pixels. It also records the
+#' panel's horizontal extent and the x data range across it, which is what lets
+#' the browser cut the image at a data value (the Epi curve's playback wipe).
+#'
+#' A drawn gtable pops its viewports, so the panel cannot be looked up after
+#' drawing, and adding a probe grob to the table changes how every edge is
+#' anti-aliased. Instead the table's own layout is pushed again on the same
+#' device once it is drawn (pushing a viewport draws nothing) and the panel's
+#' cell measured in it.
+#'
+#' @param plot ggplot object with a single panel.
+#' @param file Character. Destination path.
+#' @param width_in,height_in Numeric. Canvas size in inches.
+#' @param res Numeric. Pixels per inch.
+#' @return List: `panel` (the panel's left and right edge, as fractions of the
+#'   image width), `panel_y` (its top and bottom edge, as fractions of the
+#'   image height from the top), `x_range` and `y_range` (the data ranges the
+#'   panel spans, as numbers), `res` (the pixels per inch drawn at),
+#'   `colour_of` (a function mapping values through the plot's colour scale,
+#'   NULL without one).
+#' @export
+render_canvas_png_panel <- function(plot, file, width_in, height_in, res = PLOT_RES) {
+  res <- .canvas_res(width_in, height_in, res)
+  # As ggsave() picks it: the plot's own background, which the letterbox around
+  # a fixed-aspect panel has to share.
+  bg <- calc_element("plot.background", theme_get() + plot$theme)$fill %||%
+    "transparent"
+  old_dev <- dev.cur()
+  .device_for("png", res)(filename = file, width = width_in, height = height_in, bg = bg)
+  built <- NULL
+  panel_in <- tryCatch(
+    {
+      # Built only once the device is open: the table sizes its text with the
+      # current device's font metrics.
+      built <- ggplot_build(plot)
+      table <- ggplot_gtable(built)
+      cell <- table$layout[grepl("^panel", table$layout$name), , drop = FALSE][1, ]
+      grid.newpage()
+      grid.draw(table)
+      pushViewport(viewport(layout = grid.layout(
+        length(table$heights),
+        length(table$widths),
+        widths = table$widths,
+        heights = table$heights,
+        respect = table$respect
+      )))
+      pushViewport(viewport(layout.pos.row = cell$t:cell$b, layout.pos.col = cell$l:cell$r))
+      deviceLoc(unit(c(0, 1), "npc"), unit(c(1, 0), "npc"), valueOnly = TRUE)
+    },
+    finally = {
+      dev.off()
+      if (old_dev > 1) dev.set(old_dev)
+    }
+  )
+  params <- built$layout$panel_params[[1]]
+  colour <- built$plot$scales$get_scales("colour")
+  list(
+    panel = panel_in$x / width_in,
+    panel_y = 1 - panel_in$y / height_in,
+    x_range = as.numeric(params$x.range),
+    y_range = as.numeric(params$y.range),
+    res = res,
+    colour_of = if (!is.null(colour)) function(values) colour$map(values)
+  )
 }
 
 #' A `renderImage()` payload for a fixed-canvas plot.

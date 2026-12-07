@@ -1,7 +1,7 @@
 # app/view/database.R
 
 box::use(
-  shiny[NS, moduleServer, observeEvent],
+  shiny[NS, moduleServer, observeEvent, reactive],
   bslib[page_sidebar, sidebar, navset_hidden, nav_panel, as_fill_carrier],
   shinyjs[useShinyjs, addClass, removeClass],
 )
@@ -9,11 +9,14 @@ box::use(
   app / logic / db_events,
   app / logic / db_store,
   app / logic / functions[sidebar_menu],
+  app / view / database_amr,
   app / view / database_browser,
-  app / view / database_custom,
   app / view / database_cgmlst,
-  app / view / database_import,
+  app / view / database_custom,
   app / view / database_export,
+  app / view / database_import,
+  app / view / database_isolates,
+  app / view / database_mlst,
 )
 
 # Sidebar menu definition
@@ -29,9 +32,24 @@ db_menu <- list(
     module = database_custom
   ),
   list(
+    value = "isolate_overview",
+    label = "Isolate Overview",
+    module = database_isolates
+  ),
+  list(
     value = "cgmlst_overview",
     label = "cgMLST Overview",
     module = database_cgmlst
+  ),
+  list(
+    value = "mlst_overview",
+    label = "MLST Overview",
+    module = database_mlst
+  ),
+  list(
+    value = "amr_overview",
+    label = "AMR Overview",
+    module = database_amr
   ),
   list(
     value = "import",
@@ -82,6 +100,9 @@ server <- function(
   show_browse = shiny::reactive(0L),
   ui_mounted = shiny::reactive(0L),
   db_rev = db_events$new_bus(),
+  # TRUE while a typing run writes to the database; Import blocks merge and
+  # restore meanwhile.
+  typing_active = reactive(FALSE),
   # Defaults to a store wired to whatever db_path/db_rev this call actually
   # received (R evaluates default expressions in the function's own frame, so
   # this sees the bound values, not new_store()'s own defaults) - a plain
@@ -116,9 +137,10 @@ server <- function(
 
     # Start each interface module's server under its own namespace and forward
     # session_reset so each sub-module can reset its own state.
-    # Browse Entries' return value (pending) is captured and re-exposed so
-    # main.R can check for unsaved edits. The import module signals a completed
-    # merge/restore through `imported`, which main.R turns into a reload prompt.
+    # Browse Entries' and Custom Variables' return values (pending) are
+    # captured and re-exposed so main.R can check for unsaved edits. The import
+    # module signals a completed merge/restore through `imported`, which main.R
+    # turns into a reload prompt.
     #
     # db_rev goes to every sub-module: each writes some corner of the database
     # that at least one of the others reads. It replaces the local
@@ -128,6 +150,7 @@ server <- function(
     # `store` (the shared metadata cache, app/logic/db_store.R) goes only to
     # the two sub-modules that display the metadata table.
     browse_entries_vals <- NULL
+    custom_vals <- NULL
     import_vals <- NULL
     for (item in db_menu) {
       extra <- switch(
@@ -136,7 +159,7 @@ server <- function(
         # Import and Export drive part of their sidebar from the server
         # (shinyjs::toggle on the control groups that only one source/export
         # type needs), so both need to know when their markup was rebuilt.
-        import = list(ui_mounted = ui_mounted),
+        import = list(ui_mounted = ui_mounted, typing_active = typing_active),
         export = list(ui_mounted = ui_mounted, store = store),
         list()
       )
@@ -154,6 +177,9 @@ server <- function(
       )
       if (identical(item$value, "browse_entries")) {
         browse_entries_vals <- result
+      }
+      if (identical(item$value, "custom_fields")) {
+        custom_vals <- result
       }
       if (identical(item$value, "import")) {
         import_vals <- result
@@ -175,6 +201,7 @@ server <- function(
 
     list(
       pending = browse_entries_vals$pending,
+      custom_pending = custom_vals$pending,
       imported = import_vals$imported
     )
   })

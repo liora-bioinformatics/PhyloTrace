@@ -31,13 +31,10 @@ box::use(
       AMR_SECTIONS,
       MLST_COL_PREFIX,
     ],
+  app / logic / geo[format_coordinates, match_country, parse_coordinates],
   app / logic / logging[log_event],
-  app / logic / mlst_repo[canonical_species],
   rlang[`%||%`],
 )
-
-# Helper: normalizes locus names by converting underscores to hyphens for matching.
-.norm_locus <- function(x) gsub("[-_]", "-", x)
 
 #' Tables Keyed on Isolate Name
 #'
@@ -53,66 +50,53 @@ ISOLATE_KEYED_TABLES <- c(
   "typing_provenance"
 )
 
-#' Repair the Scheme Species Name
+#' Canonical Metadata Column Order
 #'
-#' pyMLST writes the cgmlst.org species into `mlst_type` through
-#' `str.lstrip("Species")`, which strips a character *set* rather than a prefix
-#' and so eats the leading letters of every epithet starting with S/p/e/c/i/s
-#' ("Klebsiella pneumoniae/..." arrives as "Klebsiella neumoniae/..."). That
-#' name is what classical MLST scheme lookup, AMR species mapping and the
-#' organism display all read, so it is repaired in place.
-#'
-#' @param db_path Character path to the SQLite database file.
-#' @return Invisibly, the canonical species when it was rewritten, else `NA`.
+#' The order in which the built-in `metadata` columns are created and presented:
+#' identifiers, then when, where, who, why and finally bookkeeping. Databases
+#' created before some of these columns existed have them appended at the end of
+#' the physical table, so readers reorder with `order_metadata_cols()` instead of
+#' trusting the stored layout.
 #' @export
-migrate_species_name <- function(db_path) {
-  if (
-    is.null(db_path) ||
-      length(db_path) != 1 ||
-      is.na(db_path) ||
-      !file.exists(db_path)
-  ) {
-    return(invisible(NA_character_))
-  }
+METADATA_COLS <- c(
+  "isolate",
+  "primary_laboratory_sample_id",
+  "specimen_source_id",
+  "organism",
+  "sample_collection_date",
+  "geo_loc_name_country",
+  "geo_loc_name_state_province",
+  "geo_loc_name_city",
+  "geo_loc_name_postal_code",
+  "geo_loc_coordinates",
+  "sample_collected_by",
+  "sequence_submitted_by",
+  "purpose_of_sampling",
+  "purpose_of_sequencing",
+  "called_at",
+  SOURCE_COL
+)
 
-  con <- connect(db_path)
-  on.exit(dbDisconnect(con))
+#' Order Metadata Column Names Canonically
+#'
+#' @param cols Character vector of `metadata` column names.
+#' @return `cols` with the built-in columns in `METADATA_COLS` order first,
+#'   followed by any other columns in their original order.
+#' @export
+order_metadata_cols <- function(cols) {
+  c(intersect(METADATA_COLS, cols), setdiff(cols, METADATA_COLS))
+}
 
-  tables <- tryCatch(dbListTables(con), error = function(e) character(0))
-  if (!("mlst_type" %in% tables)) {
-    return(invisible(NA_character_))
+# Blank metadata rows for newly typed isolates, in canonical column order.
+.blank_metadata_rows <- function(isolates, organism, called_at) {
+  rows <- data.frame(isolate = isolates, stringsAsFactors = FALSE)
+  for (col in setdiff(METADATA_COLS, "isolate")) {
+    rows[[col]] <- NA_character_
   }
-  current <- tryCatch(dbReadTable(con, "mlst_type")$species, error = function(e) NULL)
-  if (is.null(current) || !length(current) || is.na(current[1]) || !nzchar(current[1])) {
-    return(invisible(NA_character_))
-  }
-
-  canonical <- canonical_species(current[1])
-  if (is.na(canonical) || identical(canonical, current[1])) {
-    return(invisible(NA_character_))
-  }
-
-  ok <- tryCatch(
-    {
-      dbExecute(
-        con,
-        "UPDATE mlst_type SET species = ? WHERE species = ?",
-        params = list(canonical, current[1])
-      )
-      TRUE
-    },
-    error = function(e) FALSE
-  )
-  if (!isTRUE(ok)) {
-    return(invisible(NA_character_))
-  }
-
-  log_event(
-    "DB",
-    "migrate species name",
-    sprintf("'%s' -> '%s'", current[1], canonical)
-  )
-  invisible(canonical)
+  rows$organism <- organism
+  rows$called_at <- called_at
+  rows[[SOURCE_COL]] <- SOURCE_LOCAL
+  rows
 }
 
 #' Load Scheme Overview Data
@@ -205,13 +189,73 @@ read_metadata_table <- function(db_path) {
     return(NULL)
   }
 
-  dbReadTable(con, "metadata")
+  metadata <- dbReadTable(con, "metadata")
+  metadata[order_metadata_cols(names(metadata))]
+}
+
+# Rewrites recognised country spellings ("USA", "Deutschland", "DE") to their
+# canonical name, the one the grid offers and the choropleth joins on, and
+# readable coordinates to "lat, lon" decimal degrees. Unrecognised values are
+# kept exactly as typed, never blanked: the grid still shows them and the Map
+# reports them. Idempotent, so it runs on every sync and is a no-op once a
+# database holds only canonical values.
+.normalize_geo_values <- function(con) {
+  fields <- dbListFields(con, "metadata")
+  distinct <- function(col) {
+    dbGetQuery(
+      con,
+      sprintf('SELECT DISTINCT "%s" AS v FROM metadata WHERE "%s" IS NOT NULL', col, col)
+    )$v
+  }
+  rewrites <- list()
+  if ("geo_loc_name_country" %in% fields) {
+    v <- distinct("geo_loc_name_country")
+    canon <- match_country(trimws(v))
+    change <- !is.na(canon) & canon != v
+    rewrites$geo_loc_name_country <- data.frame(old = v[change], new = canon[change])
+  }
+  if ("geo_loc_coordinates" %in% fields) {
+    v <- distinct("geo_loc_coordinates")
+    p <- parse_coordinates(v)
+    readable <- !is.na(p$latitude) & !is.na(p$longitude)
+    canon <- rep(NA_character_, length(v))
+    canon[readable] <- format_coordinates(p$latitude[readable], p$longitude[readable])
+    change <- readable & canon != v
+    rewrites$geo_loc_coordinates <- data.frame(old = v[change], new = canon[change])
+  }
+  n <- sum(vapply(rewrites, nrow, integer(1)))
+  if (!n) {
+    return(invisible(0L))
+  }
+
+  dbBegin(con)
+  tryCatch(
+    {
+      for (col in names(rewrites)) {
+        r <- rewrites[[col]]
+        if (nrow(r)) {
+          dbExecute(
+            con,
+            sprintf('UPDATE metadata SET "%s" = ? WHERE "%s" = ?', col, col),
+            params = list(r$new, r$old)
+          )
+        }
+      }
+      dbCommit(con)
+    },
+    error = function(e) {
+      dbRollback(con)
+      stop(e)
+    }
+  )
+  log_event("DB", "metadata", sprintf("%d geographic spelling(s) normalised", n))
+  invisible(n)
 }
 
 #' Construct or Synchronize Metadata Table
 #'
-#' Ensures the `metadata` table exists in the database and includes all present isolates.
-#' Automatically handles missing schema columns and appends unlisted isolates.
+#' Ensures the `metadata` table exists in the database, with every built-in
+#' column, and includes all present isolates by appending unlisted ones.
 #'
 #' Call this only at a point that legitimately changes the isolate pool or the
 #' metadata schema, and follow it with a `db_events::bump()` of the `metadata`
@@ -265,44 +309,24 @@ sync_metadata_table <- function(db_path) {
     stamp
   }
 
-  # Append new isolates or migrate missing columns if table exists
+  # Append new isolates if the table exists
   if ("metadata" %in% tables) {
-    # Migrate metadata tables created before newer columns were added: SQLite
-    # appends new columns at the end, matching the build-path column order.
-    added_cols <- c(
-      "geo_loc_name_city",
-      "geo_loc_name_postal_code",
-      "called_at",
-      "geo_loc_coordinates",
-      SOURCE_COL
-    )
-    for (col in setdiff(added_cols, dbListFields(con, "metadata"))) {
+    # A database exported with only some metadata columns lacks the others;
+    # new isolates are written with every built-in column, so add them empty.
+    for (col in setdiff(METADATA_COLS, dbListFields(con, "metadata"))) {
       dbExecute(con, sprintf('ALTER TABLE metadata ADD COLUMN "%s" TEXT', col))
     }
+    .normalize_geo_values(con)
 
     existing <- dbReadTable(con, "metadata")
     new_isolates <- setdiff(isolates, existing$isolate)
 
     if (length(new_isolates)) {
-      new_rows <- data.frame(
-        isolate = new_isolates,
-        primary_laboratory_sample_id = NA_character_,
-        specimen_source_id = NA_character_,
-        sample_collection_date = NA_character_,
-        geo_loc_name_country = NA_character_,
-        geo_loc_name_state_province = NA_character_,
-        sample_collected_by = NA_character_,
-        sequence_submitted_by = NA_character_,
-        organism = organism,
-        purpose_of_sampling = NA_character_,
-        purpose_of_sequencing = NA_character_,
-        geo_loc_name_city = NA_character_,
-        geo_loc_name_postal_code = NA_character_,
-        called_at = called_at_for(new_isolates),
-        geo_loc_coordinates = NA_character_,
-        stringsAsFactors = FALSE
+      new_rows <- .blank_metadata_rows(
+        new_isolates,
+        organism,
+        called_at_for(new_isolates)
       )
-      new_rows[[SOURCE_COL]] <- SOURCE_LOCAL
       dbWriteTable(con, "metadata", new_rows, append = TRUE)
       log_event(
         "DB",
@@ -311,29 +335,11 @@ sync_metadata_table <- function(db_path) {
       )
     }
 
-    return(dbReadTable(con, "metadata"))
+    metadata <- dbReadTable(con, "metadata")
+    return(metadata[order_metadata_cols(names(metadata))])
   }
 
-  # Initialize new metadata structure
-  metadata <- data.frame(
-    isolate = isolates,
-    primary_laboratory_sample_id = NA_character_,
-    specimen_source_id = NA_character_,
-    sample_collection_date = NA_character_,
-    geo_loc_name_country = NA_character_,
-    geo_loc_name_state_province = NA_character_,
-    sample_collected_by = NA_character_,
-    sequence_submitted_by = NA_character_,
-    organism = organism,
-    purpose_of_sampling = NA_character_,
-    purpose_of_sequencing = NA_character_,
-    geo_loc_name_city = NA_character_,
-    geo_loc_name_postal_code = NA_character_,
-    called_at = called_at_for(isolates),
-    geo_loc_coordinates = NA_character_,
-    stringsAsFactors = FALSE
-  )
-  metadata[[SOURCE_COL]] <- SOURCE_LOCAL
+  metadata <- .blank_metadata_rows(isolates, organism, called_at_for(isolates))
 
   dbWriteTable(con, "metadata", metadata)
   log_event(
@@ -350,7 +356,8 @@ sync_metadata_table <- function(db_path) {
 #' Retrieves list of column names present in the database `metadata` table.
 #'
 #' @param db_path Character path to the SQLite database file.
-#' @return Character vector of field names, or `character(0)` if table missing/invalid.
+#' @return Character vector of field names in `order_metadata_cols()` order, or
+#'   `character(0)` if table missing/invalid.
 #' @export
 metadata_columns <- function(db_path) {
   if (
@@ -369,7 +376,7 @@ metadata_columns <- function(db_path) {
     return(character(0))
   }
 
-  dbListFields(con, "metadata")
+  order_metadata_cols(dbListFields(con, "metadata"))
 }
 
 # Helper: extracts the first non-null/non-empty string from a character vector.
@@ -402,21 +409,12 @@ load_classical_mlst <- function(db_path) {
     return(NULL)
   }
 
-  # absence of `status` is tolerated so a
-  # partially-written table never errors the whole browse view.
-  has_status <- "status" %in% dbListFields(con, "classical_mlst")
   cm <- dbGetQuery(
     con,
-    sprintf(
-      "SELECT isolate, gene, allele, st%s FROM classical_mlst ORDER BY id",
-      if (has_status) ", status" else ""
-    )
+    "SELECT isolate, gene, allele, st, status FROM classical_mlst ORDER BY id"
   )
   if (!nrow(cm)) {
     return(NULL)
-  }
-  if (!has_status) {
-    cm$status <- NA_character_
   }
 
   isolates <- unique(cm$isolate)
@@ -961,53 +959,6 @@ save_metadata_table <- function(db_path, edits) {
   invisible(n)
 }
 
-#' Fetch Scheme Loci Summary with Allele Counts
-#'
-#' Returns scheme targets supplemented with distinct allele counts per target locus.
-#'
-#' @param db_path Character path to the SQLite database file.
-#' @return Data frame listing locus attributes and allele counts, or `NULL` if missing.
-#' @export
-load_loci_info <- function(db_path) {
-  con <- connect(db_path)
-  on.exit(dbDisconnect(con))
-
-  tables <- dbListTables(con)
-  if (isFALSE(all(c("targets", "mlst") %in% tables))) {
-    message("Database does not contain 'targets' and 'mlst' tables")
-    return(NULL)
-  }
-
-  targets <- dbReadTable(con, "targets")
-
-  # Distinct alleles per locus (the synthetic "ref" allele is counted too, as
-  # it is a valid scheme allele).
-  counts <- dbGetQuery(
-    con,
-    "SELECT gene, COUNT(DISTINCT seqid) AS n FROM mlst GROUP BY gene"
-  )
-
-  idx <- match(.norm_locus(targets$Locus), .norm_locus(counts$gene))
-
-  targets$.gene <- counts$gene[idx]
-  allele_count <- counts$n[idx]
-  allele_count[is.na(allele_count)] <- 0L
-  targets[["Allele Count"]] <- allele_count
-
-  # `Start`/`Length` come back as character when stored as TEXT in SQLite, which
-  # makes the DataTable sort them lexicographically. Coerce to numeric so they
-  # (and the already-integer allele count) sort numerically.
-  for (col in c("Start", "Length")) {
-    if (col %in% names(targets)) {
-      targets[[col]] <- suppressWarnings(as.numeric(targets[[col]]))
-    }
-  }
-
-  targets$Alleles <- NULL
-
-  targets
-}
-
 #' Load Locus Allele Usage
 #'
 #' Retrieves distinct allele IDs for a locus and counts isolate occurrences.
@@ -1041,25 +992,41 @@ load_locus_alleles <- function(db_path, gene) {
   df[order(!df$present, -df$count), , drop = FALSE]
 }
 
-#' Fetch Allele Sequence Text
+#' Fetch an Allele's Sequence and Hash
 #'
-#' Looks up the nucleotide sequence string corresponding to a specific sequence ID.
+#' Looks up an allele's nucleotide sequence and its SHA-256 hash. The integer
+#' id is local to one database; the hash identifies the same sequence in any
+#' other, which is what imports match alleles on.
 #'
 #' @param db_path Character path to the SQLite database file.
 #' @param seqid Integer sequence identifier.
-#' @return Character scalar nucleotide sequence, or `NULL` if not found.
+#' @return A list with `sequence` and `hash` (`NA` when the database has no
+#'   hash for it yet), or `NULL` if the allele is not found.
 #' @export
-load_allele_sequence <- function(db_path, seqid) {
+load_allele <- function(db_path, seqid) {
   con <- connect(db_path)
   on.exit(dbDisconnect(con))
 
-  res <- dbGetQuery(
-    con,
-    "SELECT sequence FROM sequences WHERE id = ?",
-    params = list(seqid)
-  )$sequence
+  res <- if ("hashes" %in% dbListTables(con)) {
+    dbGetQuery(
+      con,
+      "SELECT s.sequence, h.hash FROM sequences s
+         LEFT JOIN hashes h ON h.id = s.id
+        WHERE s.id = ?",
+      params = list(seqid)
+    )
+  } else {
+    dbGetQuery(
+      con,
+      "SELECT sequence, NULL AS hash FROM sequences WHERE id = ?",
+      params = list(seqid)
+    )
+  }
 
-  if (!length(res)) NULL else res[[1]]
+  if (!nrow(res)) {
+    return(NULL)
+  }
+  list(sequence = res$sequence[[1]], hash = as.character(res$hash[[1]]))
 }
 
 #' Format Locus Alleles as FASTA

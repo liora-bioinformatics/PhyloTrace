@@ -4,6 +4,7 @@ box::use(
     expect_equal,
     expect_false,
     expect_identical,
+    expect_match,
     expect_null,
     expect_s3_class,
     expect_true,
@@ -131,7 +132,6 @@ set_default_inputs <- function(session) {
     amr_cluster_method = "ward.D2",
     amr_dend_scale = 100,
     amr_aspect_ratio = 0.9,
-    zoom_view = "FALSE",
     amr_show_row_names = FALSE,
     amr_level = "gene",
     amr_top_n = 30
@@ -314,8 +314,46 @@ test_that("each view renders to a ggplot the export path can take", {
 
       for (view in c("heatmap", "prevalence")) {
         session$setInputs(amr_mode = view)
+        settle(session)
         expect_s3_class(amr_ggplot(), "ggplot")
       }
+    }
+  )
+})
+
+test_that("an echo that changes nothing the plot is built from does not redraw it", {
+  path <- amr_db()
+  generate <- reactiveVal(0L)
+
+  testServer(
+    visualization_amr$server,
+    args = list(
+      db_path = reactive(path),
+      viz_metadata = reactive(meta_fixture()),
+      generate = generate,
+      plot_type = reactiveVal("AMR")
+    ),
+    {
+      set_default_inputs(session)
+      generate(1L)
+      settle(session)
+      drawn <- plot_inputs()
+      expect_false(is.null(drawn))
+
+      # What a Generate sets off: the gene picker mounting with every gene
+      # selected, and controls reporting the defaults the plot already used.
+      session$setInputs(
+        amr_genes = colnames(presence_mat()),
+        amr_background_color = impl$BACKGROUND_DEFAULT,
+        amr_class_vocab = impl$CLASS_VOCABULARY_DEFAULT
+      )
+      settle(session)
+      expect_identical(plot_inputs(), drawn)
+
+      # A real change still draws.
+      session$setInputs(amr_background_color = "#123456")
+      settle(session)
+      expect_false(identical(plot_inputs(), drawn))
     }
   )
 })
@@ -551,6 +589,7 @@ test_that("mapping a variable adds an annotation strip keyed by isolate", {
       expect_identical(length(layers), 1L)
       expect_identical(layers[[1]]$label, "Country")
       expect_identical(layers[[1]]$values[["ISO-1"]], "Germany")
+      settle(session)
       expect_s3_class(amr_ggplot(), "ggplot")
     }
   )
@@ -684,10 +723,10 @@ test_that("the snapshot carries the amr_ controls and restore accepts it", {
       expect_identical(snap$amr_mode, "heatmap")
       expect_identical(snap$amr_top_n, 15)
       # `.layers` (annotation strips) and `.element_colors` (per-panel confidence
-      # colours) are reactiveVal state rather than inputs, and `zoom_view` is the
-      # shared display-mode control; everything else is an amr_ control.
+      # colours) are reactiveVal state rather than inputs; everything else is an
+      # amr_ control.
       expect_true(all(startsWith(
-        setdiff(names(snap), c(".layers", ".element_colors", "zoom_view")),
+        setdiff(names(snap), c(".layers", ".element_colors")),
         "amr_"
       )))
 
@@ -1052,7 +1091,71 @@ test_that("a restored aspect ratio reaches the mirror on the same flush", {
   )
 })
 
-test_that("the snapshot carries the display mode and the aspect ratio", {
+test_that(".echo_log tells the server's own values from a drag", {
+  log <- impl$.echo_log(0.9)
+  # The slider's initial report, then two writes the settled read skipped to
+  # the last of.
+  expect_true(log$is_echo(0.9))
+  log$note(1)
+  log$note(2.25)
+  expect_true(log$is_echo(2.25))
+  # The skipped 1 can no longer arrive, so a later 1 is the reader's.
+  expect_false(log$is_echo(1))
+  log$note(3)
+  expect_false(log$is_echo(0.5))
+  # A drag clears the log: the 3 sent before it is not an echo any more.
+  expect_false(log$is_echo(3))
+})
+
+test_that("a reopened plot draws once, at its saved layout", {
+  path <- amr_db()
+  meta <- meta_fixture()
+  generate <- reactiveVal(0L)
+
+  testServer(
+    visualization_amr$server,
+    args = list(
+      db_path = reactive(path),
+      viz_metadata = reactive(meta),
+      field_profiles = reactive(anno_profiles_fixture(meta)),
+      generate = generate,
+      plot_type = reactiveVal("AMR")
+    ),
+    {
+      # The slider's initial values are still settling when the restore lands,
+      # as they are on a tab opened from the Analysis Dashboard.
+      set_default_inputs(session)
+      session$setInputs(amr_text_size = 100)
+      restore(list(amr_mode = "heatmap", amr_aspect_ratio = 1, amr_text_size = 200))
+      settle(session)
+      expect_equal(aspect_mirror(), 1)
+      expect_equal(text_size_mirror(), 200)
+
+      # The synthetic Generate keeps the saved layout rather than refitting it.
+      generate(1L)
+      settle(session)
+      expect_equal(aspect_mirror(), 1)
+      drawn <- plot_inputs()
+      expect_equal(drawn$canvas$height_in / drawn$canvas$width_in, 1)
+
+      # The restore's own echoes arrive late and change nothing.
+      session$setInputs(amr_aspect_ratio = 1, amr_text_size = 200)
+      settle(session)
+      expect_identical(plot_inputs(), drawn)
+
+      # The reader's drag still counts, and the next Generate refits again.
+      session$setInputs(amr_aspect_ratio = 2.2)
+      settle(session)
+      expect_equal(aspect_mirror(), 2.2)
+      generate(2L)
+      settle(session)
+      expect_null(hand_aspect()[["heatmap"]])
+      expect_equal(aspect_mirror(), fitted_aspect())
+    }
+  )
+})
+
+test_that("the snapshot carries the aspect ratio", {
   path <- amr_db()
   meta <- meta_fixture()
 
@@ -1067,15 +1170,11 @@ test_that("the snapshot carries the display mode and the aspect ratio", {
     ),
     {
       set_default_inputs(session)
-      session$setInputs(amr_aspect_ratio = 2.2, zoom_view = "TRUE")
+      session$setInputs(amr_aspect_ratio = 2.2)
       session$flushReact()
 
       snap <- snapshot()
       expect_identical(snap$amr_aspect_ratio, 2.2)
-      # zoom_view has no amr_ prefix — it is the shared display-mode control the
-      # Tree declares under the same name — so it travels in its own key, as a
-      # logical rather than as the widget's "TRUE"/"FALSE" strings.
-      expect_identical(snap$zoom_view, TRUE)
     }
   )
 })
@@ -1171,8 +1270,7 @@ test_that("a reset returns the pickers and radios shinyjs::reset() skipped", {
         "amr_cluster_method",
         "amr_level",
         "amr_cluster_rows",
-        "amr_cluster_cols",
-        "zoom_view"
+        "amr_cluster_cols"
       )
       for (id in ids) {
         expect_true(any(endsWith(names(sent()), id)))
@@ -1344,11 +1442,68 @@ test_that("Generate names the isolates of a screen with room for them", {
       expect_equal(layout_fit()$text_scale, 1)
 
       # The export is the canvas the plot is drawn on.
+      settle(session)
       expect_equal(export$width_cm(), plot_canvas()$width_in * 2.54)
       expect_equal(
         export$aspect(),
         plot_canvas()$height_in / plot_canvas()$width_in
       )
+    }
+  )
+})
+
+test_that("the status counts what is plotted and warns about isolates with no hit", {
+  html <- as.character(
+    impl$amr_status(12L, c("gene", "genes"), 4L, c("ISO-3", "ISO-9"))
+  )
+
+  expect_match(html, "2 isolates with no AMR hit", fixed = TRUE)
+  expect_match(html, "ISO-9", fixed = TRUE)
+  expect_match(html, "12 genes in 4 drug classes", fixed = TRUE)
+  expect_false(grepl("Most common", html))
+})
+
+test_that("the status leaves out the drug-class split where there is none", {
+  one <- as.character(
+    impl$amr_status(1L, c("drug class", "drug classes"), NA_integer_, character(0))
+  )
+  many <- as.character(
+    impl$amr_status(11L, c("drug class", "drug classes"), NA_integer_, character(0))
+  )
+  html <- one
+
+  expect_match(one, "1 drug class<", fixed = TRUE)
+  expect_match(many, "11 drug classes<", fixed = TRUE)
+  expect_false(grepl("text-warning", html))
+})
+
+test_that("the rendered status follows the screen and the unscreened isolate", {
+  path <- amr_db()
+  generate <- reactiveVal(0L)
+
+  testServer(
+    visualization_amr$server,
+    args = list(
+      db_path = reactive(path),
+      viz_metadata = reactive(meta_fixture()),
+      generate = generate,
+      plot_type = reactiveVal("AMR")
+    ),
+    {
+      set_default_inputs(session)
+      generate(1L)
+      session$flushReact()
+
+      html <- output$amr_status_ui$html
+      # ISO-4 was never screened; three genes, two of them resistance genes
+      # filed under two drug classes (gyrA's QUINOLONE and blaTEST's own).
+      expect_match(html, "1 isolate with no AMR hit", fixed = TRUE)
+      expect_match(html, "ISO-4", fixed = TRUE)
+      expect_match(html, "3 genes", fixed = TRUE)
+
+      session$setInputs(amr_mode = "prevalence")
+      session$flushReact()
+      expect_match(output$amr_status_ui$html, "3 genes<", fixed = TRUE)
     }
   )
 })

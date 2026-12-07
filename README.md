@@ -1,6 +1,7 @@
 <img src="app/static/images/PhyloTrace_bw.png#gh-light-mode-only" width="70%"/>
 <img src="app/static/images/PhyloTrace.png#gh-dark-mode-only" width="70%"/>
 
+[![Status](https://img.shields.io/badge/Status-Beta-659DA3)](https://github.com/liora-bioinformatics/PhyloTrace/releases)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.10996423-659DA3)](https://doi.org/10.5281/zenodo.10996423)
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-659DA3)](https://www.gnu.org/licenses/gpl-3.0)
 [![Release](https://img.shields.io/github/v/release/liora-bioinformatics/PhyloTrace?label=Release&color=659DA3)](https://github.com/liora-bioinformatics/PhyloTrace/releases)
@@ -20,11 +21,22 @@ patients.*
 
 <br>
 
+<img src="app/static/images/partners_logo_round.svg" width="100%"/>
+
+<sup><sup>Developed in collaboration with Hochschule Furtwangen University (HFU) and Medical
+University of Graz (MUG). Featured on ShinyConf 2024 and R/Medicine 2024.</sup></sup>
+
+<br>
+
+## Features
+
 ### Core-Genome Multilocus Sequence Typing (cgMLST and MLST)
 
-High-resolution strain typing using standardized cgMLST and classical MLST schemes. 40 bacterial
-schemes are currently available via [cgMLST.org](https://www.cgmlst.org) and PubMLST, and are
-continuously updated.
+High-resolution strain typing using standardized cgMLST and classical MLST schemes. Bring the
+scheme files you downloaded from your provider (cgMLST.org, PubMLST, Institut Pasteur BIGSdb,
+Chewie-NS or your own scheme): PhyloTrace validates them and stores the scheme inside the
+database. It never downloads schemes itself, so each provider's terms of use apply to the files
+you import.
 
 <img src="docs/readme/typing-run.png" width="100%"/>
 
@@ -139,10 +151,3 @@ If you use PhyloTrace for your paper or publication, cite us with
 
 PhyloTrace is licensed under the
 [GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0) — see [LICENSE](LICENSE).
-
-<br>
-
-<img src="app/static/images/partners_logo_round.svg" width="50%"/>
-
-<sup><sup>Developed in collaboration with Hochschule Furtwangen University (HFU) and Medical
-University of Graz (MUG). Featured on ShinyConf 2024 and R/Medicine 2024.</sup></sup>

@@ -76,7 +76,7 @@ box::use(
     ],
   app / logic / functions[render_info],
   app / logic / tree_plot,
-  app / logic / phylo[tree_from_distance],
+  app / logic / phylo[distance_summary, tree_from_distance],
   app / logic / viz_export[canvas_export],
   app /
     logic /
@@ -106,11 +106,16 @@ box::use(
       apply_controls,
       control_families,
       on_confirmed_reset,
+      plot_loading_overlay,
       reset_button_row,
       collect_input_snapshot,
+      count_label,
+      distance_issue_lines,
+      end_plot_loading,
       PLOT_SETTLE_MS,
+      status_line,
       text_size_slider,
-      zoom_view_buttons,
+      zoom_viewport,
     ],
   app / logic / viz_layers[layer_cards, layer_defaults, normalize_layers],
 )
@@ -670,7 +675,7 @@ TREE_CONTROLS <- control_families(
     "nj_tippoint_size",
     "nj_heatmap_dend"
   ),
-  radio_groups = c("zoom_view", "nj_heatmap_element_pos"),
+  radio_groups = "nj_heatmap_element_pos",
   colors = c(
     "nj_color",
     "nj_bg",
@@ -713,9 +718,6 @@ branch_length_choices <- function(has_long) {
   }
 }
 
-# `zoom_view` is a string because radioGroupButtons' choiceValues are: the
-# browser reports "FALSE", not FALSE, and updateRadioGroupButtons matches on the
-# value as written.
 TREE_CONTROL_DEFAULTS <- c(
   as.list(FITTED_DEFAULTS),
   list(
@@ -740,8 +742,7 @@ TREE_CONTROL_DEFAULTS <- c(
     nj_bg = "#ffffff",
     nj_tiplab_color = "#000000",
     nj_branch_color = "#000000",
-    nj_tippoint_color = "#3A4657",
-    zoom_view = "FALSE"
+    nj_tippoint_color = "#3A4657"
   )
 )
 
@@ -1232,7 +1233,6 @@ tree_controls <- function(ns, options_ui = NULL) {
         )
       )
     ),
-    zoom_view_buttons(ns),
     reset_button_row(
       ns,
       paste(
@@ -1243,8 +1243,33 @@ tree_controls <- function(ns, options_ui = NULL) {
   )
 }
 
+#' Tree Status for the Setup Sidebar
+#'
+#' The tree's summary and any data problems, mounted by
+#' app/view/visualization_plot.R at the bottom of the plot tab's left sidebar.
+#' Rendered by this module's `output$tree_status_ui`.
+#'
+#' @param id The engine's namespaced id, the same one passed to `ui()`.
+#' @return A `uiOutput`.
 #' @export
-ui <- function(id, generate_id, options_ui = NULL) {
+setup_ui <- function(id) {
+  shiny$uiOutput(shiny$NS(id, "tree_status_ui"), class = "map-geocode-status")
+}
+
+# The status lines for a drawn tree: the distance matrix's problems first, then
+# the tip count with the algorithm and the mean pairwise distance.
+tree_status <- function(n_tips, dist, algo, na_handling) {
+  shiny$tagList(
+    distance_issue_lines(dist, na_handling),
+    status_line(sprintf("%s, %s", count_label(n_tips, "tip"), algo)),
+    if (!is.null(dist) && is.finite(dist$mean)) {
+      status_line(sprintf("Mean pairwise distance %s alleles", format(round(dist$mean, 1))))
+    }
+  )
+}
+
+#' @export
+ui <- function(id, options_ui = NULL) {
   ns <- shiny$NS(id)
 
   layout_sidebar(
@@ -1270,39 +1295,6 @@ ui <- function(id, generate_id, options_ui = NULL) {
     shinyjs::useShinyjs(),
     # Loads waiter.js so the flower spinner used in the loading overlay is styled.
     waiter::useWaiter(),
-    # Loading overlay: shown the moment Generate (in the parent namespace) is
-    # clicked, hidden once the ggtree render fires its value event. Scoped to
-    # this engine's own stage id so it never touches the sibling MST panel. A
-    # timeout is a safety net.
-    shiny$tags$script(
-      shiny$HTML(
-        paste0(
-          "(function(){",
-          "var gen='",
-          generate_id,
-          "';var out='",
-          ns("tree_plot"),
-          "';var stage='",
-          ns("plot_stage"),
-          "';var timer;",
-          "function set(on){var s=document.getElementById(stage);if(!s)return;",
-          # Ignore Generate clicks while this engine's panel is hidden (the
-          # sibling engine is active) — offsetParent is null when display:none.
-          "if(on&&s.offsetParent===null)return;",
-          "s.classList.toggle('is-loading',on);",
-          "if(on){var p=s.querySelector('.viz-plot-prompt');if(p)p.style.display='none';",
-          "clearTimeout(timer);timer=setTimeout(function(){set(false);},45000);}",
-          "else{clearTimeout(timer);}}",
-          "$(document).on('click','#'+gen.replace(/([:.])/g,'\\\\$1'),",
-          "function(){set(true);});",
-          "$(document).on('shiny:value shiny:recalculated',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "$(document).on('shiny:error',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "})();"
-        )
-      )
-    ),
     card(
       full_screen = TRUE,
       class = "plot-card",
@@ -1316,7 +1308,6 @@ server <- function(
   id,
   db_path = shiny$reactive(NULL),
   db_rev = db_events$new_bus(),
-  session_reset = shiny$reactive(0L),
   viz_metadata = shiny$reactive(NULL),
   # Per-column profile of the metadata: declared type, distinct-value count,
   # coverage and group, built once by the coordinator
@@ -1551,6 +1542,12 @@ server <- function(
       )
     })
 
+    # The aspect ratio the last fit wrote, so the canvas can tell a fitted
+    # aspect from one the reader set: only a fitted one lets the annotation
+    # columns widen the page for the text size (rule G1 and G4,
+    # tree_plot$tree_column_gain()).
+    fit_aspect <- shiny$reactiveVal(NULL)
+
     # Fit the layout controls to the data, the way the Map fits its "Max
     # intensity" slider to the busiest place. The coded defaults (aspect 0.6,
     # tip label size 4) suit roughly fifteen tips and nothing else — five
@@ -1659,6 +1656,7 @@ server <- function(
             shiny$isolate(tree_opts()),
             length(tree$tip.label)
           )
+          fit_aspect(value)
         }
         # Sent unconditionally. Guarding on `input[[id]]` — "the slider already
         # shows this" — reads a value the browser may be about to replace: a
@@ -1921,6 +1919,10 @@ server <- function(
     # the guarded Generate observer below when Tree is the active engine.
     tree_obj <- shiny$reactiveVal(NULL)
 
+    # What the last Generate's distance matrix looked like (see
+    # phylo$distance_summary()), for output$tree_status_ui.
+    distance_status <- shiny$reactiveVal(NULL)
+
     # The variable mappings, in draw order. Written only by explicit user
     # actions — never echoed back from the browser the way a picker's value is
     # — which is why they need none of the `fitted` mirroring the rest of the
@@ -2070,6 +2072,11 @@ server <- function(
         # The tree's own aspect. The builder turns it into a plot height, which
         # for a radial layout is not this at all (see tree_legend_cols).
         aspect = fitted$nj_aspect_ratio,
+        # Whether that aspect is still the fit's (see fit_aspect).
+        aspect_fitted = isTRUE(all.equal(
+          as.numeric(fitted$nj_aspect_ratio),
+          as.numeric(fit_aspect() %||% NA_real_)
+        )),
         # Degrees of circle left open for the ring headers. Fitted on Generate
         # and adjustable after; only a radial layout uses it.
         open_angle = fitted$nj_open_angle
@@ -2097,6 +2104,9 @@ server <- function(
       opts <- if (is.null(published)) tree_opts() else published$opts
       meta <- if (is.null(published)) viz_metadata() else published$metadata
       md <- if (is.null(meta)) data.frame() else meta
+      # The guide box's fold room and the columns' text-size gain, solved as the
+      # builder solves them (tree_plot$resolve_text_geometry()).
+      opts <- tree_plot$resolve_text_geometry(opts, meta)
 
       # Solved in tree_plot.R, beside the axis split it has to agree with: the
       # annotations' share is a fraction of the tree's *span*, not of the panel,
@@ -2155,7 +2165,8 @@ server <- function(
         legend_size,
         TREE_PANEL_IN,
         guides$heatmaps,
-        height_in
+        height_in,
+        fold_in = opts$legend_fold_in
       )
       # How much of the panel the annotations asked for the image can hold. The
       # builder stashes the same number on `opts` for the axis solve; here it is
@@ -2263,20 +2274,6 @@ server <- function(
       tree_plot$build_tree_ggtree(p$tree, p$metadata, p$opts)
     })
 
-    # Top-level app-reset: clear the computed tree so the stale plot image is
-    # torn down (not just hidden behind the re-shown prompt), and restore the
-    # sidebar controls to their defaults — mirroring the local "Reset
-    # settings" button.
-    shiny$observeEvent(
-      session_reset(),
-      {
-        tree_obj(NULL)
-        generated(FALSE)
-        reset_tree_settings()
-      },
-      ignoreInit = TRUE
-    )
-
     # Recompute the tree. Fires on Generate, and also on the computation options
     # that now live in this engine's own sidebar rather than the tab's — the
     # missing-value handling, the algorithm and the imported sets. Those are on
@@ -2310,16 +2307,18 @@ server <- function(
 
         # Compute the tree (heavy work is covered by the client-side loading
         # overlay, which stays up until this engine's plot fires its value event).
+        distance_status(NULL)
         tree <- tryCatch(
-          tree_from_distance(
-            dist_cache$get(
+          {
+            dist_mat <- dist_cache$get(
               db_path(),
               na_handling(),
               selected_isolates(),
               imported_sets()
-            ),
-            algo()
-          ),
+            )
+            distance_status(distance_summary(dist_mat, selected_isolates()))
+            tree_from_distance(dist_mat, algo())
+          },
           error = function(e) {
             shiny$showNotification(
               paste("Tree computation failed:", conditionMessage(e)),
@@ -2333,10 +2332,9 @@ server <- function(
             "Could not build a tree: need at least 3 isolates in the database.",
             type = "warning"
           )
-          # No plot will render, so the value event that normally clears the
-          # loading overlay never fires — hide it now instead of leaving the
-          # spinner up until the 45s client-side safety timeout.
-          shinyjs::removeClass(id = "plot_stage", class = "is-loading")
+          # No plot will render, so the paint that normally ends the loading
+          # overlay and the UI hold never comes — end both now.
+          end_plot_loading()
         }
         if (!is.null(tree)) {
           refit_layout(tree, notify = TRUE, choose = TRUE)
@@ -2347,6 +2345,12 @@ server <- function(
         generated(TRUE)
       }
     )
+
+    # Status pinned to the bottom of the left sidebar (setup_ui()).
+    output$tree_status_ui <- shiny$renderUI({
+      shiny$req(generated(), tree_obj())
+      tree_status(length(tree_obj()$tip.label), distance_status(), algo(), na_handling())
+    })
 
     # Restrict a variable-mapping color-scale picker's choices to whichever
     # color_scales categories suit the type of the variable currently mapped
@@ -2678,37 +2682,23 @@ server <- function(
         )
       )
 
-      # Loading overlay, shown/hidden client-side via the `.is-loading` class.
-      loading <- shiny$div(
-        class = "viz-loading",
-        shiny$div(
-          class = "spinner-custom viz-spinner-dark",
-          waiter::spin_flower(),
-          shiny$tags$h5("Generating plot …", class = "viz-loading_text")
-        )
-      )
+      # Shown while the stage has `.is-loading`; see app/js/plot-reveal.js.
+      loading <- plot_loading_overlay()
 
       shiny$div(
-        # `tree-stage` scopes the display-mode CSS to this engine (MST/map share
-        # `viz-plot-stage`). The `is-zoom` modifier is re-applied here on every
-        # (re)mount from the current switch value via isolate() — read without a
-        # reactive dependency so toggling the switch never re-renders the plot;
-        # live toggles are handled by the observer below.
-        class = paste(
-          "viz-plot-stage tree-stage",
-          # radioGroupButtons' choiceValues = c(FALSE, TRUE) round-trip as the
-          # strings "FALSE"/"TRUE" (the widget's HTML `value` attribute), never
-          # as a logical — as.logical() is what makes isTRUE() mean anything here.
-          if (isTRUE(as.logical(shiny$isolate(input$zoom_view)))) "is-zoom"
-        ),
+        class = "viz-plot-stage tree-stage",
         id = ns("plot_stage"),
+        # What app/js/plot-reveal.js waits on before it ends the loading
+        # overlay and the UI hold Generate put up.
+        `data-pt-output` = ns("tree_plot"),
+        `data-pt-reveal` = "image",
         prompt,
         loading,
         # height="auto" lets the container shrink-wrap the image, whose pixel
         # height renderPlot() derives from the panel width and the aspect-ratio
         # control below. The plotOutput default (height="400px") would instead
         # pin the box at 400px and clip the aspect-sized plot.
-        shiny$plotOutput(ns("tree_plot"), height = "auto")
+        zoom_viewport(shiny$plotOutput(ns("tree_plot"), height = "auto"))
       )
     })
 
@@ -2745,24 +2735,6 @@ server <- function(
         min(PLOT_MAX_PX, as.integer(plot_canvas()$height_in * PLOT_RES))
       },
       res = PLOT_RES
-    )
-
-    # Fit ⇄ Zoom display mode, driven by this engine's own `zoom_view` switch
-    # (right sidebar, tree_controls()). Purely toggles the .is-zoom class on the
-    # mounted stage — the image itself is not re-rendered (see the tree-stage
-    # CSS in app/styles/main.scss). ignoreInit: the initial state is already
-    # stamped on the stage div by renderUI's isolate() read, so the first
-    # (FALSE) value needs no toggle; this only fires on user changes.
-    shiny$observeEvent(
-      input$zoom_view,
-      {
-        shinyjs::toggleClass(
-          id = "plot_stage",
-          class = "is-zoom",
-          condition = isTRUE(as.logical(input$zoom_view))
-        )
-      },
-      ignoreInit = TRUE
     )
 
     # --- Heatmap panels ------------------------------------------------------
@@ -3504,10 +3476,10 @@ server <- function(
     snapshot <- shiny$reactive(c(
       collect_input_snapshot(input, "nj_"),
       list(
-        zoom_view = isTRUE(as.logical(input$zoom_view)),
         .layers = nj_layers(),
         .heatmaps = nj_heatmaps(),
-        .clades = nj_clades()
+        .clades = nj_clades(),
+        .fit_aspect = fit_aspect()
       )
     ))
 
@@ -3515,6 +3487,9 @@ server <- function(
       # Same catalogue a reset applies, holding saved values instead of the
       # coded ones.
       apply_controls(session, vals, TREE_CONTROLS)
+      # Whether the saved aspect was the fit's, so the reopened figure widens
+      # its columns exactly as the saved one did.
+      fit_aspect(vals$.fit_aspect)
 
       # Put the fitted controls' saved values straight into the mirrors the
       # render reads, so restoring an Analysis redraws the tree once rather than

@@ -116,11 +116,18 @@ test_that("coerce_custom_value canonicalises per type and rejects the rest", {
   expect_identical(value("12.5", "numeric"), "12.5")
   # Never stored in scientific notation - it must round-trip as written.
   expect_identical(value("1000000", "numeric"), "1000000")
+  expect_identical(value("0.123456789", "numeric"), "0.123456789")
   expect_false(ok("12,5", "numeric"))
 
   expect_identical(value("2026-07-21", "date"), "2026-07-21")
   expect_false(ok("21.07.2026", "date"))
   expect_false(ok("2026-13-01", "date"))
+  expect_false(ok("2026-07-21x", "date"))
+
+  expect_identical(value("2024", "year"), "2024")
+  expect_identical(value("2024.0", "year"), "2024")
+  expect_false(ok("24", "year"))
+  expect_false(ok("2024-01-01", "year"))
 
   expect_identical(value("Yes", "boolean"), "yes")
   expect_identical(value("0", "boolean"), "no")
@@ -270,4 +277,29 @@ test_that("update_custom_field renames and delete_custom_field cascades", {
 
 test_that("custom_col prefixes with the shared reserved prefix", {
   expect_identical(custom_fields$custom_col("ward"), "custom_ward")
+})
+
+test_that("validate_custom_name rejects names that read like an existing field", {
+  path <- fixture()
+  # geo_loc_name_country is shown as "Country", sample_collection_date as
+  # "Collection Date": a custom variable of that name would look identical.
+  expect_match(custom_fields$validate_custom_name(path, "Country"), "Country")
+  expect_match(custom_fields$validate_custom_name(path, "collection-date"), "Collection Date")
+  expect_null(custom_fields$validate_custom_name(path, "Country_of_origin"))
+
+  custom_fields$create_custom_field(path, "sampling_site", "text")
+  expect_match(custom_fields$validate_custom_name(path, "Sampling-Site"), "custom variable")
+})
+
+test_that("coerce_custom_value() validates the fixed geographic types", {
+  ok <- custom_fields$coerce_custom_value("DE", "country")
+  expect_true(ok$ok)
+  expect_identical(ok$value, "Germany")
+  expect_false(custom_fields$coerce_custom_value("Atlantis", "country")$ok)
+
+  coords <- custom_fields$coerce_custom_value("52,52; 13,40", "coordinates")
+  expect_identical(coords$value, "52.52, 13.4")
+  expect_false(custom_fields$coerce_custom_value("152.5, 13", "coordinates")$ok)
+  # Blank stays blank, as for every other type.
+  expect_identical(custom_fields$coerce_custom_value("", "country")$value, NA_character_)
 })

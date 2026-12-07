@@ -4,13 +4,16 @@
 # sidebar, the map output and all map-specific reactive state. Mounted by
 # app/view/visualization.R inside a navset_hidden panel; the shared Generate
 # button, plot type, session reset and per-isolate metadata are forwarded in as
-# reactives — the same contract the MST and Tree engines use. Isolate
-# coordinates are derived from the metadata's spatial fields
-# (geo_loc_name_city + geo_loc_name_state_province + geo_loc_name_country),
-# geocoded once per distinct place via OSM/Nominatim on Generate.
+# reactives — the same contract the MST and Tree engines use. Isolates are
+# placed by geo_loc_coordinates where readable (app/logic/geo.R), otherwise by
+# their postcode + city + state/province + country, geocoded once per distinct
+# place via OSM/Nominatim on Generate. Countries resolve locally against the
+# Natural Earth vocabulary, so the country choropleth needs no geocoding at all;
+# the state/province choropleth counts each isolate in the bundled Natural Earth
+# admin-1 region its point falls in (dev/build_admin1.R), assigned on Generate.
 #
 # Four map modes share one builder (`build_map`): Markers (styled points),
-# Choropleth (countries shaded by isolate count, from Natural Earth polygons),
+# Choropleth (countries or states/provinces shaded by isolate count),
 # Heatmap (point density) and Charts (a minichart per location). Rendering is a
 # single renderLeaflet reacting to the geocoded coords and a debounced bundle of
 # all control inputs (`map_opts`); the same builder backs the HTML export. The
@@ -18,84 +21,53 @@
 # Generate, so the base tiles and the coordinates always appear together.
 
 box::use(
-  shiny,
-  bslib[
-    as_fill_carrier,
-    input_switch,
-    layout_sidebar,
-    nav_panel,
-    navset_tab,
-    sidebar,
-    accordion,
-    accordion_panel,
-    card,
-    card_body,
-    tooltip,
-  ],
-  shinyWidgets[
-    radioGroupButtons,
-    updateRadioGroupButtons,
-    pickerInput,
-    updatePickerInput,
-    updateVirtualSelect,
-  ],
-  leaflet[
-    leaflet,
-    leafletOptions,
-    leafletOutput,
-    renderLeaflet,
-    leafletProxy,
-    addTiles,
-    addProviderTiles,
-    tileOptions,
-    addMapPane,
-    addCircleMarkers,
-    addPolygons,
-    highlightOptions,
-    addLegend,
-    addScaleBar,
-    addMiniMap,
-    addControl,
-    addSimpleGraticule,
-    markerClusterOptions,
-    labelOptions,
-    labelFormat,
-    pathOptions,
-    colorFactor,
-    colorNumeric,
-    fitBounds,
-    flyToBounds,
-    flyTo,
-    setView,
-  ],
-  htmlwidgets[onRender],
+  bslib,
+  htmltools[HTML],
+  htmlwidgets[JS, onRender, saveWidget],
+  leaflet,
   leaflet.extras[addFullscreenControl, addHeatmap],
-  leaflet.minicharts[addMinicharts, clearMinicharts],
+  leaflet.minicharts[addMinicharts, clearMinicharts, updateMinicharts],
   rlang[`%||%`],
-  tidygeocoder[geocode],
-  shinyjs[runjs],
-  utils[read.csv, write.csv],
+  shiny,
+  shinyWidgets[
+    pickerInput,
+    radioGroupButtons,
+    updatePickerInput,
+    updateRadioGroupButtons,
+    updateVirtualSelect,
+    virtualSelectInput,
+  ],
+  shinyjs[runjs, toggle, toggleClass, toggleState, useShinyjs],
+  stats[aggregate, setNames],
+  utils[head, tail],
+  waiter[Waiter, spin_flower, useWaiter],
 )
 box::use(
   app /
     logic /
-    viz_helpers[
-      apply_controls,
-      collect_input_snapshot,
-      control_families,
-      field_select,
-      granularity_select,
-      on_confirmed_reset,
-      resolve_gradient_palette,
-      resolve_qualitative_palette,
-      scale_select,
-      suitable_scale_categories,
-      update_field_select,
-      viz_color,
+    date_bins[
+      bin_date_values,
+      date_extent,
+      date_precision,
+      first_dated_field,
+      in_date_range,
+      is_binned,
+      parse_dates,
+      timeline_fields
     ],
-  app / logic / date_bins[bin_date_values, is_binned],
   app / logic / db_events,
+  app / logic / field_labels[field_label],
+  app /
+    logic /
+    field_profile[
+      field_profiles_of = field_profiles,
+      profile_for,
+      scale_categories_for,
+    ],
   app / logic / functions[render_info],
+  app / logic / geo[country_code, format_coordinates, parse_coordinates],
+  app / logic / geocode_cache[clear_geocodes, read_geocodes, write_geocodes],
+  app / logic / geocoder[geocode_places, geocode_stop_text],
   app /
     logic /
     mapping_engine[
@@ -107,15 +79,8 @@ box::use(
       rebalance_layers,
       set_layer_granularity,
     ],
-  app / logic / paths[app_local_share_path],
-  app / logic / field_labels[field_label],
-  app /
-    logic /
-    field_profile[
-      field_profiles_of = field_profiles,
-      profile_for,
-      scale_categories_for,
-    ],
+  app / logic / urls[MAP_BASEMAPS, MAP_LABEL_TILES],
+  app / logic / viz_helpers,
   app /
     logic /
     viz_layers[
@@ -129,25 +94,21 @@ box::use(
     ],
 )
 
-# Basemap providers offered in the Basemap select. Only ones that serve tiles
-# without an API key: CARTO's basemaps now stamp "API KEY REQUIRED" across every
-# tile requested without one, so they are not offered.
-map_providers <- c(
-  "OpenStreetMap" = "OpenStreetMap",
-  "OSM Humanitarian" = "OpenStreetMap.HOT",
-  "OSM (German style)" = "OpenStreetMap.DE",
-  "OpenTopoMap" = "OpenTopoMap",
-  "Esri Satellite" = "Esri.WorldImagery",
-  "Esri Topographic" = "Esri.WorldTopoMap",
-  "Esri Streets" = "Esri.WorldStreetMap",
-  "Esri NatGeo" = "Esri.NatGeoWorldMap",
-  "Esri Gray Canvas" = "Esri.WorldGrayCanvas"
+# Basemaps offered in the Basemap select (see MAP_BASEMAPS for which and why).
+map_providers <- MAP_BASEMAPS
+
+# Why Save is disabled for an HTML export on the OpenStreetMap basemap.
+osm_html_block_reason <- paste(
+  "OpenStreetMap blocks its map tiles in saved HTML files.",
+  "Choose another basemap to export as HTML."
 )
 
 # Basemap auto-selected when the user switches into each map mode (a sensible
-# starting point per mode; the user can still change it afterward).
+# starting point per mode; the user can still change it afterward). Markers
+# uses the German-style OSM rather than the standard one, whose tile servers
+# block saved HTML files (see the export contract's `blocked`).
 mode_tile_defaults <- c(
-  Markers = "OpenStreetMap",
+  Markers = "OpenStreetMap.DE",
   Choropleth = "Esri.WorldGrayCanvas",
   Heatmap = "Esri.WorldGrayCanvas",
   Charts = "Esri.WorldGrayCanvas"
@@ -160,10 +121,7 @@ mode_tile_defaults <- c(
 # still useful for context, though, so Esri's labels-only reference layer for
 # its gray canvas is placed in its own pane stacked above the polygon overlay.
 # It is not in leaflet.providers, hence a URL rather than a provider name.
-choropleth_labels_url <- paste0(
-  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/",
-  "World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
-)
+choropleth_labels_url <- MAP_LABEL_TILES
 choropleth_labels_attribution <- "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
 
 # --- Variable mapping and control defaults -----------------------------------
@@ -197,7 +155,7 @@ HOVER_DEFAULT <- "isolate"
 # viz_helpers.R). Absent on purpose: `map_layer_add` clears itself the moment
 # it is picked from, and `map_daterange` is fitted to the loaded data rather
 # than declared, so it is refitted after the catalogue rather than reset by it.
-MAP_CONTROLS <- control_families(
+MAP_CONTROLS <- viz_helpers$control_families(
   switches = c(
     "map_scalebar",
     "map_minimap",
@@ -217,7 +175,7 @@ MAP_CONTROLS <- control_families(
     "map_heat_scale",
     "map_chart_type"
   ),
-  virtual_selects = c("map_popup", "map_hover_field"),
+  virtual_selects = c("map_focus", "map_popup", "map_hover_field"),
   sliders = c(
     "map_cluster_radius",
     "map_radius",
@@ -233,7 +191,7 @@ MAP_CONTROLS <- control_families(
   ),
   numerics = "map_legend_digits",
   texts = "map_legend_title",
-  radio_groups = c("map_interval", "map_region_transform"),
+  radio_groups = c("map_interval", "map_region_level", "map_region_transform"),
   colors = c("map_marker_color", "map_region_border")
 )
 
@@ -242,6 +200,8 @@ MAP_CONTROLS <- control_families(
 map_control_defaults <- function() {
   list(
     map_mode = "Markers",
+    # Nothing ticked: the whole world.
+    map_focus = character(0),
     map_tiles = mode_tile_defaults[["Markers"]],
     map_scalebar = TRUE,
     map_minimap = TRUE,
@@ -262,6 +222,7 @@ map_control_defaults <- function() {
     map_interval = "Day",
     map_show_time_label = TRUE,
     map_region_fixed_scale = TRUE,
+    map_region_level = "country",
     map_region_transform = "Raw",
     map_region_scale = "Oranges",
     map_region_opacity = 0.7,
@@ -279,16 +240,96 @@ map_control_defaults <- function() {
   )
 }
 
-# Natural Earth country polygons are fetched once and cached for the choropleth.
+# Margin, in pixels, kept between the outermost isolates and the map's edge
+# when the view is fitted to them, so edge markers and clusters stay whole.
+FIT_PADDING_PX <- 50
+
+# Natural Earth country and admin-1 polygons, loaded once per process and
+# cached for the choropleth.
 .world_env <- new.env(parent = emptyenv())
+# sf and rnaturalearth are imported here rather than at the top so they load on
+# the first map generation, not at app startup.
 get_world <- function() {
   if (is.null(.world_env$sf)) {
-    .world_env$sf <- rnaturalearth::ne_countries(
+    box::use(
+      rnaturalearth[ne_countries],
+    )
+    .world_env$sf <- ne_countries(
       scale = 50,
       returnclass = "sf"
     )
   }
   .world_env$sf
+}
+
+# Levels the choropleth counts at, as offered in the Region tab. "country"
+# joins each isolate's stated country to Natural Earth admin-0; "admin1" counts
+# it in the state/province its point falls in. A finer level (admin-2) would be
+# one more entry here, a column in build_map_coords() and a branch in
+# choropleth_units().
+REGION_LEVELS <- c("Country" = "country", "State / province" = "admin1")
+
+# Natural Earth admin-1 regions (adm1_code, name, adm0_a3, country, geometry),
+# bundled by dev/build_admin1.R. Static reference data, so the process-level
+# cache is safe across session restarts. sf is imported here so it loads on the
+# first Generate, not at app startup; it also registers the sf methods the
+# stored object needs.
+get_admin1 <- function() {
+  if (is.null(.world_env$admin1)) {
+    box::use(
+      sf[st_crs],
+    )
+    shapes <- readRDS(box::file("../logic/data/admin1.rds"))
+    stopifnot(identical(st_crs(shapes)$epsg, 4326L))
+    .world_env$admin1 <- shapes
+  }
+  .world_env$admin1
+}
+
+# The admin-1 region (adm1_code) each point falls in. A point outside every
+# region (just offshore, or in a hairline gap between simplified neighbours) is
+# snapped to the nearest one within COUNTRY_TOLERANCE_M; beyond that it is NA.
+# Distinct points are tested once, as isolates often share a geocoded place.
+admin1_of <- function(lat, lon) {
+  box::use(
+    sf[st_as_sf, st_distance, st_intersects, st_nearest_feature],
+  )
+  out <- rep(NA_character_, length(lat))
+  ok <- which(!is.na(lat) & !is.na(lon))
+  if (!length(ok)) {
+    return(out)
+  }
+  admin1 <- get_admin1()
+  spot <- paste(lat[ok], lon[ok])
+  first <- !duplicated(spot)
+  pts <- st_as_sf(
+    data.frame(lon = lon[ok][first], lat = lat[ok][first]),
+    coords = c("lon", "lat"),
+    crs = 4326
+  )
+  hit <- vapply(st_intersects(pts, admin1), function(i) i[1], integer(1))
+  away <- which(is.na(hit))
+  if (length(away)) {
+    nearest <- st_nearest_feature(pts[away, ], admin1)
+    dist <- as.numeric(st_distance(pts[away, ], admin1[nearest, ], by_element = TRUE))
+    close <- dist <= COUNTRY_TOLERANCE_M
+    hit[away[close]] <- nearest[close]
+  }
+  out[ok] <- admin1$adm1_code[hit][match(spot, spot[first])]
+  out
+}
+
+# The admin-1 regions a state-level choropleth draws for these assigned codes:
+# every region of each country holding at least one of them, so a country is
+# shown whole, zero-count regions included. NULL when nothing was assigned.
+admin1_shapes <- function(codes) {
+  codes <- unique(codes[!is.na(codes)])
+  if (!length(codes)) {
+    return(NULL)
+  }
+  admin1 <- get_admin1()
+  countries <- unique(admin1$adm0_a3[admin1$adm1_code %in% codes])
+  admin1[admin1$adm0_a3 %in% countries, ]
 }
 
 # --- coordinate resolution ---------------------------------------------------
@@ -303,9 +344,54 @@ empty_geocode_status <- function() {
     n_cached = 0L,
     n_new = 0L,
     n_failed_places = 0L,
-    failed_preview = ""
+    failed_preview = "",
+    # Why geocoding stopped before trying every place (see geocode_places()),
+    # "" when it did not.
+    geocode_stop = "",
+    # The geocoder's own error, when it aborted rather than missing places.
+    geocode_error = "",
+    # Coordinates that could not be read, so the row fell back to geocoding.
+    n_bad_coords = 0L,
+    # Country spellings outside the vocabulary (no choropleth region).
+    n_unknown_country = 0L,
+    # Coordinates off their isolate's stated country (see country_fit()).
+    n_outside = 0L,
+    n_swapped = 0L,
+    # Isolates placed at city level because their postcode was not found.
+    n_postcode_fallback = 0L,
+    # Isolates with a location but no admin-1 region (no point, a point naming
+    # only the country, or a point at sea): not counted at state level.
+    n_admin1_uncounted = 0L,
+    # One row per affected isolate and problem, behind the advisories' tooltips
+    # and the full list in the "Show all" dialog (see geo_problem_table()).
+    problems = geo_problems()
   )
 }
+
+# Kinds of geographic data note, in the order the "Show all" table sorts them.
+# Unmapped isolates have no advisory line of their own (the headline counts
+# them) but are listed in the table too.
+GEO_PROBLEM_KINDS <- c(
+  "not_found", "postcode_fallback", "unknown_country", "bad_coords", "swapped", "outside",
+  "admin1_uncounted"
+)
+
+# Problem rows for one kind: the isolate, the field and the value as entered.
+geo_problems <- function(kind = character(0), isolate = character(0),
+                         field = character(0), value = character(0)) {
+  data.frame(
+    kind = rep(kind, length.out = length(isolate)),
+    isolate = as.character(isolate),
+    field = rep(field, length.out = length(isolate)),
+    value = as.character(value),
+    stringsAsFactors = FALSE
+  )
+}
+
+# How far (metres) a point may lie outside its country's 1:50m outline and
+# still count as inside it: coastal and island sites routinely fall just off a
+# generalised coastline.
+COUNTRY_TOLERANCE_M <- 25000
 
 # Up to this many failed place strings are named in the sidebar feedback;
 # beyond that it just adds a "+N more" tail rather than growing unbounded.
@@ -329,152 +415,284 @@ format_failed_preview <- function(failed_places) {
   txt
 }
 
-# Join city/state/country (most specific first) into one place string per
-# isolate row, so Nominatim resolves each to the finest available point. Shared
-# by build_map_coords() (the geocoder itself) and geocode_pending_count() (the
-# pre-flight count shown in the waiter), so the two can never disagree about
-# exactly which strings get geocoded.
-build_place_strings <- function(meta) {
+# Advisory lines for the sidebar status: data problems a Generate found that
+# do not stop the map but make it less true than it looks. Each names what was
+# affected in its tooltip and how to fix it, and `details_id` adds a link to
+# the full list. NULL when there is nothing to say.
+geo_advisories <- function(s, details_id = NULL) {
+  probs <- s$problems
+  if (is.null(probs) || !nrow(probs)) {
+    return(NULL)
+  }
+  # One line per kind; its tooltip explains the problem and names the first
+  # few isolates with the value as entered, one per line. `info` lines report
+  # something worth knowing that is not a data error.
+  line <- function(kind, text, tip, info = FALSE) {
+    rows <- probs[probs$kind == kind, , drop = FALSE]
+    if (!nrow(rows)) {
+      return(NULL)
+    }
+    shown <- head(rows, max_failed_preview)
+    items <- lapply(seq_len(nrow(shown)), function(i) {
+      shiny$div(
+        class = "geo-tip-item",
+        shiny$tags$b(shown$isolate[i]),
+        shiny$tags$br(),
+        if (nzchar(shown$value[i])) shown$value[i] else "(empty)"
+      )
+    })
+    more <- nrow(rows) - nrow(shown)
+    bslib$tooltip(
+      shiny$div(
+        class = if (info) "small text-muted mb-1" else "small text-warning mb-1",
+        shiny$icon(if (info) "circle-info" else "triangle-exclamation"),
+        sprintf(text, nrow(rows))
+      ),
+      shiny$div(tip),
+      items,
+      if (more > 0) shiny$div(class = "geo-tip-more", sprintf("and %d more", more)),
+      options = list(customClass = "geo-advisory-tip")
+    )
+  }
+  lines <- Filter(Negate(is.null), list(
+    line(
+      "postcode_fallback",
+      " %d isolate(s) placed at city level",
+      paste(
+        "The geocoder did not know their postcode, so they were placed by",
+        "city, state and country instead."
+      ),
+      info = TRUE
+    ),
+    line(
+      "unknown_country",
+      " %d isolate(s) name an unrecognised country",
+      paste(
+        "Not counted on the choropleth. Pick the country from the list in the",
+        "Database browser or use its ISO code."
+      )
+    ),
+    line(
+      "bad_coords",
+      " %d coordinate value(s) unreadable",
+      paste(
+        "Placed by their place names instead. Write latitude, longitude,",
+        "e.g. 52.52, 13.40."
+      )
+    ),
+    line(
+      "swapped",
+      " %d isolate(s) with latitude and longitude swapped",
+      paste(
+        "Their coordinates only fall inside the stated country with the two",
+        "values exchanged."
+      )
+    ),
+    line(
+      "outside",
+      " %d isolate(s) placed outside their country",
+      sprintf(
+        "Their coordinates lie more than %g km outside the stated country.",
+        COUNTRY_TOLERANCE_M / 1000
+      )
+    ),
+    line(
+      "admin1_uncounted",
+      " %d isolate(s) not counted by state/province",
+      paste(
+        "They have no point inside a state or province: their place could not",
+        "be geocoded, names only the country, or lies at sea. Add coordinates",
+        "or a city, postcode or state/province."
+      )
+    )
+  ))
+  n_isolates <- length(unique(probs$isolate))
+  shiny$tagList(
+    lines,
+    if (!is.null(details_id)) {
+      shiny$actionLink(
+        details_id,
+        sprintf("Show all %d affected isolate%s", n_isolates, if (n_isolates == 1) "" else "s"),
+        class = "small geo-problems-link"
+      )
+    }
+  )
+}
+
+# Short label of each problem kind, for the "Show all" dialog's table.
+GEO_PROBLEM_LABELS <- c(
+  not_found = "Place not found, not mapped",
+  postcode_fallback = "Postcode not found, placed at city level",
+  unknown_country = "Unrecognised country",
+  bad_coords = "Unreadable coordinates",
+  swapped = "Latitude and longitude swapped",
+  outside = "Outside the stated country",
+  admin1_uncounted = "Not counted by state/province"
+)
+
+# Every affected isolate as a table, sorted by problem kind then isolate.
+geo_problem_table <- function(probs) {
+  probs <- probs[order(match(probs$kind, GEO_PROBLEM_KINDS), probs$isolate), , drop = FALSE]
+  shiny$div(
+    class = "geo-problem-table",
+    shiny$tags$table(
+      class = "table table-sm table-striped",
+      shiny$tags$thead(shiny$tags$tr(
+        shiny$tags$th("Isolate"),
+        shiny$tags$th("Problem"),
+        shiny$tags$th("Field"),
+        shiny$tags$th("Value as entered")
+      )),
+      shiny$tags$tbody(lapply(seq_len(nrow(probs)), function(i) {
+        shiny$tags$tr(
+          shiny$tags$td(probs$isolate[i]),
+          shiny$tags$td(GEO_PROBLEM_LABELS[[probs$kind[i]]]),
+          shiny$tags$td(probs$field[i]),
+          shiny$tags$td(probs$value[i])
+        )
+      }))
+    )
+  )
+}
+
+# The status as the current view needs it. State-level rows only matter while
+# the choropleth counts by state/province; elsewhere they would flag every
+# isolate that names just its country, so they are left out of the advisories
+# and the "Show all" dialog.
+status_for_view <- function(s, mode, level) {
+  if (is.null(s$problems) || (identical(mode, "Choropleth") && identical(level, "admin1"))) {
+    return(s)
+  }
+  s$problems <- s$problems[s$problems$kind != "admin1_uncounted", , drop = FALSE]
+  s
+}
+
+# Join postcode/city/state/country (most specific first) into one place string
+# per isolate row, so Nominatim resolves each to the finest available point;
+# the postcode leads its city ("10115 Berlin, Berlin, Germany"), as addresses
+# write it. `postcode = FALSE` gives the coarser string build_map_coords()
+# retries with. Shared with geocode_pending_count() (the pre-flight count shown
+# in the waiter), so the two can never disagree about which strings get
+# geocoded.
+build_place_strings <- function(meta, postcode = TRUE) {
   col <- function(name) {
-    if (name %in% names(meta)) meta[[name]] else rep(NA_character_, nrow(meta))
+    v <- if (name %in% names(meta)) {
+      meta[[name]]
+    } else {
+      rep(NA_character_, nrow(meta))
+    }
+    v <- trimws(as.character(v))
+    v[is.na(v)] <- ""
+    v
   }
   city <- col("geo_loc_name_city")
+  if (postcode) {
+    city <- trimws(paste(col("geo_loc_name_postal_code"), city))
+  }
   state <- col("geo_loc_name_state_province")
   country <- col("geo_loc_name_country")
   vapply(
     seq_len(nrow(meta)),
     function(i) {
-      parts <- trimws(c(city[i], state[i], country[i]))
-      parts <- parts[!is.na(parts) & nzchar(parts)]
-      paste(parts, collapse = ", ")
+      parts <- c(city[i], state[i], country[i])
+      paste(parts[nzchar(parts)], collapse = ", ")
     },
     character(1)
   )
 }
 
-# Parse the free-text `geo_loc_coordinates` field into numeric lat/long. Accepts
-# "latitude, longitude" in decimal degrees (comma-, semicolon- or
-# whitespace-separated); anything that isn't exactly two in-range numbers
-# (|lat| <= 90, |lon| <= 180) yields NA, so a blank or malformed entry simply
-# falls back to geocoding the place string. Vectorised: returns a data.frame
-# with `latitude` and `longitude`, one row per input.
-parse_coordinates <- function(x) {
-  n <- length(x)
-  out <- data.frame(
-    latitude = rep(NA_real_, n),
-    longitude = rep(NA_real_, n),
-    stringsAsFactors = FALSE
+# Which explicit coordinates fall more than COUNTRY_TOLERANCE_M outside the
+# Natural Earth outline of the country their isolate names, and which of those
+# would land inside with latitude and longitude swapped, the commonest entry
+# slip. Tested one country at a time against its own polygon only. Purely
+# advisory: a geometry failure reports nothing rather than blocking the map.
+country_fit <- function(lat, lon, code) {
+  box::use(
+    sf[st_as_sf, st_is_within_distance],
   )
-  if (!n) {
+  n <- length(lat)
+  out <- list(outside = rep(FALSE, n), swapped = rep(FALSE, n))
+  world <- get_world()
+  check <- which(!is.na(lat) & !is.na(lon) & code %in% world$adm0_a3)
+  if (!length(check)) {
     return(out)
   }
-  raw <- trimws(as.character(x))
-  for (i in seq_len(n)) {
-    s <- raw[i]
-    if (is.na(s) || !nzchar(s)) {
-      next
+  # Whether each point lies within reach of its country's polygon.
+  near <- function(la, lo, cc) {
+    hit <- rep(FALSE, length(la))
+    for (country in unique(cc)) {
+      sel <- which(cc == country)
+      pts <- st_as_sf(
+        data.frame(lon = lo[sel], lat = la[sel]),
+        coords = c("lon", "lat"),
+        crs = 4326
+      )
+      reach <- st_is_within_distance(
+        pts,
+        world[world$adm0_a3 == country, ],
+        dist = COUNTRY_TOLERANCE_M
+      )
+      hit[sel] <- lengths(reach) > 0
     }
-    parts <- suppressWarnings(as.numeric(trimws(strsplit(s, "[,;[:space:]]+")[[
-      1
-    ]])))
-    parts <- parts[!is.na(parts)]
-    if (length(parts) != 2L) {
-      next
-    }
-    if (abs(parts[1]) <= 90 && abs(parts[2]) <= 180) {
-      out$latitude[i] <- parts[1]
-      out$longitude[i] <- parts[2]
-    }
+    hit
   }
-  out
-}
-
-# --- persistent geocode cache -----------------------------------------------
-
-# Cross-session cache of resolved place → coordinates, stored as a CSV alongside
-# the app's other local state (app_local_share_path, next to state.json /
-# event_list.rds). A place string's coordinates never change, so entries never
-# expire. Only SUCCESSFUL lookups are stored — a place that failed to resolve
-# (often a transient network issue) is retried on the next Generate rather than
-# remembered as unmappable. Reusing resolved coordinates like this is also what
-# the OSM/Nominatim usage policy asks for (cache results; don't re-query them).
-geocode_cache_path <- function() {
-  file.path(app_local_share_path, "geocode_cache.csv")
-}
-
-# Load the cache as a data.frame (place, latitude, longitude), or an empty frame
-# with those columns when there is no cache file yet. Defensive against a
-# missing/older/corrupt file: anything unreadable or lacking the expected
-# columns, and any row without usable coordinates, is treated as "not cached".
-read_geocode_cache <- function(path = geocode_cache_path()) {
-  empty <- data.frame(
-    place = character(0),
-    latitude = numeric(0),
-    longitude = numeric(0),
-    stringsAsFactors = FALSE
-  )
-  if (!file.exists(path)) {
-    return(empty)
-  }
-  cached <- tryCatch(
-    read.csv(
-      path,
-      stringsAsFactors = FALSE,
-      colClasses = c(place = "character")
-    ),
-    error = function(e) empty
-  )
-  if (!all(c("place", "latitude", "longitude") %in% names(cached))) {
-    return(empty)
-  }
-  cached <- cached[, c("place", "latitude", "longitude"), drop = FALSE]
-  cached$latitude <- suppressWarnings(as.numeric(cached$latitude))
-  cached$longitude <- suppressWarnings(as.numeric(cached$longitude))
-  cached[
-    !is.na(cached$place) &
-      nzchar(cached$place) &
-      !is.na(cached$latitude) &
-      !is.na(cached$longitude),
-    ,
-    drop = FALSE
-  ]
-}
-
-# Persist the cache, overwriting the file. Best-effort: a write failure (e.g. a
-# read-only home dir) must never break map generation — the coordinates for
-# this session are already in hand, only the cross-session speedup is lost — so
-# it is wrapped and silently ignored.
-write_geocode_cache <- function(df, path = geocode_cache_path()) {
-  df <- df[!duplicated(df$place), , drop = FALSE]
   tryCatch(
-    write.csv(df, path, row.names = FALSE),
-    error = function(e) NULL
+    {
+      away <- check[!near(lat[check], lon[check], code[check])]
+      flippable <- away[abs(lon[away]) <= 90]
+      swapped <- flippable[near(
+        lon[flippable],
+        lat[flippable],
+        code[flippable]
+      )]
+      out$swapped[swapped] <- TRUE
+      out$outside[setdiff(away, swapped)] <- TRUE
+      out
+    },
+    error = function(e) out
   )
 }
+
+# --- geocode cache -----------------------------------------------------------
+
+# Resolved places are kept in the loaded database (app/logic/geocode_cache.R),
+# so they travel with it. A place string's coordinates do not change, so entries
+# never expire. Only SUCCESSFUL lookups are stored: a place that failed (often a
+# passing network issue) is retried on the next Generate. Reusing resolved
+# coordinates is also what the OSM/Nominatim usage policy asks for.
 
 # Resolve a set of distinct place strings to coordinates, cache-first: places
-# already in the persistent cache are served from it, and only the rest are sent
+# already in the database's cache are served from it, and only the rest are sent
 # to Nominatim. Newly resolved places are appended to the cache. Returns a list
 # with `located` (one row per distinct place — place, latitude, longitude, with
 # NA coords where a lookup failed), `n_cached` (distinct places served from the
-# cache) and `n_new` (distinct places freshly geocoded this call), for the
-# geocode-status feedback.
-geocode_places_cached <- function(
-  place_vec,
-  cache_path = geocode_cache_path()
-) {
+# cache), `n_new` (distinct places freshly geocoded this call), `stopped` and
+# `error` (see geocode_places()), for the geocode-status feedback. A geocoder
+# failure leaves its places unresolved instead of aborting, so isolates with
+# explicit coordinates and cached places still reach the map.
+# `progress`, when given, is called before each lookup with the number done,
+# the number to do and the seconds spent so far.
+geocode_places_cached <- function(place_vec, db_path = NULL, progress = NULL) {
   places <- unique(place_vec[!is.na(place_vec) & nzchar(place_vec)])
+  # rep() rather than a scalar NA: with no places (every isolate carries its
+  # own coordinates) a scalar makes data.frame() fail on 0 vs 1 rows.
   located <- data.frame(
     place = places,
-    latitude = NA_real_,
-    longitude = NA_real_,
+    latitude = rep(NA_real_, length(places)),
+    longitude = rep(NA_real_, length(places)),
     stringsAsFactors = FALSE
   )
   if (!length(places)) {
-    return(list(located = located, n_cached = 0L, n_new = 0L))
+    return(list(
+      located = located,
+      n_cached = 0L,
+      n_new = 0L,
+      stopped = "",
+      error = ""
+    ))
   }
 
-  cache <- read_geocode_cache(cache_path)
+  cache <- read_geocodes(db_path)
   hit <- match(located$place, cache$place)
   located$latitude <- cache$latitude[hit]
   located$longitude <- cache$longitude[hit]
@@ -482,14 +700,18 @@ geocode_places_cached <- function(
 
   todo <- located$place[is.na(hit)]
   n_new <- 0L
+  stopped <- ""
+  error <- ""
   if (length(todo)) {
-    fresh <- geocode(
-      data.frame(place = todo, stringsAsFactors = FALSE),
-      place,
-      method = "osm",
-      lat = "latitude",
-      long = "longitude"
+    looked_up <- geocode_places(todo, progress)
+    fresh <- data.frame(
+      place = todo,
+      latitude = looked_up$latitude,
+      longitude = looked_up$longitude,
+      stringsAsFactors = FALSE
     )
+    stopped <- looked_up$stopped
+    error <- looked_up$message
     fill <- match(located$place, fresh$place)
     got <- !is.na(fill)
     located$latitude[got] <- fresh$latitude[fill[got]]
@@ -499,16 +721,16 @@ geocode_places_cached <- function(
     ok <- !is.na(fresh$latitude) & !is.na(fresh$longitude)
     n_new <- sum(ok)
     if (n_new > 0) {
-      write_geocode_cache(
-        rbind(
-          cache,
-          fresh[ok, c("place", "latitude", "longitude"), drop = FALSE]
-        ),
-        cache_path
-      )
+      write_geocodes(db_path, fresh[ok, c("place", "latitude", "longitude"), drop = FALSE])
     }
   }
-  list(located = located, n_cached = n_cached, n_new = n_new)
+  list(
+    located = located,
+    n_cached = n_cached,
+    n_new = n_new,
+    stopped = stopped,
+    error = error
+  )
 }
 
 # How many DISTINCT, non-empty places from this metadata are NOT already in the
@@ -516,7 +738,7 @@ geocode_places_cached <- function(
 # Generate. This is what drives the wait, so it (not the full place count) is
 # what the waiter countdown is seeded from. Computed up front, cheaply, before
 # the blocking call.
-geocode_pending_count <- function(meta, cache_path = geocode_cache_path()) {
+geocode_pending_count <- function(meta, db_path = NULL) {
   if (is.null(meta) || !nrow(meta)) {
     return(0L)
   }
@@ -532,150 +754,478 @@ geocode_pending_count <- function(meta, cache_path = geocode_cache_path()) {
   has_explicit <- !is.na(explicit$latitude) & !is.na(explicit$longitude)
   places <- unique(build_place_strings(meta)[!has_explicit])
   places <- places[nzchar(places)]
-  cache <- read_geocode_cache(cache_path)
-  length(setdiff(places, cache$place))
+  length(setdiff(places, read_geocodes(db_path)$place))
 }
 
 # Format a whole-second duration as M:SS, for the geocoding countdown. The
 # total estimate is the distinct-place count: the public OSM/Nominatim endpoint
-# is rate-limited to ~1 lookup per second (tidygeocoder waits out that min_time
-# between requests), so wall-clock time tracks the count almost 1:1.
+# is rate-limited to ~1 lookup per second (geocode_places() waits out that
+# interval between requests), so wall-clock time tracks the count almost 1:1.
 format_mmss <- function(secs) {
   secs <- max(as.integer(secs), 0L)
   sprintf("%d:%02d", secs %/% 60L, secs %% 60L)
 }
 
+# Seconds one Nominatim lookup is assumed to take before any has been timed:
+# the service allows one request per second and answers in about 0.5-2 s.
+GEOCODE_SECONDS_PER_PLACE <- 1.5
+
 # Waiter contents shown while geocoding: the flower spinner, how many locations
-# are being resolved, and a live "Remaining time M:SS / M:SS" countdown. The
-# geocode call blocks the R session, so the tick can't come from the server —
-# the browser counts the estimate down on its own; the `.viz-countdown` element
-# (carrying the total, in seconds, in data-total) is driven by the observer
-# script installed once in ui(). `n_places` is the number of UNCACHED places
-# actually being fetched (see geocode_pending_count()); when it's zero — every
-# location already cached — there's nothing to wait on, so the countdown is
-# dropped and the message just reflects the quick cache read + map build.
-geocode_waiter_html <- function(n_places) {
+# are being resolved, and a "Remaining time M:SS / M:SS" countdown (time left /
+# expected total). The server re-sends this before every lookup with an
+# estimate from the measured pace (`elapsed` seconds for `done` places); in
+# between, the browser counts it down on its own (the `.viz-countdown` element,
+# driven by the observer script installed once in ui()), into negative time if
+# a lookup runs long. `n_places` is the number of UNCACHED places being fetched
+# (see geocode_pending_count()); with none there is nothing to wait on, so the
+# countdown is dropped and the message just covers the map build.
+geocode_waiter_html <- function(n_places, done = 0L, elapsed = 0, label = "Geocoding") {
   total <- max(as.integer(n_places), 0L)
   message <- if (total == 0L) {
     "Preparing map…"
+  } else if (done == 0L) {
+    sprintf("%s %d location%s…", label, total, if (total == 1L) "" else "s")
   } else {
-    sprintf(
-      "Geocoding %d location%s…",
-      total,
-      if (total == 1L) "" else "s"
-    )
+    sprintf("%s location %d of %d…", label, done + 1L, total)
   }
+  per_place <- if (done > 0L) elapsed / done else GEOCODE_SECONDS_PER_PLACE
+  left <- round(per_place * (total - done))
+  overall <- round(elapsed + left)
   countdown <- if (total > 0L) {
     shiny$div(
       class = "viz-waiter-estimate viz-countdown",
-      `data-total` = total,
-      sprintf(
-        "Remaining time %s / %s",
-        format_mmss(total),
-        format_mmss(total)
-      )
+      `data-total` = left,
+      `data-overall` = overall,
+      sprintf("Remaining time %s / %s", format_mmss(left), format_mmss(overall))
     )
   }
   shiny$tagList(
     shiny$div(
       class = "viz-spinner-dark",
-      waiter::spin_flower(),
+      spin_flower(),
       shiny$div(style = "margin-top:1rem;", message),
       countdown
     )
   )
 }
 
-# Build a geocoded coordinate table from the isolate metadata. City, state and
-# country are joined into one place string (most specific first) so Nominatim
-# resolves to the finest available point; the distinct places are resolved once
-# (cache-first — see geocode_places_cached()) and merged back onto every
-# isolate. All metadata columns are retained. Rows with no spatial fields, or
-# that fail to geocode, are dropped. Returns a list with `coords` (the metadata
-# columns plus place, longitude and latitude, ordered by collection date, or
-# NULL when nothing is mappable) and `status` (geocoding success + cache counts,
-# for the sidebar feedback — see empty_geocode_status()'s fields).
-build_map_coords <- function(meta) {
+# Build a geocoded coordinate table from the isolate metadata. Postcode, city,
+# state and country are joined into one place string (most specific first) so
+# Nominatim resolves to the finest available point; the distinct places are
+# resolved once (cache-first, see geocode_places_cached()) and merged back onto
+# every isolate. All metadata columns are retained. Rows with no spatial
+# fields, or that fail to geocode, are dropped from `coords`.
+#
+# Returns a list with `coords` (the metadata columns plus place, country_code,
+# longitude, latitude, region_admin1 and map_country (see the Show filter's
+# focus_rows()), ordered by collection date, or NULL
+# when nothing is mappable), `regions` (every isolate naming a recognised
+# country, with its country_code, whether or not it got a point: the country
+# choropleth counts these, so a failed or offline geocode never drops an
+# isolate from its country), `shapes` (per finer choropleth level, the polygons
+# it draws: `admin1` from admin1_shapes(), NULL when no isolate was assigned)
+# and `status` (see empty_geocode_status()'s fields). `db_path` is the database
+# whose geocode cache is read and extended; NULL looks everything up.
+# `progress(label, done, total, seconds)` is called before each fresh lookup.
+build_map_coords <- function(meta, db_path = NULL, progress = NULL) {
+  status <- empty_geocode_status()
   if (is.null(meta) || !nrow(meta)) {
-    return(list(coords = NULL, status = empty_geocode_status()))
+    return(list(coords = NULL, regions = NULL, status = status))
+  }
+  col_or_na <- function(name) {
+    if (name %in% names(meta)) {
+      as.character(meta[[name]])
+    } else {
+      rep(NA_character_, nrow(meta))
+    }
   }
 
   df <- meta
   df$place <- build_place_strings(meta)
+  fallback <- build_place_strings(meta, postcode = FALSE)
+
+  country <- trimws(col_or_na("geo_loc_name_country"))
+  df$country_code <- country_code(country)
+  unknown <- !is.na(country) & nzchar(country) & is.na(df$country_code)
+  status$n_unknown_country <- sum(unknown)
+  regions <- df[!is.na(df$country_code), , drop = FALSE]
+  if (!nrow(regions)) {
+    regions <- NULL
+  }
 
   # Explicit per-isolate coordinates (geo_loc_coordinates) win over geocoding:
   # they are already point-precise, so those rows are used as-is and never sent
-  # to Nominatim.
-  explicit <- parse_coordinates(
-    if ("geo_loc_coordinates" %in% names(df)) {
-      df$geo_loc_coordinates
-    } else {
-      rep(NA_character_, nrow(df))
-    }
-  )
+  # to Nominatim. An unreadable value falls back to the place string and is
+  # reported, rather than silently ignored.
+  raw_coords <- trimws(col_or_na("geo_loc_coordinates"))
+  explicit <- parse_coordinates(raw_coords)
   df$latitude <- explicit$latitude
   df$longitude <- explicit$longitude
+  bad <- nzchar(explicit$problem)
+  status$n_bad_coords <- sum(bad)
+  status$problems <- rbind(
+    geo_problems("unknown_country", df$isolate[unknown], "Country", country[unknown]),
+    geo_problems("bad_coords", df$isolate[bad], "Coordinates", raw_coords[bad])
+  )
+  df$raw_coords <- raw_coords
 
   # Mappable = has explicit coordinates, or has a place string to geocode.
   has_explicit <- !is.na(df$latitude) & !is.na(df$longitude)
-  df <- df[has_explicit | nzchar(df$place), , drop = FALSE]
+  keep <- has_explicit | nzchar(df$place)
+  df <- df[keep, , drop = FALSE]
+  fallback <- fallback[keep]
+  has_explicit <- has_explicit[keep]
+  status$n_isolates <- nrow(df)
   if (!nrow(df)) {
-    return(list(coords = NULL, status = empty_geocode_status()))
+    return(list(coords = NULL, regions = regions, status = status))
   }
-  has_explicit <- !is.na(df$latitude) & !is.na(df$longitude)
+
+  fit <- country_fit(df$latitude, df$longitude, df$country_code)
+  status$n_outside <- sum(fit$outside)
+  status$n_swapped <- sum(fit$swapped)
+  status$problems <- rbind(
+    status$problems,
+    geo_problems("swapped", df$isolate[fit$swapped], "Coordinates", df$raw_coords[fit$swapped]),
+    geo_problems(
+      "outside",
+      df$isolate[fit$outside],
+      "Coordinates",
+      sprintf("%s (%s)", df$raw_coords[fit$outside], country[keep][fit$outside])
+    )
+  )
+  df$raw_coords <- NULL
 
   # Geocode only the rows lacking explicit coordinates (and carrying a place).
-  geo <- geocode_places_cached(df$place[!has_explicit & nzchar(df$place)])
-  located <- geo$located
-  failed_places <- located$place[
-    is.na(located$latitude) | is.na(located$longitude)
-  ]
+  need <- !has_explicit & nzchar(df$place)
+  geo <- geocode_places_cached(
+    df$place[need],
+    db_path,
+    if (is.function(progress)) function(...) progress("Geocoding", ...)
+  )
+  hit <- match(df$place, geo$located$place)
+  fill <- need & !is.na(hit)
+  df$latitude[fill] <- geo$located$latitude[hit[fill]]
+  df$longitude[fill] <- geo$located$longitude[hit[fill]]
+  n_cached <- geo$n_cached
+  n_new <- geo$n_new
+  stopped <- geo$stopped
+  error <- geo$error
 
-  if (nrow(located)) {
-    hit <- match(df$place, located$place)
-    fill <- !has_explicit & !is.na(hit)
-    df$latitude[fill] <- located$latitude[hit[fill]]
-    df$longitude[fill] <- located$longitude[hit[fill]]
+  # A postcode Nominatim does not know sinks the whole query, so places that
+  # failed with one are retried without it, which places them at city level.
+  # Skipped once the geocoder has stopped: the network or service is the
+  # problem then, not the postcode.
+  retry <- need & is.na(df$latitude) & nzchar(fallback) & fallback != df$place
+  if (any(retry) && !nzchar(stopped)) {
+    geo2 <- geocode_places_cached(
+      fallback[retry],
+      db_path,
+      if (is.function(progress)) function(...) progress("Retrying without postcode", ...)
+    )
+    hit2 <- match(fallback, geo2$located$place)
+    got <- retry & !is.na(hit2) & !is.na(geo2$located$latitude[hit2])
+    df$latitude[got] <- geo2$located$latitude[hit2[got]]
+    df$longitude[got] <- geo2$located$longitude[hit2[got]]
+    status$n_postcode_fallback <- sum(got)
+    status$problems <- rbind(
+      status$problems,
+      geo_problems(
+        "postcode_fallback",
+        df$isolate[got],
+        "Postal code",
+        sprintf("%s, placed at %s", df$geo_loc_name_postal_code[got], fallback[got])
+      )
+    )
+    df$place[got] <- fallback[got]
+    n_cached <- n_cached + geo2$n_cached
+    n_new <- n_new + geo2$n_new
+    stopped <- geo2$stopped
+    if (nzchar(geo2$error)) {
+      error <- geo2$error
+    }
   }
 
-  out <- df
-  n_isolates <- nrow(out)
-  out <- out[!is.na(out$longitude) & !is.na(out$latitude), , drop = FALSE]
-  status <- list(
-    n_isolates = n_isolates,
-    n_mapped = nrow(out),
-    # Distinct places actually resolved to coordinates (each backs one or more
-    # mapped isolates), split into those served from the persistent cache vs.
-    # freshly fetched from Nominatim this Generate.
-    n_locations = nrow(located) - length(failed_places),
-    n_cached = geo$n_cached,
-    n_new = geo$n_new,
-    n_failed_places = length(failed_places),
-    failed_preview = format_failed_preview(failed_places)
+  mapped <- !is.na(df$longitude) & !is.na(df$latitude)
+  failed_places <- unique(df$place[need & !mapped])
+  status$problems <- rbind(
+    status$problems,
+    geo_problems("not_found", df$isolate[need & !mapped], "Place", df$place[need & !mapped])
   )
+  status$n_mapped <- sum(mapped)
+  # Distinct places actually resolved to coordinates (each backs one or more
+  # mapped isolates), split into those served from the persistent cache vs.
+  # freshly fetched from Nominatim this Generate.
+  status$n_locations <- length(unique(df$place[need & mapped]))
+  status$n_cached <- n_cached
+  status$n_new <- n_new
+  status$n_failed_places <- length(failed_places)
+  status$failed_preview <- format_failed_preview(failed_places)
+  status$geocode_stop <- stopped
+  status$geocode_error <- error
+
+  # The state/province each point falls in, assigned here once per Generate
+  # rather than per frame. A place naming only the country geocodes to the
+  # country's centre, which would count every such isolate in one arbitrary
+  # state, so only explicit coordinates and finer places are assigned.
+  country_only <- !has_explicit & df$place == ifelse(is.na(country[keep]), "", country[keep])
+  # Every point is located once; the Show filter below uses where it lies
+  # whatever its place says.
+  spot <- rep(NA_character_, nrow(df))
+  spot[mapped] <- admin1_of(df$latitude[mapped], df$longitude[mapped])
+  df$region_admin1 <- ifelse(country_only, NA_character_, spot)
+  uncounted <- is.na(df$region_admin1)
+  status$n_admin1_uncounted <- sum(uncounted)
+  status$problems <- rbind(
+    status$problems,
+    geo_problems(
+      "admin1_uncounted",
+      df$isolate[uncounted],
+      ifelse(
+        has_explicit[uncounted],
+        "Coordinates",
+        ifelse(country_only[uncounted], "Country", "Place")
+      ),
+      ifelse(
+        !mapped[uncounted],
+        sprintf("%s (not geocoded)", df$place[uncounted]),
+        ifelse(
+          country_only[uncounted],
+          sprintf("%s (country only)", df$place[uncounted]),
+          sprintf(
+            "%s (no state/province within %g km)",
+            format_coordinates(df$latitude[uncounted], df$longitude[uncounted]),
+            COUNTRY_TOLERANCE_M / 1000
+          )
+        )
+      )
+    )
+  )
+  shapes <- list(admin1 = admin1_shapes(df$region_admin1))
+
+  # The country the Show filter files each isolate under: the one its point
+  # lies in, so a selection never keeps a point drawn outside it. A point at
+  # sea (often swapped coordinates) belongs to no country and shows only with
+  # the whole world. A point in a unit the 1:50m countries lack (Gibraltar,
+  # Guantanamo...) falls back to the country the isolate names.
+  parent <- if (any(!is.na(spot))) {
+    admin1 <- get_admin1()
+    admin1$adm0_a3[match(spot, admin1$adm1_code)]
+  } else {
+    rep(NA_character_, nrow(df))
+  }
+  outside_50m <- !is.na(parent) & !parent %in% get_world()$adm0_a3
+  df$map_country <- ifelse(outside_50m, df$country_code, parent)
+
+  out <- df[mapped, , drop = FALSE]
   if (!nrow(out)) {
-    return(list(coords = NULL, status = status))
+    return(list(coords = NULL, regions = regions, shapes = shapes, status = status))
   }
   if ("sample_collection_date" %in% names(out)) {
     out <- out[order(out$sample_collection_date), , drop = FALSE]
   }
-  list(coords = out, status = status)
+  list(coords = out, regions = regions, shapes = shapes, status = status)
 }
 
-# Subset the coordinates to the selected collection-date range. A no-op once
-# the range covers the full data span (the default after Generate), so there
-# is no separate on/off switch — narrowing the slider is the filter.
+# Subset the coordinates to the selected range of the Time tab's date variable.
+# A no-op once the range covers the full data span (the default after
+# Generate), so there is no separate on/off switch — narrowing the slider is
+# the filter.
 filter_coords <- function(coords, o) {
   if (is.null(coords) || !nrow(coords)) {
     return(coords)
   }
-  if (is.null(o$daterange) || !"sample_collection_date" %in% names(coords)) {
+  field <- o$date_field
+  if (
+    is.null(o$daterange) ||
+      length(field) != 1L ||
+      !nzchar(field) ||
+      !field %in% names(coords)
+  ) {
     return(coords)
   }
-  d <- suppressWarnings(as.Date(coords$sample_collection_date))
   rng <- as.Date(o$daterange)
-  keep <- !is.na(d) & d >= rng[1] & d <= rng[2]
+  # A window over the whole span filters nothing, so isolates without a date
+  # stay on the map until the window is actually narrowed.
+  bounds <- o$date_bounds
+  if (
+    length(bounds) == 2L && rng[[1]] <= bounds[[1]] && rng[[2]] >= bounds[[2]]
+  ) {
+    return(coords)
+  }
+  keep <- in_date_range(coords[[field]], rng)
   coords[keep, , drop = FALSE]
+}
+
+# Subset rows to the countries the Show filter selects (`focus`, adm0_a3
+# codes; empty is the whole world). `col` holds each row's country: the
+# geocoded coords carry map_country, build_map_coords()'s `regions` only the
+# stated country_code, which is what the country choropleth counts by.
+focus_rows <- function(rows, focus, col = "map_country") {
+  if (is.null(rows) || !length(focus) || !col %in% names(rows)) {
+    return(rows)
+  }
+  rows[rows[[col]] %in% focus, , drop = FALSE]
+}
+
+# Map pane of the Show filter's mask and its stacking. Always above the base
+# tiles (200). In Choropleth mode also above the polygons and their labels
+# layer (450), whose labels would otherwise print over masked countries; in the
+# other modes below the overlay pane (400) and the marker pane (410), so a
+# point, heat spot or chart on a border is never cut in half.
+FOCUS_MASK_PANE <- "focusMask"
+FOCUS_MASK_Z <- c(choropleth = 455, other = 350)
+
+# Fill of the mask, the map canvas's own #ddd (see .viz-map-canvas), so what
+# lies outside the selection reads as no map at all.
+FOCUS_MASK_COLOR <- "#dddddd"
+
+# The mask gets its own SVG renderer. Leaflet draws vector layers into an SVG
+# only 10% larger than the view and redraws it only once a pan or zoom ends, so
+# mid-gesture the shrunken or shifted SVG left the tiles beyond it unmasked for
+# a moment. A margin of one view on every side covers a whole-level zoom-out
+# animation and any drag, and the hook below redraws the mask on every frame of
+# a pan or fly, which a margin alone cannot cover (a fly can zoom out many
+# levels). `_reset` and `_update` are Leaflet's own redraw steps for a
+# renderer; its own guard skips them during a zoom animation, where the margin
+# applies.
+FOCUS_MASK_RENDERER <- sprintf("L.svg({padding: 1, pane: '%s'})", FOCUS_MASK_PANE)
+FOCUS_MASK_FOLLOW_JS <- sprintf(
+  "function(el) {
+     var map = this;
+     map.eachLayer(function(layer) {
+       var r = layer._renderer;
+       if (!r || r.options.pane !== '%s' || r._ptFollows) return;
+       r._ptFollows = true;
+       var zoom = map.getZoom();
+       map.on('move', function() {
+         if (map._animatingZoom) return;
+         if (map.getZoom() !== zoom) {
+           zoom = map.getZoom();
+           r._reset();
+         } else {
+           r._update();
+         }
+       });
+     });
+   }",
+  FOCUS_MASK_PANE
+)
+
+# How far (degrees, about 125 km) the Show filter's window reaches past the
+# selected countries' coasts. The 1:50m outlines are generalised, so at
+# regional zoom their coastline sits kilometres off the tiles' own; cut exactly
+# there, the mask clipped coastal cities and their labels. Kept generous on
+# purpose: offshore islands and the nearby sea read as part of the selection.
+FOCUS_COAST_MARGIN_DEG <- 1.25
+
+# The area the Show filter leaves visible: the selected countries grown by
+# FOCUS_COAST_MARGIN_DEG, less every other country, so the margin reaches into
+# the sea but never across a land border (an enclave such as Lesotho stays
+# hidden unless selected too). Worked in plane degrees with the CRS dropped:
+# GEOS is fast and exact enough at this scale, and the growth past +-180 that
+# sf would flag on long/lat data is harmless. Rounded corners are coarse and
+# the result simplified, as the mask is redrawn on every frame of a pan.
+# Cached for the last selection only; it is static reference data.
+focus_window <- function(focus) {
+  key <- paste(sort(unique(focus)), collapse = ",")
+  if (identical(.world_env$window_key, key)) {
+    return(.world_env$window)
+  }
+  box::use(
+    sf,
+  )
+  world <- get_world()
+  outlines <- sf$st_set_crs(sf$st_geometry(world), NA)
+  chosen <- world$adm0_a3 %in% focus
+  window <- NULL
+  if (any(chosen)) {
+    window <- sf$st_buffer(
+      sf$st_union(sf$st_make_valid(outlines[chosen])),
+      FOCUS_COAST_MARGIN_DEG,
+      nQuadSegs = 2
+    )
+    others <- outlines[!chosen]
+    near <- others[lengths(sf$st_intersects(others, window)) > 0]
+    if (length(near)) {
+      window <- sf$st_difference(window, sf$st_union(sf$st_make_valid(near)))
+    }
+    window <- sf$st_simplify(window, dTolerance = 0.01)
+    if (any(sf$st_geometry_type(window) == "GEOMETRYCOLLECTION")) {
+      window <- sf$st_collection_extract(window, "POLYGON")
+    }
+    window <- sf$st_cast(window, "MULTIPOLYGON")
+  }
+  .world_env$window_key <- key
+  .world_env$window <- window
+  window
+}
+
+# The Show filter's mask: one opaque polygon spanning the world (and the copies
+# either side of it) with every ring of focus_window() cut out. Leaflet fills
+# paths even-odd, so the rings need no further geometry to become holes, and a
+# hole inside the window (an unselected enclave) is filled again. NULL when
+# nothing, or every country, is selected.
+focus_mask <- function(focus) {
+  if (!length(focus) || all(get_world()$adm0_a3 %in% focus)) {
+    return(NULL)
+  }
+  window <- focus_window(focus)
+  if (is.null(window)) {
+    return(NULL)
+  }
+  box::use(
+    sf[st_coordinates, st_polygon, st_sfc],
+  )
+  xy <- st_coordinates(window)
+  ring_id <- do.call(paste, as.data.frame(xy[, grepl("^L", colnames(xy)), drop = FALSE]))
+  rings <- split.data.frame(xy[, c("X", "Y")], ring_id)
+  frame <- rbind(c(-540, -90), c(540, -90), c(540, 90), c(-540, 90), c(-540, -90))
+  # No CRS on purpose: the frame reaches past +-180 to cover the world copies
+  # either side, which sf flags as invalid long/lat when leaflet checks one.
+  # Leaflet reads the coordinates as long/lat either way.
+  st_sfc(st_polygon(c(list(frame), unname(rings))))
+}
+
+# Isolates per country for the Show filter's counts, named by adm0_a3 code:
+# each isolate once, under the country its point lies in where it has a point
+# (map_country; a point at sea counts nowhere), else under the country it names.
+focus_counts <- function(coords, regions) {
+  unplaced <- regions[!regions$isolate %in% coords$isolate, , drop = FALSE]
+  codes <- c(coords$map_country, unplaced$country_code)
+  counts <- table(codes[!is.na(codes)])
+  setNames(as.integer(counts), names(counts))
+}
+
+# Choices of the Show filter: every Natural Earth country, grouped by
+# continent, both sorted by name, each country and continent carrying its
+# isolate count (from focus_counts()) for the list to print right-aligned (see
+# app/js/virtual-select-count-label.js). Ticking a continent's group header
+# selects all of its countries. Built in shinyWidgets' own processed form, as
+# its plain named-list form has no room for the counts.
+focus_choices <- function(counts = integer(0)) {
+  world <- get_world()
+  n <- unname(counts[world$adm0_a3])
+  n[is.na(n)] <- 0L
+  ord <- order(world$continent, world$name)
+  groups <- split(ord, world$continent[ord])
+  structure(
+    list(
+      type = "transpose_group",
+      choices = unname(lapply(names(groups), function(continent) {
+        rows <- groups[[continent]]
+        list(
+          label = continent,
+          customData = list(count = sum(n[rows])),
+          options = list(
+            label = world$name[rows],
+            value = world$adm0_a3[rows],
+            customData = lapply(n[rows], function(k) list(count = k))
+          )
+        )
+      }))
+    ),
+    class = c("list", "vs_choices")
+  )
 }
 
 # Build a per-marker HTML popup from the selected metadata fields.
@@ -722,20 +1272,8 @@ hex_alpha <- function(color) {
 }
 
 # A date column as days since the epoch, NA wherever a value does not parse.
-# Parsed one value at a time: as.Date() on a vector throws outright when its
-# first entry is not a date, rather than returning NA for it.
 date_days <- function(vals) {
-  vapply(
-    blank_to_na(vals),
-    function(v) {
-      if (is.na(v)) {
-        return(NA_real_)
-      }
-      as.numeric(tryCatch(as.Date(v), error = function(e) NA))
-    },
-    numeric(1),
-    USE.NAMES = FALSE
-  )
+  as.numeric(parse_dates(blank_to_na(vals)))
 }
 
 # The colour scale a mapping layer draws with, built over `vals`. A continuous
@@ -744,7 +1282,7 @@ date_days <- function(vals) {
 # into the space the scale was built in, so a frame filtered from the same data
 # is coloured consistently. Missing values are always NA_COLOR.
 layer_palette <- function(layer, vals) {
-  palette <- resolve_gradient_palette(layer$palette %||% "viridis")
+  palette <- viz_helpers$resolve_gradient_palette(layer$palette %||% "viridis")
   is_date <- identical(layer$transform, "as_date")
   if (isTRUE(layer$continuous)) {
     convert <- if (is_date) {
@@ -755,7 +1293,7 @@ layer_palette <- function(layer, vals) {
     num <- convert(vals)
     if (any(!is.na(num))) {
       return(list(
-        pal = colorNumeric(palette, domain = num, na.color = NA_COLOR),
+        pal = leaflet$colorNumeric(palette, domain = num, na.color = NA_COLOR),
         values = num,
         type = if (is_date) "Date" else "Numeric",
         convert = convert
@@ -769,8 +1307,8 @@ layer_palette <- function(layer, vals) {
   # palette function it returns is actually invoked to colour real values.
   n <- length(unique(vals[!is.na(vals)]))
   list(
-    pal = colorFactor(
-      resolve_qualitative_palette(palette, n),
+    pal = leaflet$colorFactor(
+      viz_helpers$resolve_qualitative_palette(palette, n),
       domain = vals,
       na.color = NA_COLOR
     ),
@@ -803,62 +1341,110 @@ drawn_layer <- function(o, coords) {
   layer
 }
 
+# Screen distance, in pixels, under which markers count as stacked on one spot
+# when clustering is off (see build_markers()).
+COINCIDENT_PX <- 1
+
 # Map pane the point markers are drawn into, so their opacity can be applied
 # to the layer as a whole (see build_markers()).
 MARKER_PANE <- "mapMarkers"
 
-# Styled point markers. layerId = isolate keeps each marker individually
-# addressable (e.g. for a future click-driven cross-filter).
-build_markers <- function(m, coords, o, full_coords = NULL) {
-  cluster_opts <- if (o$cluster) {
-    # Spiderfying is always on: without it, isolates sharing one geocoded
-    # place stay a cluster at every zoom and can never be told apart. Coverage
-    # and zoom-to-bounds-on-click are likewise always on -- both are one-way
-    # conveniences (a hover outline, a click that zooms in) with no real reason
-    # to disable, so they no longer cost the user a decision.
-    markerClusterOptions(
-      showCoverageOnHover = TRUE,
-      spiderfyOnMaxZoom = TRUE,
-      zoomToBoundsOnClick = TRUE,
-      maxClusterRadius = o$cluster_radius
-    )
-  } else {
-    NULL
+# Fixed ids of the drawn layers Play animates in place (see anim_timeline() and
+# app/js/viz-anim.js): the marker cluster, the heat layer, the legend, and the
+# prefixes of each choropleth region's and minichart's id.
+MARKER_CLUSTER_ID <- "map-markers"
+HEAT_LAYER_ID <- "map-heat"
+LEGEND_ID <- "map-legend"
+REGION_ID_PREFIX <- "map-region-"
+CHART_ID_PREFIX <- "map-chart-"
+
+# The fill of each marker in `coords`, with the mapping layer and palette it
+# came from (both NULL when the Fill color picker supplies it).
+marker_fill <- function(coords, o, full_coords = NULL) {
+  layer <- drawn_layer(o, coords)
+  if (is.null(layer)) {
+    return(list(layer = NULL, pal_info = NULL, fill = hex_rgb(o$marker_color)))
   }
+  # "Fix color scale to full date range" (o$region_fixed_scale): build the
+  # palette + legend from the full, unfiltered values so a category keeps its
+  # color and the legend keeps every key as the date range animates — rather
+  # than rescaling to whichever subset is currently visible. The fill is still
+  # applied to the visible coords (a subset of the domain). Off: domain and
+  # fill both come from the visible subset.
+  fixed <- isTRUE(o$region_fixed_scale) &&
+    !is.null(full_coords) &&
+    layer$field %in% names(full_coords)
+  ref_vals <- granular_vals(
+    if (fixed) full_coords[[layer$field]] else coords[[layer$field]],
+    layer$granularity
+  )
+  pal_info <- layer_palette(layer, ref_vals)
+  list(
+    layer = layer,
+    pal_info = pal_info,
+    fill = pal_info$pal(pal_info$convert(
+      granular_vals(coords[[layer$field]], layer$granularity)
+    ))
+  )
+}
+
+# The Markers legend for the palette marker_fill() returned as `style`.
+marker_legend <- function(m, style, o) {
+  if (is.null(style$layer) || !isTRUE(o$legend)) {
+    return(m)
+  }
+  leaflet$addLegend(
+    m,
+    layerId = LEGEND_ID,
+    position = o$legend_pos,
+    pal = style$pal_info$pal,
+    values = style$pal_info$values,
+    title = if (nzchar(o$legend_title)) o$legend_title else style$layer$title,
+    # Swatches stay fully opaque so their colors read correctly; the
+    # legend's background transparency (what map_legend_opacity actually
+    # controls) is applied to the whole box in build_map() below.
+    opacity = 1,
+    labFormat = if (identical(style$pal_info$type, "Date")) {
+      leaflet$labelFormat(transform = function(x) {
+        as.Date(x, origin = "1970-01-01")
+      })
+    } else {
+      leaflet$labelFormat(digits = o$legend_digits)
+    }
+  )
+}
+
+# Styled point markers. layerId = isolate keeps each marker individually
+# addressable, which is how Play shows and hides them.
+build_markers <- function(m, coords, o, full_coords = NULL) {
+  # Spiderfying is always on: without it, isolates sharing one geocoded place
+  # stay a cluster at every zoom and can never be told apart. Coverage and
+  # zoom-to-bounds-on-click are likewise always on -- both are one-way
+  # conveniences (a hover outline, a click that zooms in) with no real reason to
+  # disable, so they no longer cost the user a decision.
+  # With clustering off, markers that would sit on the same pixel (typically
+  # isolates sharing one city) are still grouped: stacked circles would show
+  # only the topmost isolate on hover and click. Such a group spiderfies on the
+  # first click, since its bounds are a single point.
+  cluster_opts <- leaflet$markerClusterOptions(
+    showCoverageOnHover = o$cluster,
+    spiderfyOnMaxZoom = TRUE,
+    zoomToBoundsOnClick = TRUE,
+    maxClusterRadius = if (o$cluster) o$cluster_radius else COINCIDENT_PX
+  )
   popup <- build_popup(coords, o$popup_fields)
   label <- if (length(o$hover_field)) {
     txt <- build_popup(coords, o$hover_field)
-    if (!is.null(txt)) lapply(txt, htmltools::HTML)
+    if (!is.null(txt)) lapply(txt, HTML)
   } else {
     NULL
   }
-  lopts <- labelOptions(
+  lopts <- leaflet$labelOptions(
     permanent = o$permanent,
     textsize = paste0(o$label_size, "px")
   )
 
-  layer <- drawn_layer(o, coords)
-  pal_info <- NULL
-  fill <- hex_rgb(o$marker_color)
-  if (!is.null(layer)) {
-    # "Fix color scale to full date range" (o$region_fixed_scale): build the
-    # palette + legend from the full, unfiltered values so a category keeps its
-    # color and the legend keeps every key as the date range animates — rather
-    # than rescaling to whichever subset is currently visible. The fill is still
-    # applied to the visible coords (a subset of the domain). Off: domain and
-    # fill both come from the visible subset.
-    fixed <- isTRUE(o$region_fixed_scale) &&
-      !is.null(full_coords) &&
-      layer$field %in% names(full_coords)
-    ref_vals <- granular_vals(
-      if (fixed) full_coords[[layer$field]] else coords[[layer$field]],
-      layer$granularity
-    )
-    pal_info <- layer_palette(layer, ref_vals)
-    fill <- pal_info$pal(pal_info$convert(
-      granular_vals(coords[[layer$field]], layer$granularity)
-    ))
-  }
+  style <- marker_fill(coords, o, full_coords)
 
   # Opacity (the Fill color picker's alpha, which also applies when a mapped
   # layer supplies the hue) is set on the marker pane as a whole, not on each
@@ -866,8 +1452,8 @@ build_markers <- function(m, coords, o, full_coords = NULL) {
   # top of one another, and ~40 stacked circles at 50% alpha composite to a
   # solid one, so a per-circle alpha only became visible near zero. Group
   # opacity renders such a stack like a single circle at the chosen alpha.
-  m <- addMapPane(m, MARKER_PANE, zIndex = 410)
-  m <- addCircleMarkers(
+  m <- leaflet$addMapPane(m, MARKER_PANE, zIndex = 410)
+  m <- leaflet$addCircleMarkers(
     m,
     data = coords,
     lng = ~longitude,
@@ -878,13 +1464,14 @@ build_markers <- function(m, coords, o, full_coords = NULL) {
     color = "#000000",
     weight = 1,
     opacity = 1,
-    fillColor = fill,
+    fillColor = style$fill,
     fillOpacity = 1,
     popup = popup,
     label = label,
     labelOptions = lopts,
-    options = pathOptions(pane = MARKER_PANE),
-    clusterOptions = cluster_opts
+    options = leaflet$pathOptions(pane = MARKER_PANE),
+    clusterOptions = cluster_opts,
+    clusterId = MARKER_CLUSTER_ID
   )
   # createPane() adds a fresh pane element on every render, so every copy is
   # set rather than just the latest one.
@@ -901,129 +1488,238 @@ build_markers <- function(m, coords, o, full_coords = NULL) {
     )
   )
 
-  if (!is.null(layer) && o$legend) {
-    m <- addLegend(
-      m,
-      position = o$legend_pos,
-      pal = pal_info$pal,
-      values = pal_info$values,
-      title = if (nzchar(o$legend_title)) o$legend_title else layer$title,
-      # Swatches stay fully opaque so their colors read correctly; the
-      # legend's background transparency (what map_legend_opacity actually
-      # controls) is applied to the whole box in build_map() below.
-      opacity = 1,
-      labFormat = if (identical(pal_info$type, "Date")) {
-        labelFormat(transform = function(x) as.Date(x, origin = "1970-01-01"))
-      } else {
-        labelFormat(digits = o$legend_digits)
-      }
-    )
-  }
-  m
+  marker_legend(m, style, o)
 }
 
-# Choropleth: shade Natural Earth countries by the number of isolates whose
-# geo_loc_name_country matches, using the Region tab's palette (the mapping
-# layers don't apply here — the mapped variable is always the isolate count).
-build_choropleth <- function(m, coords, o, full_coords = NULL) {
-  world <- get_world()
-  counts <- table(coords$geo_loc_name_country)
+# Isolates per region, aligned with `keys` (one per drawn polygon; NA for
+# none). `assigned` holds each isolate's region key.
+region_counts <- function(assigned, keys) {
+  as.integer(table(as.character(assigned))[keys])
+}
 
-  n <- as.integer(counts[world$name])
-  by_admin <- as.integer(counts[world$admin])
-  n[is.na(n)] <- by_admin[is.na(n)]
-  world$n <- n
+# Isolates per Natural Earth unit, aligned with `world`'s rows (NA for none).
+# Joined on the unit code, so any spelling app/logic/geo.R recognises counts
+# ("USA", "Deutschland", "DE"), not only Natural Earth's own name.
+country_counts <- function(rows, world) {
+  if (is.null(rows) || !nrow(rows)) {
+    return(rep(NA_integer_, nrow(world)))
+  }
+  codes <- if ("country_code" %in% names(rows)) {
+    rows$country_code
+  } else {
+    country_code(rows$geo_loc_name_country)
+  }
+  region_counts(codes, world$adm0_a3)
+}
+
+# What one choropleth level draws: the polygons, a display label for each, and
+# the isolates counted in each from the shown rows (`n`) and from all of them
+# (`full_n`, for the fixed colour scale; NULL without `full_rows`). Country
+# level counts by the stated country over every Natural Earth unit; state level
+# counts by region_admin1 over the regions build_map_coords() picked (`shapes`),
+# with every other country drawn whole as an uncounted `backdrop`, so the map
+# never shows holes where a country has no state-level isolates. `focus` (the
+# Show filter's codes; empty is the world) limits both to those countries.
+choropleth_units <- function(level, rows, full_rows = NULL, shapes = NULL, focus = NULL) {
+  world <- get_world()
+  if (length(focus)) {
+    world <- world[world$adm0_a3 %in% focus, ]
+  }
+  if (identical(level, "admin1")) {
+    polys <- shapes$admin1
+    if (!is.null(polys) && length(focus)) {
+      polys <- polys[polys$adm0_a3 %in% focus, ]
+    }
+    if (!is.null(polys) && !nrow(polys)) {
+      polys <- NULL
+    }
+    return(list(
+      polys = polys,
+      label = if (!is.null(polys)) paste0(polys$name, ", ", polys$country),
+      n = if (!is.null(polys)) region_counts(rows$region_admin1, polys$adm1_code),
+      full_n = if (!is.null(polys) && !is.null(full_rows)) {
+        region_counts(full_rows$region_admin1, polys$adm1_code)
+      },
+      backdrop = world[!world$adm0_a3 %in% polys$adm0_a3, ]
+    ))
+  }
+  list(
+    polys = world,
+    label = world$name,
+    n = country_counts(rows, world),
+    full_n = if (!is.null(full_rows)) country_counts(full_rows, world)
+  )
+}
+
+# Color-scale domain for region counts. A single counted value (every isolate
+# in one region, or one count shared by all) would give a zero-width domain,
+# which leaflet's numeric legend draws as an empty bar; the scale then starts at
+# zero instead. With nothing counted at all (a date window holding only
+# isolates no state-level region took) the scale is 0 to 1.
+count_domain <- function(n) {
+  if (all(is.na(n))) {
+    return(c(0, 1))
+  }
+  r <- range(n, na.rm = TRUE)
+  if (r[1] == r[2]) c(0, max(r[2], 1)) else r
+}
+
+# What the choropleth draws for `coords`: the regions (see choropleth_units()),
+# and for each one its fill, its label and whether that label is pinned, plus
+# the count range the legend spans (NULL for no legend). Shared by the drawn
+# map and Play's timeline, which restyles the same regions frame by frame.
+choropleth_state <- function(coords, o, full_coords = NULL, shapes = NULL) {
+  units <- choropleth_units(
+    o$region_level %||% "country",
+    coords,
+    full_coords,
+    shapes,
+    o$focus
+  )
+  if (is.null(units$polys)) {
+    return(list(units = units))
+  }
+  n <- units$n
 
   # Off (default): the domain is the currently-shown (possibly date-filtered)
   # counts, so the color scale rescales to whatever subset is visible — the
-  # darkest country always looks "full" regardless of its absolute count. On:
+  # darkest region always looks "full" regardless of its absolute count. On:
   # the domain comes from the full, unfiltered counts instead, so a partial
   # range renders lighter until the count actually approaches the final
   # total — useful for watching the animation "fill in" over time.
-  domain_n <- if (isTRUE(o$region_fixed_scale) && !is.null(full_coords)) {
-    full_counts <- table(full_coords$geo_loc_name_country)
-    dn <- as.integer(full_counts[world$name])
-    dn_by_admin <- as.integer(full_counts[world$admin])
-    dn[is.na(dn)] <- dn_by_admin[is.na(dn)]
-    dn
+  domain_n <- if (isTRUE(o$region_fixed_scale) && !is.null(units$full_n)) {
+    units$full_n
   } else {
-    world$n
+    n
   }
 
-  vals <- if (identical(o$region_transform, "Log")) log1p(world$n) else world$n
+  vals <- if (identical(o$region_transform, "Log")) log1p(n) else n
+  domain_range <- count_domain(domain_n)
   domain_vals <- if (identical(o$region_transform, "Log")) {
-    log1p(domain_n)
+    log1p(domain_range)
   } else {
-    domain_n
+    domain_range
   }
-  pal <- suppressWarnings(colorNumeric(
-    resolve_gradient_palette(o$region_scale),
-    domain = range(domain_vals, na.rm = TRUE),
+  # The full range's scale starts at its smallest final count, so a window
+  # holding fewer isolates than that falls below it, and leaflet's palette maps
+  # an out-of-domain value to the no-data grey: early in Play every region read
+  # as empty. Held at the scale's lightest colour instead, which is the "renders
+  # lighter" the fixed scale promises; the full window is unchanged.
+  if (!identical(domain_n, n)) {
+    vals <- pmin(pmax(vals, domain_vals[1]), domain_vals[2])
+  }
+  pal <- suppressWarnings(leaflet$colorNumeric(
+    viz_helpers$resolve_gradient_palette(o$region_scale),
+    domain = domain_vals,
     na.color = "#f0f0f0"
   ))
   fill <- pal(vals)
   fill[is.na(vals)] <- "#f0f0f0"
 
-  # Every country is labelled, those without isolates included: "0 isolates"
-  # is an answer, where no label at all reads as a country the map forgot.
-  region_label <- paste0(
-    world$name,
-    ": ",
-    ifelse(is.na(world$n), 0L, world$n),
-    " isolates"
+  list(
+    units = units,
+    fill = fill,
+    # Every region is labelled, those without isolates included: "0 isolates"
+    # is an answer, where no label at all reads as a region the map forgot.
+    label = paste0(units$label, ": ", ifelse(is.na(n), 0L, n), " isolates"),
+    # "Always show labels" only pins the ones actually saying something: a
+    # region with zero isolates permanently printing "0 isolates" all over an
+    # otherwise empty map just adds noise.
+    pinned = isTRUE(o$region_permanent) & !is.na(n) & n > 0,
+    legend_range = if (any(!is.na(domain_n))) domain_range
   )
+}
 
-  # "Always show labels" only pins the ones actually saying something: a
-  # country with zero isolates permanently printing "0 isolates" all over an
-  # otherwise empty map just adds noise. One labelOptions() per row (rather
-  # than the single shared object every other addPolygons() argument takes)
-  # is what lets `permanent` vary polygon by polygon here.
-  has_isolates <- !is.na(world$n) & world$n > 0
-  region_label_opts <- lapply(has_isolates, function(shown) {
-    labelOptions(permanent = isTRUE(o$region_permanent) && shown)
-  })
-
-  m <- addPolygons(
+# The choropleth legend for the state choropleth_state() returned.
+choropleth_legend <- function(m, st, o) {
+  if (!isTRUE(o$legend) || is.null(st$legend_range)) {
+    return(m)
+  }
+  lpal <- suppressWarnings(leaflet$colorNumeric(
+    viz_helpers$resolve_gradient_palette(o$region_scale),
+    domain = st$legend_range,
+    na.color = "#f0f0f0"
+  ))
+  leaflet$addLegend(
     m,
-    data = world,
-    fillColor = fill,
+    layerId = LEGEND_ID,
+    position = o$legend_pos,
+    pal = lpal,
+    values = st$legend_range,
+    title = "Isolate count",
+    opacity = 1,
+    labFormat = leaflet$labelFormat(digits = 0)
+  )
+}
+
+# Choropleth: shade regions by isolate count, using the Region tab's palette
+# (the mapping layers don't apply here — the mapped variable is always the
+# isolate count). The level (o$region_level) decides the regions, see
+# choropleth_units(); everything from the palette on is shared. At country
+# level `coords` are build_map_coords()'s `regions`, at state level its
+# `coords`, as build_map() passes them; `shapes` is its `shapes`.
+build_choropleth <- function(m, coords, o, full_coords = NULL, shapes = NULL) {
+  st <- choropleth_state(coords, o, full_coords, shapes)
+  units <- st$units
+  # Countries counted at no finer level go underneath, grey and labelled by
+  # name only: a count there would read as zero isolates, though some may
+  # name just the country.
+  if (!is.null(units$backdrop) && nrow(units$backdrop)) {
+    m <- leaflet$addPolygons(
+      m,
+      data = units$backdrop,
+      fillColor = "#f0f0f0",
+      fillOpacity = o$region_opacity,
+      color = o$region_border,
+      weight = 1,
+      smoothFactor = 0.3,
+      label = units$backdrop$name,
+      highlightOptions = leaflet$highlightOptions(
+        weight = 2,
+        color = "#000000",
+        bringToFront = TRUE
+      )
+    )
+  }
+  if (is.null(units$polys)) {
+    return(m)
+  }
+
+  m <- leaflet$addPolygons(
+    m,
+    data = units$polys,
+    # By position: the regions drawn do not depend on the date window, so the
+    # same id names the same region in every frame Play restyles.
+    layerId = paste0(REGION_ID_PREFIX, seq_len(nrow(units$polys))),
+    fillColor = st$fill,
     fillOpacity = o$region_opacity,
     color = o$region_border,
     weight = 1,
     smoothFactor = 0.3,
-    label = region_label,
-    labelOptions = region_label_opts,
-    highlightOptions = highlightOptions(
+    label = st$label,
+    # One labelOptions() per row (rather than the single shared object every
+    # other addPolygons() argument takes) is what lets `permanent` vary
+    # polygon by polygon.
+    labelOptions = lapply(st$pinned, function(pinned) {
+      leaflet$labelOptions(permanent = pinned)
+    }),
+    # The class eases a fill change in (see main.scss), so Play's frames flow
+    # into one another rather than snapping.
+    options = leaflet$pathOptions(className = "map-region"),
+    highlightOptions = leaflet$highlightOptions(
       weight = 2,
       color = "#000000",
       fillOpacity = 0.9,
       bringToFront = TRUE
     )
   )
-
-  if (o$legend && any(!is.na(domain_n))) {
-    lpal <- suppressWarnings(colorNumeric(
-      resolve_gradient_palette(o$region_scale),
-      domain = range(domain_n, na.rm = TRUE),
-      na.color = "#f0f0f0"
-    ))
-    m <- addLegend(
-      m,
-      position = o$legend_pos,
-      pal = lpal,
-      values = domain_n[!is.na(domain_n)],
-      title = "Isolate count",
-      opacity = 1,
-      labFormat = labelFormat(digits = 0)
-    )
-  }
-  m
+  choropleth_legend(m, st, o)
 }
 
-# Point-density heatmap (one unit of intensity per isolate). minOpacity is the
-# only opacity-like knob leaflet.heat exposes; raising it makes the map read as
-# less "solid" over dark basemaps.
-build_heatmap <- function(m, coords, o, full_coords = NULL) {
+# What the heatmap draws for `coords`: one point per place with its isolate
+# count (`agg`), and the count that reaches full colour (`max`). Shared by the
+# drawn map and Play's timeline.
+heat_state <- function(coords, o, full_coords = NULL) {
   # Aggregate to one point per distinct place with intensity = isolate count,
   # rather than letting addHeatmap default every isolate to intensity 1 and
   # rely on many overlapping points at the same geocoded coordinate to sum up
@@ -1031,11 +1727,11 @@ build_heatmap <- function(m, coords, o, full_coords = NULL) {
   # isolates already saturates the color scale for any max in a normal range.
   # Explicit counts make `max` a meaningful, explainable knob ("isolate count
   # needed to reach full color") — see build_map_coords()'s auto-fitted slider.
-  agg <- stats::aggregate(
-    isolate ~ place + longitude + latitude,
-    data = coords,
-    FUN = length
-  )
+  agg <- if (is.null(coords) || !nrow(coords)) {
+    data.frame(place = character(), longitude = numeric(), latitude = numeric(), count = integer())
+  } else {
+    aggregate(isolate ~ place + longitude + latitude, data = coords, FUN = length)
+  }
   names(agg)[names(agg) == "isolate"] <- "count"
 
   # Mirrors Choropleth's own on/off domain switch (region_fixed_scale). On
@@ -1051,6 +1747,62 @@ build_heatmap <- function(m, coords, o, full_coords = NULL) {
   } else {
     max(agg$count, 1)
   }
+  list(agg = agg, max = effective_max)
+}
+
+# Keeps the heat layer's canvas on the map while it moves. leaflet.heat only
+# re-aligns its canvas on `moveend`, so while the map moves (a drag, the
+# Reset-view flight) any redraw is drawn for the current view onto a canvas
+# that has not moved with it: the heat stayed pinned to the screen during a
+# flight and came to rest offset, and dragged the wrong way under Play, which
+# redraws it every frame. Re-aligning and redrawing once per animation frame of
+# any move fixes both. A CSS zoom animation scales the canvas itself
+# (`zoomanim`), so that is left alone.
+HEAT_FOLLOW_JS <- "function(el, x) {
+  var map = this;
+  if (map.__ptHeatFollow) return;
+  map.__ptHeatFollow = true;
+  var pending = false;
+  map.on('move zoom', function() {
+    if (pending || map._animatingZoom) return;
+    pending = true;
+    L.Util.requestAnimFrame(function() {
+      pending = false;
+      map.eachLayer(function(layer) {
+        if (L.HeatLayer && layer instanceof L.HeatLayer && layer._heat) layer._reset();
+      });
+    });
+  });
+}"
+
+# The heatmap legend: the heat layer's own gradient from 0 to `max`, so the
+# colour a place shows reads back to an isolate count the way Choropleth's fill
+# does.
+heat_legend <- function(m, max, o) {
+  if (!isTRUE(o$legend)) {
+    return(m)
+  }
+  lpal <- leaflet$colorNumeric(
+    viz_helpers$resolve_gradient_palette(o$heat_scale %||% "viridis"),
+    domain = c(0, max)
+  )
+  leaflet$addLegend(
+    m,
+    layerId = LEGEND_ID,
+    position = o$legend_pos,
+    pal = lpal,
+    values = c(0, max),
+    title = if (nzchar(o$legend_title)) o$legend_title else "Isolate count",
+    opacity = 1,
+    labFormat = leaflet$labelFormat(digits = 0)
+  )
+}
+
+# Point-density heatmap (one unit of intensity per isolate). minOpacity is the
+# only opacity-like knob leaflet.heat exposes; raising it makes the map read as
+# less "solid" over dark basemaps.
+build_heatmap <- function(m, coords, o, full_coords = NULL) {
+  st <- heat_state(coords, o, full_coords)
 
   # addHeatmap()'s `gradient` argument must be a palette *function* (or a
   # value colorNumeric() itself accepts) — passing a pre-built named list of
@@ -1060,8 +1812,8 @@ build_heatmap <- function(m, coords, o, full_coords = NULL) {
   # addHeatmap() do its own resampling. Colors below 0.2 are forced
   # transparent to preserve leaflet.heat's usual "fades out at low density"
   # look instead of solid-coloring even single-isolate points.
-  gradient_pal <- colorNumeric(
-    resolve_gradient_palette(o$heat_scale %||% "viridis"),
+  gradient_pal <- leaflet$colorNumeric(
+    viz_helpers$resolve_gradient_palette(o$heat_scale %||% "viridis"),
     domain = c(0, 1)
   )
   gradient <- function(x) ifelse(x < 0.2, "rgba(0,0,0,0)", gradient_pal(x))
@@ -1071,13 +1823,14 @@ build_heatmap <- function(m, coords, o, full_coords = NULL) {
   # relative softness at any radius; 0.3 matches the app's previous default.
   m <- addHeatmap(
     m,
-    data = agg,
+    data = st$agg,
     lng = ~longitude,
     lat = ~latitude,
     intensity = ~count,
+    layerId = HEAT_LAYER_ID,
     radius = o$heat_radius,
     blur = o$heat_radius * 0.6,
-    max = effective_max,
+    max = st$max,
     minOpacity = 0.3,
     gradient = gradient
   )
@@ -1093,25 +1846,8 @@ build_heatmap <- function(m, coords, o, full_coords = NULL) {
     m$x$calls[[last]]$args[[4]]$maxZoom <- 0
   }
 
-  # Mirrors Choropleth's legend: same gradient the heat layer itself uses
-  # (0 to the effective max), so the color a place shows on the map reads
-  # back to an isolate count the same way Choropleth's fill does.
-  if (o$legend) {
-    lpal <- colorNumeric(
-      resolve_gradient_palette(o$heat_scale %||% "viridis"),
-      domain = c(0, effective_max)
-    )
-    m <- addLegend(
-      m,
-      position = o$legend_pos,
-      pal = lpal,
-      values = c(0, effective_max),
-      title = if (nzchar(o$legend_title)) o$legend_title else "Isolate count",
-      opacity = 1,
-      labFormat = labelFormat(digits = 0)
-    )
-  }
-  m
+  m <- onRender(m, HEAT_FOLLOW_JS)
+  heat_legend(m, st$max, o)
 }
 
 # Assign each point to a cell of a square pixel grid at the given zoom, so that
@@ -1143,9 +1879,60 @@ cluster_cell <- function(lng, lat, zoom, radius_px) {
 # render before the client reports one, or the static HTML export, which has no
 # server to re-bin on zoom) it falls back to one chart per exact place.
 build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
+  cats <- chart_categories(coords, o, full_coords)
+  if (is.null(cats)) {
+    return(m)
+  }
+  tab <- chart_table(coords, cats, o, zoom)
+
+  m <- addMinicharts(
+    m,
+    lng = tab$lng,
+    lat = tab$lat,
+    # By group key (place, or pixel-grid cell), which Play's timeline also
+    # counts by, so it can update each chart in place.
+    layerId = paste0(CHART_ID_PREFIX, rownames(tab$cd)),
+    type = o$chart_type,
+    chartdata = tab$cd,
+    colorPalette = unname(cats$colors),
+    width = o$chart_size,
+    opacity = o$chart_opacity,
+    # minicharts draws a legend of its own, but it takes no title and ignores
+    # the shared Legend tab's styling, so this mode's legend always read as a
+    # different object from every other mode's. It is switched off in favour
+    # of the same addLegend() the other modes use, below.
+    legend = FALSE
+  )
+
+  # The one legend every mode draws — same title, same swatch/background
+  # treatment, same position control — over the columns actually charted, in
+  # the column order set above. Colours come from `colors`, so the keys, their
+  # order and their colours are the Markers legend's for the same variable.
+  # The fixed layerId makes the zoom re-cluster (a leafletProxy redraw) replace
+  # this legend instead of stacking another copy on every zoom step.
+  if (isTRUE(o$legend)) {
+    m <- leaflet$addLegend(
+      m,
+      position = o$legend_pos,
+      layerId = LEGEND_ID,
+      colors = unname(cats$colors),
+      labels = cats$cats,
+      title = if (nzchar(o$legend_title)) o$legend_title else cats$layer$title,
+      opacity = 1
+    )
+  }
+  m
+}
+
+# Slice name of isolates missing the mapped value.
+CHART_MISSING_LABEL <- "Missing"
+
+# The categories the charts slice by, in column order, with a colour each, for
+# `coords`; NULL without a mapping layer.
+chart_categories <- function(coords, o, full_coords = NULL) {
   layer <- drawn_layer(o, coords)
   if (is.null(layer)) {
-    return(m)
+    return(NULL)
   }
   var <- layer$field
 
@@ -1188,20 +1975,53 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
   # follow suit, since this one column order drives both.
   top <- top[order(pal_info$convert(top))]
   # Master column/legend order; "Other" (the fold bucket) and "Missing" last.
-  missing_label <- "Missing"
   cats <- c(
     top,
     if (folded) "Other",
-    if (anyNA(ref_vals)) missing_label
+    if (anyNA(ref_vals)) CHART_MISSING_LABEL
   )
 
-  vals <- blank_to_na(granular_vals(coords[[var]], layer$granularity))
-  if (folded) {
-    vals <- ifelse(is.na(vals) | vals %in% top, vals, "Other")
-  }
-  vals[is.na(vals)] <- missing_label
+  # "Other" (the fold bucket) and "Missing" aren't real domain levels, so they
+  # take their own fixed greys; every other column takes its colour from the
+  # shared palette built above.
+  named <- !(cats %in% c("Other", CHART_MISSING_LABEL))
+  colors <- rep(NA_COLOR, length(cats))
+  colors[named] <- pal_info$pal(pal_info$convert(cats[named]))
+  colors[cats == "Other"] <- OTHER_COLOR
+  list(layer = layer, top = top, folded = folded, cats = cats, colors = colors)
+}
 
-  key <- if (isTRUE(o$chart_cluster) && !is.null(zoom)) {
+# Isolates per chart and category (`cd`, one row per chart) for `coords`, under
+# the categories chart_categories() chose, with each chart's position.
+chart_table <- function(coords, cats, o, zoom = NULL) {
+  vals <- blank_to_na(granular_vals(coords[[cats$layer$field]], cats$layer$granularity))
+  if (cats$folded) {
+    vals <- ifelse(is.na(vals) | vals %in% cats$top, vals, "Other")
+  }
+  vals[is.na(vals)] <- CHART_MISSING_LABEL
+
+  key <- chart_keys(coords, o, zoom)
+
+  # Force the full master category set as columns via a fixed-level factor, so
+  # levels absent from the current frame still get a (zero) column. That keeps
+  # both the palette and the minichart legend covering every category — when
+  # fixed, the complete full-range set, otherwise just the visible set.
+  cd <- as.data.frame.matrix(table(key, factor(vals, levels = cats$cats)))
+
+  # Each chart sits at the centroid of the points in its group; with the
+  # per-place key every point in a group shares one coordinate, so the
+  # unclustered layout is identical to before.
+  list(
+    cd = cd,
+    lng = as.numeric(tapply(coords$longitude, key, mean)[rownames(cd)]),
+    lat = as.numeric(tapply(coords$latitude, key, mean)[rownames(cd)])
+  )
+}
+
+# The chart each row of `coords` is counted in: its pixel-grid cell at `zoom`
+# with clustering on (see cluster_cell()), otherwise its place.
+chart_keys <- function(coords, o, zoom = NULL) {
+  if (isTRUE(o$chart_cluster) && !is.null(zoom)) {
     cluster_cell(
       coords$longitude,
       coords$latitude,
@@ -1211,60 +2031,6 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
   } else {
     coords$place
   }
-
-  # Force the full master category set as columns via a fixed-level factor, so
-  # levels absent from the current frame still get a (zero) column. That keeps
-  # both the palette and the minichart legend covering every category — when
-  # fixed, the complete full-range set, otherwise just the visible set.
-  cd <- as.data.frame.matrix(table(key, factor(vals, levels = cats)))
-
-  # Each chart sits at the centroid of the points in its group; with the
-  # per-place key every point in a group shares one coordinate, so the
-  # unclustered layout is identical to before.
-  lng <- as.numeric(tapply(coords$longitude, key, mean)[rownames(cd)])
-  lat <- as.numeric(tapply(coords$latitude, key, mean)[rownames(cd)])
-
-  # "Other" (the fold bucket) and "Missing" aren't real domain levels, so they
-  # take their own fixed greys; every other column takes its colour from the
-  # shared palette built above.
-  named <- !(names(cd) %in% c("Other", missing_label))
-  colors <- rep(NA_COLOR, ncol(cd))
-  colors[named] <- pal_info$pal(pal_info$convert(names(cd)[named]))
-  if ("Other" %in% names(cd)) {
-    colors[names(cd) == "Other"] <- OTHER_COLOR
-  }
-
-  m <- addMinicharts(
-    m,
-    lng = lng,
-    lat = lat,
-    type = o$chart_type,
-    chartdata = cd,
-    colorPalette = unname(colors),
-    width = o$chart_size,
-    opacity = o$chart_opacity,
-    # minicharts draws a legend of its own, but it takes no title and ignores
-    # the shared Legend tab's styling, so this mode's legend always read as a
-    # different object from every other mode's. It is switched off in favour
-    # of the same addLegend() the other modes use, below.
-    legend = FALSE
-  )
-
-  # The one legend every mode draws — same title, same swatch/background
-  # treatment, same position control — over the columns actually charted, in
-  # the column order set above. Colours come from `colors`, so the keys, their
-  # order and their colours are the Markers legend's for the same variable.
-  if (isTRUE(o$legend)) {
-    m <- addLegend(
-      m,
-      position = o$legend_pos,
-      colors = unname(colors),
-      labels = names(cd),
-      title = if (nzchar(o$legend_title)) o$legend_title else layer$title,
-      opacity = 1
-    )
-  }
-  m
 }
 
 # Human-readable "Date range" label — "YYYY-MM-DD to YYYY-MM-DD", or a
@@ -1280,10 +2046,72 @@ format_daterange_label <- function(rng) {
   }
 }
 
+# Tiles are fetched by the browser, not the server, so only the page can tell
+# that they fail: offline, behind a proxy, or with the provider down, the map
+# would just stay grey. After a few failed tiles with none loading in between,
+# a notice says so over the map; it goes away as soon as a tile loads again
+# (connection back, or another basemap picked). Styled inline so the saved HTML
+# export, which carries no app stylesheet, shows it the same; html2canvas skips
+# it, so a PNG export is never stamped with it.
+tile_error_script <- paste(
+  "function(el, x) {",
+  "  var map = this, failed = 0, note = null;",
+  "  function show() {",
+  "    if (note) { note.style.display = ''; return; }",
+  "    note = document.createElement('div');",
+  "    note.setAttribute('data-html2canvas-ignore', 'true');",
+  "    note.setAttribute('role', 'status');",
+  "    note.style.cssText = 'position:absolute;top:10px;left:50%;' +",
+  "      'transform:translateX(-50%);z-index:1000;max-width:80%;padding:6px 10px;' +",
+  "      'font-size:12px;line-height:1.3;color:#000;background:rgba(255,255,255,0.92);' +",
+  "      'border-radius:4px;box-shadow:0 1px 5px rgba(0,0,0,0.4);pointer-events:none;';",
+  "    note.textContent = 'Basemap tiles could not be loaded. Check the internet ' +",
+  "      'connection, or pick another basemap. Isolates are still drawn.';",
+  "    el.appendChild(note);",
+  "  }",
+  "  function watch(layer) {",
+  "    if (!(layer instanceof L.TileLayer) || layer.__ptTileWatch) return;",
+  "    layer.__ptTileWatch = true;",
+  "    layer.on('tileerror', function() { if (++failed >= 3) show(); });",
+  "    layer.on('tileload', function() {",
+  "      failed = 0;",
+  "      if (note) note.style.display = 'none';",
+  "    });",
+  "  }",
+  "  map.eachLayer(watch);",
+  "  map.on('layeradd', function(e) { watch(e.layer); });",
+  "}",
+  sep = "\n"
+)
+
+# The rows the active mode draws, under the Show filter: `coords`, the
+# date-filtered rows, and `full`, every row, for a colour scale fixed to the
+# full range. The country choropleth counts build_map_coords()'s `regions`
+# (every isolate naming a recognised country) rather than the geocoded points,
+# under the same time filter, so an isolate whose place failed to geocode still
+# counts. The state level needs a point, so it counts the geocoded `coords`.
+layer_rows <- function(coords, o, full_coords = NULL, regions = NULL) {
+  regions <- focus_rows(regions, o$focus, "country_code")
+  country_level <- identical(o$region_level %||% "country", "country")
+  if (identical(o$mode, "Choropleth") && country_level && !is.null(regions)) {
+    return(list(coords = filter_coords(regions, o), full = regions))
+  }
+  list(coords = focus_rows(coords, o$focus), full = focus_rows(full_coords, o$focus))
+}
+
 # Assemble the full leaflet widget (no view/zoom — the caller sets that): base
 # tiles, decorations, plugins, then the layer for the active mode. Shared by the
-# live renderer and the HTML export.
-build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
+# live renderer and the HTML export. `regions` is build_map_coords()'s
+# unfiltered country table; NULL makes the country choropleth count `coords`
+# instead. `shapes` is its `shapes`, the polygons of the finer levels.
+build_map <- function(
+  coords,
+  o,
+  full_coords = NULL,
+  zoom = NULL,
+  regions = NULL,
+  shapes = NULL
+) {
   # The native zoom control has no `position` argument of its own -- it always
   # lands at Leaflet's hardcoded top-left, which is also where a "Top left"
   # legend/anything else the Legend tab picks would go. Turning it off here
@@ -1296,8 +2124,8 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
   # levels; wheelPxPerZoomLevel raises the scroll distance per zoom level so
   # each wheel notch moves less. zoomDelta keeps the +/- buttons and keyboard
   # in step with the finer snap.
-  m <- leaflet(
-    options = leafletOptions(
+  m <- leaflet$leaflet(
+    options = leaflet$leafletOptions(
       zoomControl = FALSE,
       zoomSnap = 0.25,
       zoomDelta = 0.25,
@@ -1314,22 +2142,33 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
   # context against an otherwise blank background.
   choropleth <- identical(o$mode, "Choropleth")
   if (choropleth) {
-    m <- addMapPane(m, "choroplethLabels", zIndex = 450)
+    m <- leaflet$addMapPane(m, "choroplethLabels", zIndex = 450)
   } else {
     m <- if (identical(o$tiles, "OpenStreetMap")) {
-      addTiles(m)
+      leaflet$addTiles(m)
     } else {
-      addProviderTiles(m, o$tiles)
+      leaflet$addProviderTiles(m, o$tiles)
     }
   }
+  m <- onRender(m, tile_error_script)
   if (o$scalebar) {
-    m <- addScaleBar(m, position = "bottomleft")
+    m <- leaflet$addScaleBar(m, position = "bottomleft")
   }
   if (o$minimap) {
-    m <- addMiniMap(m, toggleDisplay = TRUE, minimized = FALSE)
+    # Left to its default, the minimap pulls tile.openstreetmap.org, whose usage
+    # policy rejects requests without a Referer -- which is every request from a
+    # saved HTML file opened via file://, so the export showed an "Access
+    # blocked" tile. Reusing the basemap's provider also keeps the inset in the
+    # same style as the map; Choropleth has no basemap, so it gets a neutral one.
+    m <- leaflet$addMiniMap(
+      m,
+      tiles = if (choropleth) "Esri.WorldGrayCanvas" else o$tiles,
+      toggleDisplay = TRUE,
+      minimized = FALSE
+    )
   }
   if (o$graticule) {
-    m <- addSimpleGraticule(m)
+    m <- leaflet$addSimpleGraticule(m)
   }
   if (o$show_controls) {
     m <- addFullscreenControl(m, position = "bottomleft")
@@ -1341,13 +2180,43 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
     )
   }
 
-  if (is.null(coords) || !nrow(coords)) {
+  # The Show filter blanks every country outside the selection, base tiles
+  # and choropleth labels included, and applies to every mode alike before
+  # anything is counted (see layer_rows()).
+  mask <- focus_mask(o$focus)
+  if (!is.null(mask)) {
+    m <- leaflet$addMapPane(
+      m,
+      FOCUS_MASK_PANE,
+      zIndex = FOCUS_MASK_Z[[if (choropleth) "choropleth" else "other"]]
+    )
+    m <- leaflet$addPolygons(
+      m,
+      data = mask,
+      stroke = FALSE,
+      fillColor = FOCUS_MASK_COLOR,
+      fillOpacity = 1,
+      smoothFactor = 0.3,
+      options = leaflet$pathOptions(
+        pane = FOCUS_MASK_PANE,
+        interactive = FALSE,
+        renderer = JS(FOCUS_MASK_RENDERER)
+      )
+    )
+    m <- onRender(m, FOCUS_MASK_FOLLOW_JS)
+  }
+  rows <- layer_rows(coords, o, full_coords, regions)
+  coords <- rows$coords
+  full_coords <- rows$full
+
+  # A choropleth still draws its regions, uncounted, for an empty date window.
+  if (!choropleth && (is.null(coords) || !nrow(coords))) {
     return(m)
   }
 
   m <- switch(
     o$mode,
-    Choropleth = build_choropleth(m, coords, o, full_coords),
+    Choropleth = build_choropleth(m, coords, o, full_coords, shapes),
     Heatmap = build_heatmap(m, coords, o, full_coords),
     Charts = build_charts(m, coords, o, full_coords, zoom),
     build_markers(m, coords, o, full_coords)
@@ -1356,11 +2225,11 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
   # Second half of the label sandwich set up above: added only now, after the
   # polygons, so it lands in the "choroplethLabels" pane stacked above them.
   if (choropleth) {
-    m <- addTiles(
+    m <- leaflet$addTiles(
       m,
       urlTemplate = choropleth_labels_url,
       attribution = choropleth_labels_attribution,
-      options = tileOptions(pane = "choroplethLabels")
+      options = leaflet$tileOptions(pane = "choroplethLabels")
     )
   }
 
@@ -1371,7 +2240,7 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
   # go through o$daterange.
   if (isTRUE(o$show_time_label) && length(o$daterange) == 2) {
     label_text <- format_daterange_label(o$daterange)
-    m <- addControl(
+    m <- leaflet$addControl(
       m,
       html = as.character(shiny$tags$div(class = "map-date-label", label_text)),
       position = "topright",
@@ -1466,6 +2335,8 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
            l.style.overflowX = 'hidden';
          }
          requestAnimationFrame(fit);
+         // Play swaps the legend for each frame's, which re-fits it here.
+         el.__ptLegendFit = fit;
          if (window.ResizeObserver) {
            new ResizeObserver(fit).observe(el);
          } else {
@@ -1477,6 +2348,153 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
     )
   }
   m
+}
+
+# How long Play spends on each bin, in milliseconds.
+MAP_STEP_MS <- 750
+
+# Play's legend per frame: the distinct legends `legend_of` (a function of a
+# map and a frame's index, adding that frame's legend) draws over `frames`, and
+# which one each frame shows (NA for none). Taken from leaflet's own serialised addLegend() call, so
+# the browser adds it exactly as a render would.
+frame_legends <- function(frames, legend_of) {
+  items <- list()
+  idx <- integer(length(frames))
+  for (k in seq_along(frames)) {
+    calls <- legend_of(leaflet$leaflet(), k)$x$calls
+    legend <- Filter(function(cl) identical(cl$method, "addLegend"), calls)
+    if (!length(legend)) {
+      idx[k] <- NA_integer_
+      next
+    }
+    args <- legend[[1]]$args
+    hit <- Position(function(item) identical(item, args), items)
+    if (is.na(hit)) {
+      items[[length(items) + 1L]] <- args
+      hit <- length(items)
+    }
+    idx[k] <- hit
+  }
+  list(items = items, idx = I(idx))
+}
+
+# Everything Play needs to step the drawn map through `bins` in place, without
+# re-rendering it: per frame (the window from the first bin to each bin in
+# turn) the state of the active mode's layer, the legend where the colour scale
+# follows the window, and the date label. The last frame is the window the map
+# is drawn at, so a run that plays out ends on the map as drawn. Everything is
+# derived by the same state functions the builders draw with. `p` is the
+# map's drawn inputs (map_inputs()), `zoom` the zoom the charts are clustered
+# at.
+#
+# Charts keep the drawn (last frame's) categories, colours, legend and chart
+# positions for the whole run, even with the colour scale following the
+# window: a chart is updated in place, so its slices and position stay put.
+anim_timeline <- function(p, bins, zoom = NULL) {
+  o <- p$opts
+  n <- length(bins)
+  frames <- lapply(seq_len(n), function(k) {
+    ok <- o
+    ok$daterange <- c(bins[1], bins[k])
+    rows <- layer_rows(filter_coords(p$coords, ok), ok, p$coords, p$regions)
+    list(o = ok, coords = rows$coords, full = rows$full)
+  })
+  last <- frames[[n]]
+  out <- list(
+    n = n,
+    labels = I(vapply(
+      frames,
+      function(fr) format_daterange_label(fr$o$daterange),
+      character(1)
+    )),
+    kind = "none"
+  )
+  # A scale fixed to the full range keeps the drawn legend in every frame.
+  legends <- function(legend_of) {
+    if (isTRUE(o$region_fixed_scale) || !isTRUE(o$legend)) {
+      return(NULL)
+    }
+    frame_legends(frames, legend_of)
+  }
+  has_rows <- !is.null(last$coords) && nrow(last$coords) > 0
+
+  if (identical(o$mode, "Choropleth")) {
+    states <- lapply(frames, function(fr) choropleth_state(fr$coords, fr$o, fr$full, p$shapes))
+    polys <- states[[n]]$units$polys
+    if (!is.null(polys)) {
+      out$kind <- "regions"
+      out$regions <- list(
+        ids = I(paste0(REGION_ID_PREFIX, seq_len(nrow(polys)))),
+        fills = lapply(states, function(st) I(st$fill)),
+        labels = lapply(states, function(st) I(st$label)),
+        pinned = lapply(states, function(st) I(st$pinned))
+      )
+      out$legends <- legends(function(m, k) choropleth_legend(m, states[[k]], o))
+    }
+  } else if (identical(o$mode, "Heatmap") && has_rows) {
+    states <- lapply(frames, function(fr) heat_state(fr$coords, fr$o, fr$full))
+    places <- states[[n]]$agg
+    place_key <- function(agg) paste(agg$place, agg$longitude, agg$latitude)
+    out$kind <- "heat"
+    out$heat <- list(
+      id = HEAT_LAYER_ID,
+      lat = I(places$latitude),
+      lng = I(places$longitude),
+      counts = lapply(states, function(st) {
+        count <- st$agg$count[match(place_key(places), place_key(st$agg))]
+        I(ifelse(is.na(count), 0L, count))
+      }),
+      max = I(vapply(states, function(st) as.numeric(st$max), numeric(1)))
+    )
+    out$legends <- legends(function(m, k) heat_legend(m, states[[k]]$max, o))
+  } else if (identical(o$mode, "Charts") && has_rows) {
+    cats <- chart_categories(last$coords, o, last$full)
+    if (!is.null(cats)) {
+      keys <- rownames(chart_table(last$coords, cats, o, zoom)$cd)
+      out$kind <- "charts"
+      out$charts <- lapply(frames, function(fr) {
+        counts <- matrix(0, length(keys), length(cats$cats), dimnames = list(keys, cats$cats))
+        if (nrow(fr$coords)) {
+          cd <- chart_table(fr$coords, cats, o, zoom)$cd
+          counts[rownames(cd), ] <- as.matrix(cd)
+        }
+        # A chart with nothing in it yet is hidden rather than drawn empty.
+        update <- updateMinicharts(
+          leaflet$leaflet(),
+          layerId = paste0(CHART_ID_PREFIX, keys),
+          chartdata = counts,
+          colorPalette = unname(cats$colors),
+          opacity = ifelse(rowSums(counts) > 0, o$chart_opacity, 0),
+          transitionTime = round(MAP_STEP_MS * 0.8),
+          legend = FALSE
+        )
+        # legend = FALSE queues a removeControl() ahead of the update itself.
+        Filter(function(cl) identical(cl$method, "updateMinicharts"), update$x$calls)[[1]]$args
+      })
+    }
+  } else if (!identical(o$mode, "Heatmap") && !identical(o$mode, "Charts") && has_rows) {
+    ids <- as.character(last$coords$isolate)
+    # The frame each marker first shows in; frames widen the window from a
+    # fixed start, so a marker once shown stays.
+    appear <- rep(n, length(ids))
+    for (k in rev(seq_len(n))) {
+      hit <- match(as.character(frames[[k]]$coords$isolate), ids)
+      appear[hit[!is.na(hit)]] <- k
+    }
+    styles <- lapply(frames, function(fr) marker_fill(fr$coords, fr$o, fr$full))
+    out$kind <- "markers"
+    out$markers <- list(cluster = MARKER_CLUSTER_ID, ids = I(ids), appear = I(appear))
+    # A palette following the window recolours the markers already shown.
+    if (!is.null(styles[[n]]$layer) && !isTRUE(o$region_fixed_scale)) {
+      out$markers$fills <- lapply(seq_len(n), function(k) {
+        fill <- rep(NA_character_, length(ids))
+        fill[match(as.character(frames[[k]]$coords$isolate), ids)] <- styles[[k]]$fill
+        I(fill)
+      })
+      out$legends <- legends(function(m, k) marker_legend(m, styles[[k]], o))
+    }
+  }
+  out
 }
 
 # Frame the map on a coordinate set. When the points span an area this is a
@@ -1491,18 +2509,29 @@ build_map <- function(coords, o, full_coords = NULL, zoom = NULL) {
 # one-isolate map frames correctly the first time.
 single_point_zoom <- 6
 frame_coords <- function(m, coords, fly = FALSE) {
+  fit <- list(padding = c(FIT_PADDING_PX, FIT_PADDING_PX))
   lng_rng <- range(coords$longitude)
   lat_rng <- range(coords$latitude)
   if (lng_rng[1] == lng_rng[2] && lat_rng[1] == lat_rng[2]) {
     if (fly) {
-      flyTo(m, lng = lng_rng[1], lat = lat_rng[1], zoom = single_point_zoom)
+      leaflet$flyTo(
+        m,
+        lng = lng_rng[1],
+        lat = lat_rng[1],
+        zoom = single_point_zoom
+      )
     } else {
-      setView(m, lng = lng_rng[1], lat = lat_rng[1], zoom = single_point_zoom)
+      leaflet$setView(
+        m,
+        lng = lng_rng[1],
+        lat = lat_rng[1],
+        zoom = single_point_zoom
+      )
     }
   } else if (fly) {
-    flyToBounds(m, lng_rng[1], lat_rng[1], lng_rng[2], lat_rng[2])
+    leaflet$flyToBounds(m, lng_rng[1], lat_rng[1], lng_rng[2], lat_rng[2], options = fit)
   } else {
-    fitBounds(m, lng_rng[1], lat_rng[1], lng_rng[2], lat_rng[2])
+    leaflet$fitBounds(m, lng_rng[1], lat_rng[1], lng_rng[2], lat_rng[2], options = fit)
   }
 }
 
@@ -1762,12 +2791,37 @@ reach_script <- shiny$tags$script(shiny$HTML(
 # and individual rows relevant to the current map mode / marker style.
 map_controls <- function(ns) {
   shiny$tagList(
-    navset_tab(
+    bslib$navset_tab(
       # Basemap + view -------------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Basemap",
         value = "basemap",
         icon = shiny$icon("layer-group"),
+        # Countries to show, every mode alike; filled on Generate with every
+        # country and its isolate count (see focus_choices()). Nothing ticked
+        # is the whole world. A popup like every multi-select in the app, so
+        # edits are staged until Confirm (virtual-select-popup-confirm.js) and
+        # "close" reports the confirmed selection once.
+        virtualSelectInput(
+          ns("map_focus"),
+          "Show",
+          choices = NULL,
+          selected = character(0),
+          multiple = TRUE,
+          search = TRUE,
+          # The group checkbox ticks only the countries the search matches.
+          selectAllOnlyVisible = TRUE,
+          searchPlaceholderText = "Search countries ...",
+          labelRenderer = "ptCountLabel",
+          placeholder = "World (all countries)",
+          optionsCount = 8,
+          noOfDisplayValues = 2,
+          dropboxWrapper = "body",
+          showDropboxAsPopup = TRUE,
+          popupDropboxBreakpoint = "10000px",
+          updateOn = "close",
+          width = "100%"
+        ),
         shiny$div(
           id = ns("wrap_map_tiles"),
           pickerInput(
@@ -1777,19 +2831,19 @@ map_controls <- function(ns) {
             selected = mode_tile_defaults[["Markers"]]
           )
         ),
-        input_switch(ns("map_scalebar"), "Scale bar", TRUE),
-        input_switch(ns("map_minimap"), "Minimap inset", TRUE),
-        input_switch(ns("map_graticule"), "Lat/long grid", FALSE),
-        input_switch(ns("map_show_controls"), "Zoom controls", TRUE)
+        bslib$input_switch(ns("map_scalebar"), "Scale bar", TRUE),
+        bslib$input_switch(ns("map_minimap"), "Minimap inset", TRUE),
+        bslib$input_switch(ns("map_graticule"), "Lat/long grid", FALSE),
+        bslib$input_switch(ns("map_show_controls"), "Zoom controls", TRUE)
       ),
       # Markers --------------------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Markers",
         value = "markers",
         icon = shiny$icon("location-dot"),
-        accordion(
+        bslib$accordion(
           open = "Clustering",
-          accordion_panel(
+          bslib$accordion_panel(
             "Clustering",
             icon = shiny$icon("object-group"),
             # A single slider now fully decides clustering: 0 means off, any
@@ -1809,7 +2863,7 @@ map_controls <- function(ns) {
               ring = "cluster"
             )
           ),
-          accordion_panel(
+          bslib$accordion_panel(
             "Marker Style",
             icon = shiny$icon("sliders"),
             shiny$div(
@@ -1826,7 +2880,7 @@ map_controls <- function(ns) {
             # The picker's own alpha slider stands in for a separate opacity
             # control; it sets the whole marker layer's opacity (see
             # build_markers()). The border is a fixed thin black outline.
-            viz_color(
+            viz_helpers$viz_color(
               ns,
               "map_marker_color",
               "Fill color",
@@ -1837,7 +2891,7 @@ map_controls <- function(ns) {
         )
       ),
       # Variable mapping -------------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Mapping",
         value = "color",
         icon = shiny$icon("map-pin"),
@@ -1845,11 +2899,11 @@ map_controls <- function(ns) {
         # engines: picking one adds a layer and app/logic/mapping_engine.R
         # decides its palette from the variable's own profile. Markers draw it
         # as the point fill, Charts as the slices. Missing values are grey.
-        field_select(ns, "map_layer_add", "Map a variable"),
+        viz_helpers$field_select(ns, "map_layer_add", "Map a variable"),
         shiny$uiOutput(ns("map_layers_ui"))
       ),
       # Charts (minicharts) -----------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Charts",
         value = "charts",
         icon = shiny$icon("chart-pie"),
@@ -1892,9 +2946,9 @@ map_controls <- function(ns) {
           shape = "square",
           ring = "chart"
         ),
-        accordion(
+        bslib$accordion(
           open = FALSE,
-          accordion_panel(
+          bslib$accordion_panel(
             "Chart Style",
             icon = shiny$icon("sliders"),
             # The variable each chart splits by is the mapping layer (Mapping tab).
@@ -1904,7 +2958,7 @@ map_controls <- function(ns) {
                 ns("map_chart_size"),
                 "Chart size",
                 min = 20,
-                max = 80,
+                max = 120,
                 value = 40,
                 step = 5
               )
@@ -1927,10 +2981,20 @@ map_controls <- function(ns) {
       # Choropleth's only tab of its own, so it sits where Mapping does in the
       # modes that have one. The fill is always the isolate count, so the
       # palette lives here rather than on a mapping layer.
-      nav_panel(
+      bslib$nav_panel(
         "Region",
         value = "region",
         icon = shiny$icon("earth-europe"),
+        # What a region is. State level counts each isolate in the admin-1
+        # region its point falls in (see build_map_coords()).
+        radioGroupButtons(
+          ns("map_region_level"),
+          "Regions",
+          choices = REGION_LEVELS,
+          selected = "country",
+          justified = TRUE,
+          size = "sm"
+        ),
         radioGroupButtons(
           ns("map_region_transform"),
           "Count scale",
@@ -1940,7 +3004,7 @@ map_controls <- function(ns) {
           size = "sm"
         ),
         # A count is never categorical or diverging, so only ordered palettes.
-        scale_select(
+        viz_helpers$scale_select(
           ns,
           "map_region_scale",
           categories = c("Sequential", "Gradient"),
@@ -1957,15 +3021,20 @@ map_controls <- function(ns) {
             step = 0.05
           )
         ),
-        viz_color(ns, "map_region_border", "Border color", "#000000"),
-        input_switch(
+        viz_helpers$viz_color(
+          ns,
+          "map_region_border",
+          "Border color",
+          "#000000"
+        ),
+        bslib$input_switch(
           ns("map_region_permanent"),
           "Always show labels",
           FALSE
         )
       ),
       # Heatmap (Density) -------------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Density",
         value = "density",
         icon = shiny$icon("fire"),
@@ -2000,7 +3069,7 @@ map_controls <- function(ns) {
         # Heat intensity is always a non-negative isolate density, never
         # categorical or meaningfully diverging, so this picker is restricted
         # to ordered palettes, like the Region tab's count scale.
-        scale_select(
+        viz_helpers$scale_select(
           ns,
           "map_heat_scale",
           categories = c("Sequential", "Gradient"),
@@ -2008,11 +3077,11 @@ map_controls <- function(ns) {
         )
       ),
       # Legend -----------------------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Legend",
         value = "legend",
         icon = shiny$icon("list"),
-        input_switch(ns("map_legend"), "Show legend", TRUE),
+        bslib$input_switch(ns("map_legend"), "Show legend", TRUE),
         pickerInput(
           ns("map_legend_pos"),
           "Position",
@@ -2025,8 +3094,8 @@ map_controls <- function(ns) {
           )
         ),
         # allow-free-text: a legend title is display text, so it takes spaces
-        # and punctuation — it opts out of the identifier charset restriction in
-        # app/js/index.js.
+        # and punctuation, and opts out of the identifier charset restriction
+        # that index.js applies to text inputs.
         shiny$div(
           class = "allow-free-text",
           shiny$textInput(
@@ -2061,7 +3130,7 @@ map_controls <- function(ns) {
         )
       ),
       # Popup + hover labels -------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Labels",
         value = "labels",
         icon = shiny$icon("tag"),
@@ -2071,7 +3140,7 @@ map_controls <- function(ns) {
         # clicked through, not on every individual selection -- ticking
         # several boxes in quick succession otherwise raced the dropdown's own
         # open state and could close it mid-click.
-        field_select(
+        viz_helpers$field_select(
           ns,
           "map_popup",
           sprintf("Popup fields (up to %d)", MAX_LABEL_FIELDS),
@@ -2082,7 +3151,7 @@ map_controls <- function(ns) {
           max_values = MAX_LABEL_FIELDS,
           update_on = "close"
         ),
-        field_select(
+        viz_helpers$field_select(
           ns,
           "map_hover_field",
           sprintf("Hover fields (up to %d)", MAX_LABEL_FIELDS),
@@ -2093,7 +3162,7 @@ map_controls <- function(ns) {
           max_values = MAX_LABEL_FIELDS,
           update_on = "close"
         ),
-        input_switch(ns("map_permanent"), "Always show labels", FALSE),
+        bslib$input_switch(ns("map_permanent"), "Always show labels", FALSE),
         shiny$div(
           class = "custom-slider",
           shiny$sliderInput(
@@ -2107,19 +3176,15 @@ map_controls <- function(ns) {
         )
       ),
       # Temporal filter --------------------------------------------------------
-      nav_panel(
+      bslib$nav_panel(
         "Time",
         value = "time",
         icon = shiny$icon("clock"),
         shiny$div(
           class = "custom-slider date-slider",
           # Covered while Play is running (see the anim_playing observer): the
-          # per-tick updateSliderInput redraws the ion.rangeSlider — handles,
-          # rotated tick labels and all — on every frame, which reads as a
-          # flickering, half-broken control. The window it would show is already
-          # narrated by the on-map date label and map_anim_label, so the slider
-          # is hidden behind an opaque "Animating…" cover for the duration
-          # rather than left twitching.
+          # window is narrated by the on-map date label and map_anim_label, and
+          # the slider stays where it was until the run ends.
           id = ns("daterange_slider_wrap"),
           shiny$sliderInput(
             ns("map_daterange"),
@@ -2196,12 +3261,15 @@ map_controls <- function(ns) {
             class = "map-anim-label"
           )
         ),
-        input_switch(
+        # Which Date or Year variable the slider filters by, rendered
+        # server-side so it is created carrying this data's choices.
+        shiny$uiOutput(ns("date_field_ui")),
+        bslib$input_switch(
           ns("map_show_time_label"),
           "Annotate date range on map",
           TRUE
         ),
-        input_switch(
+        bslib$input_switch(
           ns("map_region_fixed_scale"),
           "Fix color scale to full date range",
           TRUE
@@ -2209,10 +3277,6 @@ map_controls <- function(ns) {
       )
     ),
     reach_script,
-    # Geocoding feedback: how many isolates the last Generate was able to
-    # place on the map, with a warning + a few example place names when some
-    # couldn't be resolved. See output$map_geocode_status_ui in the server.
-    shiny$uiOutput(ns("map_geocode_status_ui"), class = "map-geocode-status"),
     shiny$div(
       class = "viz-mode-dropup",
       pickerInput(
@@ -2238,7 +3302,7 @@ map_controls <- function(ns) {
     ),
     # Show only the control tabs — and, within them, the individual control
     # rows — relevant to the current map mode. Done in the browser (not via
-    # server nav_show/nav_hide / shinyjs::toggle on many small ids) so it can
+    # server nav_show/nav_hide / toggle on many small ids) so it can
     # never throw "Node cannot be found" and interfere with Shiny's render
     # batch.
     shiny$tags$script(shiny$HTML(local({
@@ -2269,42 +3333,58 @@ map_controls <- function(ns) {
         "var vis=(tabsByMode[m]||allTabs).slice();",
         "allTabs.forEach(function(v){",
         "var link=wrap.querySelector('.nav-link[data-value='+JSON.stringify(v)+']');",
-        "if(link){var li=link.closest('.nav-item');if(li){li.style.display=(vis.indexOf(v)>=0)?'':'none';}}",
+        "if(link){var li=link.closest('.nav-item');",
+        "if(li){li.style.display=(vis.indexOf(v)>=0)?'':'none';}}",
         "});",
         "var active=wrap.querySelector('.nav-link.active');",
         "if(active&&vis.indexOf(active.getAttribute('data-value'))<0){",
-        "var f=wrap.querySelector('.nav-link[data-value='+JSON.stringify(vis[0])+']');if(f){f.click();}",
+        "var f=wrap.querySelector('.nav-link[data-value='+JSON.stringify(vis[0])+']');",
+        "if(f){f.click();}",
         "}",
         "var tiles=document.getElementById(tilesWrapId);",
         "if(tiles)tiles.style.display=(m==='Choropleth')?'none':'';",
         "}",
         "$(document).on('change',modeSel,apply);",
-        "var n=0,t=setInterval(function(){n++;if(document.querySelector(modeSel)){apply();}if(n>40){clearInterval(t);}},300);",
+        "var n=0,t=setInterval(function(){n++;",
+        "if(document.querySelector(modeSel)){apply();}if(n>40){clearInterval(t);}},300);",
         "})();"
       )
     })))
   )
 }
 
+#' Map Status for the Setup Sidebar
+#'
+#' The last Generate's mapping summary and data advisories, mounted by
+#' app/view/visualization_plot.R at the bottom of the plot tab's left sidebar.
+#' Rendered by this module's `output$map_geocode_status_ui`.
+#'
+#' @param id The engine's namespaced id, the same one passed to `ui()`.
+#' @return A `uiOutput`.
 #' @export
+setup_ui <- function(id) {
+  shiny$uiOutput(shiny$NS(id, "map_geocode_status_ui"), class = "map-geocode-status")
+}
+
 # `options_ui` is accepted for one signature across all engines; this one has no
 # distance-computation controls, so the tab never passes any.
-ui <- function(id, generate_id, options_ui = NULL) {
+#' @export
+ui <- function(id, options_ui = NULL) {
   ns <- shiny$NS(id)
 
-  layout_sidebar(
+  bslib$layout_sidebar(
     # See visualization_mst.R: `padding` replaces the old non-unique
     # `id = "plot-sidebar"`, which layout_sidebar has no formal for.
     padding = 0,
     border = FALSE,
-    sidebar = sidebar(
+    sidebar = bslib$sidebar(
       id = ns("controls_sidebar"),
       class = "viz-controls-sidebar",
       position = "right",
       width = 380,
       open = TRUE,
       fillable = TRUE,
-      as_fill_carrier(
+      bslib$as_fill_carrier(
         shiny$div(
           id = ns("controls_wrap"),
           class = "viz-nav-wrap",
@@ -2312,61 +3392,39 @@ ui <- function(id, generate_id, options_ui = NULL) {
         )
       )
     ),
-    shinyjs::useShinyjs(),
-    waiter::useWaiter(),
-    # Hide the "press Generate" prompt the instant Generate is clicked —
-    # mirrors the MST/Tree engines' loading-overlay script — rather than
-    # waiting for `generated()` to flip server-side, which for Map only
-    # happens after geocoding finishes (the prompt would otherwise stay
-    # visible underneath the geocoding waiter for the whole wait).
-    shiny$tags$script(
-      shiny$HTML(
-        paste0(
-          "(function(){",
-          "var gen='",
-          generate_id,
-          "';var stage='",
-          ns("plot_stage"),
-          "';",
-          "$(document).on('click','#'+gen.replace(/([:.])/g,'\\\\$1'),",
-          "function(){",
-          "var s=document.getElementById(stage);if(!s)return;",
-          # Ignore Generate clicks while this engine's panel is hidden (the
-          # sibling engine is active) — offsetParent is null when display:none.
-          "if(s.offsetParent===null)return;",
-          "var p=s.querySelector('.viz-plot-prompt');if(p)p.style.display='none';",
-          "});",
-          "})();"
-        )
-      )
-    ),
+    useShinyjs(),
+    useWaiter(),
     # Drives the geocoding waiter's live "Remaining time M:SS / M:SS" countdown.
     # Geocoding blocks the R session, so the tick can't be pushed from the
     # server; instead this runs once on page load and watches for the
     # `.viz-countdown` element the waiter injects (see geocode_waiter_html()),
-    # counting its data-total seconds down to zero in the browser. It stops at
-    # 0:00 if the estimate runs out before geocoding actually returns (the
-    # waiter is torn down the moment it does). One observer covers every show.
+    # counting its data-total seconds down in the browser. When geocoding takes
+    # longer than estimated it keeps counting into negative time (-0:05), and
+    # stops once the waiter, and with it the element, is torn down. One
+    # observer covers every show.
     shiny$tags$script(
       shiny$HTML(
         "(function(){
            function fmt(s){
-             s=Math.max(0,Math.round(s));
+             s=Math.round(s);
+             var sign=s<0?'-':'';
+             s=Math.abs(s);
              var m=Math.floor(s/60),sec=s%60;
-             return m+':'+(sec<10?'0':'')+sec;
+             return sign+m+':'+(sec<10?'0':'')+sec;
            }
            function start(el){
              if(el._countdownStarted)return;
              el._countdownStarted=true;
              var total=parseInt(el.getAttribute('data-total'),10)||0;
+             var overall=parseInt(el.getAttribute('data-overall'),10)||total;
              var remaining=total;
              function render(){
-               el.textContent='Remaining time '+fmt(remaining)+' / '+fmt(total);
+               el.textContent='Remaining time '+fmt(remaining)+' / '+fmt(overall);
              }
              render();
              var timer=setInterval(function(){
+               if(!document.body.contains(el)){clearInterval(timer);return;}
                remaining-=1;
-               if(remaining<=0){remaining=0;render();clearInterval(timer);return;}
                render();
              },1000);
            }
@@ -2387,10 +3445,10 @@ ui <- function(id, generate_id, options_ui = NULL) {
          })();"
       )
     ),
-    card(
+    bslib$card(
       full_screen = TRUE,
       class = "plot-card map-plot-card",
-      card_body(shiny$uiOutput(ns("plot_area")))
+      bslib$card_body(shiny$uiOutput(ns("plot_area")))
     )
   )
 }
@@ -2400,7 +3458,6 @@ server <- function(
   id,
   db_path = shiny$reactive(NULL),
   db_rev = db_events$new_bus(),
-  session_reset = shiny$reactive(0L),
   viz_metadata = shiny$reactive(NULL),
   # Per-column profile of the metadata: declared type, distinct-value count,
   # coverage and group, built once by the coordinator
@@ -2435,6 +3492,15 @@ server <- function(
     # also ticks the shared generate() — leaves this engine's result untouched.
     map_coords <- shiny$reactiveVal(NULL)
 
+    # Every isolate naming a recognised country, geocoded or not (see
+    # build_map_coords()'s `regions`): what Choropleth mode counts.
+    map_regions <- shiny$reactiveVal(NULL)
+
+    # The polygons each finer choropleth level draws (build_map_coords()'s
+    # `shapes`), picked on Generate. Set together with map_coords(), whose
+    # region_admin1 column they belong to, so the two never disagree.
+    map_shapes <- shiny$reactiveVal(NULL)
+
     # The variable mapped onto the markers or charts. At most one (see MEDIUM),
     # but held as a list, because that is the shape every engine's mapping
     # state, snapshot and restore path share.
@@ -2448,25 +3514,41 @@ server <- function(
 
     # Geocoding success/failure summary for the currently generated map (see
     # build_map_coords()'s status list) — drives output$map_geocode_status_ui
-    # below, shown under the "Map mode" picker in this engine's own sidebar.
+    # below, shown at the bottom of the plot tab's left sidebar (setup_ui()).
     map_geocode_status <- shiny$reactiveVal(NULL)
 
     # How many isolates the last Generate was able to place on the map, with a
-    # warning + a few example place names when some couldn't be resolved. NULL
-    # (the "Not available" placeholder) until a Generate has produced a status.
+    # warning + a few example place names when some couldn't be resolved, then
+    # one advisory line per data problem found on the way (see geo_advisories()).
+    # NULL (the "Not available" placeholder) until a Generate has produced a
+    # status.
+    # Bumped when the geocode cache is cleared, so the status re-reads its size.
+    cache_rev <- shiny$reactiveVal(0L)
+
     output$map_geocode_status_ui <- shiny$renderUI({
-      not_available <- shiny$tagList(
-        shiny$div(class = "text-muted small", "No isolates mapped"),
-        shiny$div(class = "text-muted small mb-2", "No location geocoded")
-      )
-      s <- map_geocode_status()
+      cache_rev()
+      s <- status_for_view(map_geocode_status(), input$map_mode, input$map_region_level)
+      n_cache <- nrow(read_geocodes(db_path()))
+      clear_link <- if (n_cache > 0) {
+        shiny$actionLink(
+          session$ns("map_clear_cache"),
+          sprintf("Clear geocode cache (%d place%s)", n_cache, if (n_cache == 1) "" else "s"),
+          class = "small geo-cache-link"
+        )
+      }
+      advisories <- if (!is.null(s)) geo_advisories(s, session$ns("map_geo_problems"))
       if (is.null(s) || s$n_isolates == 0) {
-        return(not_available)
+        return(shiny$tagList(
+          shiny$div(class = "text-muted small", "No isolates mapped"),
+          shiny$div(class = "text-muted small mb-2", "No location geocoded"),
+          advisories,
+          clear_link
+        ))
       }
       # Distinct places resolved (each backs one or more of the mapped isolates)
       # — shown under the isolate summary so it's clear how many geocode lookups
       # the mapped isolates collapsed to, plus how many of those came from the
-      # persistent cross-session cache vs. were freshly fetched this Generate
+      # database's geocode cache vs. were freshly fetched this Generate
       # (see build_map_coords()'s status / geocode_places_cached()). The cache
       # breakdown is only appended when there's actually something cached to
       # report, so a first-ever run stays a plain count.
@@ -2486,28 +3568,103 @@ server <- function(
           cache_note
         )
       )
-      if (s$n_failed_places == 0) {
-        shiny$tagList(
-          shiny$div(
-            class = "mt-2 small text-success",
-            shiny$icon("circle-check"),
-            sprintf(" All %d isolates mapped", s$n_mapped)
-          ),
-          locations_line
+      headline <- if (s$n_failed_places == 0) {
+        shiny$div(
+          class = "mt-2 small text-success",
+          shiny$icon("circle-check"),
+          sprintf(" All %d isolates mapped", s$n_mapped)
         )
       } else {
-        shiny$tagList(
-          tooltip(
-            shiny$div(
-              class = "mt-2 small text-warning",
-              shiny$icon("triangle-exclamation"),
-              sprintf(" %d of %d isolates mapped", s$n_mapped, s$n_isolates)
-            ),
-            paste("Could not geocode:", s$failed_preview)
+        stopped <- s$geocode_stop %||% ""
+        why <- if (nzchar(stopped)) {
+          paste(
+            geocode_stop_text(stopped),
+            if (nzchar(s$geocode_error %||% "")) sprintf("(%s)", s$geocode_error),
+            "Places not looked up yet are tried again on the next Generate;",
+            "isolates with coordinates or with places geocoded before are",
+            "still shown. Not mapped:"
+          )
+        } else if (nzchar(s$geocode_error %||% "")) {
+          paste0("The geocoder failed (", s$geocode_error, "). Not found:")
+        } else {
+          "Could not geocode:"
+        }
+        bslib$tooltip(
+          shiny$div(
+            class = "mt-2 small text-warning",
+            shiny$icon("triangle-exclamation"),
+            sprintf(
+              " %d of %d isolates mapped%s",
+              s$n_mapped,
+              s$n_isolates,
+              if (nzchar(stopped)) " (geocoding stopped)" else ""
+            )
           ),
-          locations_line
+          paste(why, s$failed_preview)
         )
       }
+      shiny$tagList(headline, locations_line, advisories, clear_link)
+    })
+
+    # Ask before clearing the geocode cache: refilling it costs about a second
+    # per place and needs an internet connection.
+    shiny$observeEvent(input$map_clear_cache, {
+      n_cache <- nrow(read_geocodes(db_path()))
+      shiny$showModal(shiny$modalDialog(
+        title = "Clear geocode cache?",
+        easyClose = TRUE,
+        shiny$p(sprintf(
+          paste(
+            "This database keeps the coordinates of %d place%s looked up for",
+            "its isolates. Clearing them makes the next",
+            "Generate look each place up again, which needs an internet",
+            "connection and takes about a second per place. Use this when a",
+            "place was put in the wrong spot. The current map does not change."
+          ),
+          n_cache,
+          if (n_cache == 1) "" else "s"
+        )),
+        footer = shiny$tagList(
+          shiny$modalButton("Cancel"),
+          shiny$actionButton(
+            session$ns("map_clear_cache_confirm"),
+            "Clear cache",
+            class = "btn-danger"
+          )
+        )
+      ))
+    })
+
+    # Delete the cache once confirmed and refresh the count shown.
+    shiny$observeEvent(input$map_clear_cache_confirm, {
+      ok <- clear_geocodes(db_path())
+      shiny$removeModal()
+      cache_rev(cache_rev() + 1L)
+      shiny$showNotification(
+        if (ok) "Geocode cache cleared." else "The geocode cache could not be deleted.",
+        type = if (ok) "message" else "error"
+      )
+    })
+
+    # Every isolate behind the advisories, for when there are more than the
+    # tooltips name.
+    shiny$observeEvent(input$map_geo_problems, {
+      shown <- status_for_view(map_geocode_status(), input$map_mode, input$map_region_level)
+      probs <- shown$problems
+      shiny$req(!is.null(probs), nrow(probs) > 0)
+      shiny$showModal(shiny$div(
+        class = "modal-wide",
+        shiny$modalDialog(
+          title = "Geographic data to check",
+          easyClose = TRUE,
+          shiny$p(
+            class = "small text-muted",
+            "Correct these in the Database browser. Values are shown as entered."
+          ),
+          geo_problem_table(probs),
+          footer = shiny$modalButton("Close")
+        )
+      ))
     })
 
     # --- Time animation -------------------------------------------------------
@@ -2521,34 +3678,9 @@ server <- function(
     # the data; see step_daterange() below.
     daterange_bounds <- shiny$reactiveVal(c(Sys.Date() - 30, Sys.Date()))
 
-    # Whether the "Play" animation is currently running. Drives the tick loop
-    # below, the Play/Pause button label, and disabling the date-range/interval
-    # controls (a manual drag mid-playback is indistinguishable server-side
-    # from an animation tick, so the controls are simply locked while playing).
+    # Whether the "Play" animation is currently running. Drives the Play/Pause
+    # button label and locks the other Time controls while a run plays.
     anim_playing <- shiny$reactiveVal(FALSE)
-
-    # Which bin the animation is currently on. This is the source of truth for
-    # "what's the next frame" — NOT input$map_daterange. shiny$updateSliderInput()
-    # only pushes a value to the client; it does not update input$map_daterange
-    # until the browser echoes the new value back on a later flush. Reading the
-    # slider back to decide the next bin raced that round trip: on the very
-    # first Play click, the tick loop below would run in the same flush as the
-    # slider-snap, see the *old* (already-at-the-end) value, conclude there was
-    # nothing left to animate, and immediately stop — requiring a second click
-    # once the first click's update had finally echoed back. Tracking the index
-    # as plain server-side state sidesteps the round trip entirely.
-    anim_idx <- shiny$reactiveVal(0L)
-
-    # Frozen snapshot of the bin boundaries for the CURRENT playback run only
-    # — deliberately a reactiveVal, not a live reactive off input$map_daterange.
-    # The tick loop below updates map_daterange every frame; if the bins were
-    # recomputed live from that same input, each tick would invalidate its own
-    # bin set and re-trigger independently of the 750ms shiny$invalidateLater(),
-    # racing/ignoring the intended pacing. Freezing it once at Play-start (from
-    # whatever range is selected on the slider *then*) avoids that feedback
-    # loop entirely, and is also what lets the user pre-narrow "Date range" to
-    # animate just that window instead of the whole dataset.
-    anim_bins <- shiny$reactiveVal(NULL)
 
     # Live preview of what the bins *would* be for the currently selected date
     # range + interval — used only to enable/disable the Play button, so it's
@@ -2571,39 +3703,115 @@ server <- function(
       )
     }
 
-    anim_bins_preview <- shiny$reactive({
-      rng <- input$map_daterange
-      shiny$req(rng)
+    # The bin starts Play steps through over the date window `rng`.
+    bins_over <- function(rng) {
       lo <- as.Date(rng[1])
       hi <- as.Date(rng[2])
-      shiny$req(lo <= hi)
+      if (!length(rng) || is.na(lo) || is.na(hi) || lo > hi) {
+        return(NULL)
+      }
       bins <- seq(lo, hi, by = interval_unit())
-      if (!length(bins) || utils::tail(bins, 1) < hi) {
+      if (!length(bins) || tail(bins, 1) < hi) {
         bins <- c(bins, hi)
       }
       unique(bins)
+    }
+
+    anim_bins_preview <- shiny$reactive({
+      shiny$req(input$map_daterange)
+      bins_over(input$map_daterange)
     })
 
-    # Start/stop the animation. On start, freeze the bins for this run from
-    # whatever is currently selected on "Date range", then snap to the first
-    # bin so playback always begins from the same, predictable frame.
+    # Play widens the window bin by bin from the start handle to the end
+    # handle. The whole run is worked out once, here (anim_timeline()), and
+    # handed to the browser (app/js/viz-anim.js), which steps the map already
+    # on screen through it on its own clock: markers join the cluster, region
+    # fills ease from one count to the next, the heat blends and the charts
+    # re-slice, while the basemap, the view and every control stay as they
+    # are. Re-rendering the whole widget on a server tick, as Play once did,
+    # reloaded the tiles and rebuilt every layer each frame. A pressed-again
+    # Play pauses where the run has got to.
+
+    # Id of the latest run; the browser's reports name the run they are about.
+    last_run <- 0L
+    # The run the browser is still playing, dropped if playback stops from here.
+    open_run <- NULL
+    # The latest run's bins.
+    run_bins <- NULL
+    # The zoom the latest run's charts were clustered at.
+    run_zoom <- NULL
+
+    # Sends one playback command to the browser's player.
+    send_anim <- function(cmd, ...) {
+      session$sendCustomMessage(
+        "pt-map-anim",
+        list(
+          cmd = cmd,
+          map = ns("map"),
+          input = ns("anim_event"),
+          label = ns("map_anim_label"),
+          run = last_run,
+          ...
+        )
+      )
+    }
+
     shiny$observeEvent(input$map_play, {
       shiny$req(generated())
       if (isTRUE(anim_playing())) {
+        open_run <<- NULL
+        send_anim("pause")
         anim_playing(FALSE)
-        anim_idx(0L)
         return(invisible(NULL))
       }
-      bins <- shiny$isolate(anim_bins_preview())
+      # From the map as drawn, so the run's last frame is what is on screen.
+      p <- shiny$isolate(map_inputs())
+      shiny$req(p)
+      bins <- bins_over(p$opts$daterange)
       shiny$req(length(bins) >= 2)
-      anim_bins(bins)
-      anim_idx(1L)
-      shiny$updateSliderInput(
-        session,
-        "map_daterange",
-        value = c(bins[1], bins[1])
-      )
+      last_run <<- last_run + 1L
+      zoom <- shiny$isolate(input$map_zoom)
+      timeline <- tryCatch(anim_timeline(p, bins, zoom), error = function(err) err)
+      if (inherits(timeline, "error")) {
+        shiny$showNotification(
+          paste("The animation could not be prepared:", conditionMessage(timeline)),
+          type = "error"
+        )
+        return(invisible(NULL))
+      }
+      run_bins <<- bins
+      run_zoom <<- zoom
+      open_run <<- last_run
+      do.call(send_anim, c(list("play", step_ms = MAP_STEP_MS), timeline))
       anim_playing(TRUE)
+    })
+
+    # The browser's report that a run ended: played to the end, or stopped by
+    # Pause at a frame. A stopped run leaves the window at that frame, and the
+    # map re-renders to it; one played out is already on the map as drawn.
+    shiny$observeEvent(input$anim_event, {
+      ev <- input$anim_event
+      if (!identical(as.integer(ev$run), last_run) || is.null(run_bins)) {
+        return(invisible(NULL))
+      }
+      open_run <<- NULL
+      anim_playing(FALSE)
+      n <- length(run_bins)
+      k <- min(max(as.integer(ev$frame %||% n), 1L), n)
+      if (k < n) {
+        shiny$updateSliderInput(session, "map_daterange", value = c(run_bins[1], run_bins[k]))
+      } else if (!identical(shiny$isolate(input$map_zoom), run_zoom)) {
+        # Zoomed while playing: the charts are still clustered for the old zoom.
+        recluster_charts(shiny$isolate(input$map_zoom))
+      }
+    })
+
+    # A redraw of the map while a run plays (a changed control, a Generate)
+    # ends the run: the browser is stepping layers the redraw replaces.
+    shiny$observeEvent(map_inputs(), {
+      if (isTRUE(anim_playing())) {
+        anim_playing(FALSE)
+      }
     })
 
     # Reflect play/pause state in the button and lock the controls an
@@ -2612,25 +3820,31 @@ server <- function(
       anim_playing(),
       {
         playing <- isTRUE(anim_playing())
+        # Stopped from here (a reset, a redraw, a new date variable): drop the
+        # run the browser is still playing.
+        if (!playing && !is.null(open_run)) {
+          open_run <<- NULL
+          send_anim("abort")
+        }
         shiny$updateActionButton(
           session,
           "map_play",
           label = if (playing) "Pause" else "Play",
           icon = shiny$icon(if (playing) "pause" else "play")
         )
-        # Lock every other Time control for the duration of playback: a manual
-        # drag, interval switch or scale/label toggle mid-run either races the
-        # tick loop that is driving map_daterange or rebins the very frames it
-        # is walking. Play itself stays live so it can pause. The step buttons
+        # Lock every other Time control for the duration of playback: a drag,
+        # interval switch or scale/label toggle mid-run would redraw the map
+        # the browser is stepping, or rebin the frames it is walking. Play
+        # itself stays live so it can pause. The step buttons
         # are NOT touched here — they are owned solely by the enable/disable
         # observe further down (which already keys off anim_playing()), so no
         # control is written by two observers in the same flush.
-        shinyjs::toggleState("map_daterange", condition = !playing)
-        shinyjs::toggleState("map_interval", condition = !playing)
-        shinyjs::toggleState("map_show_time_label", condition = !playing)
-        shinyjs::toggleState("map_region_fixed_scale", condition = !playing)
-        # Hide the flickering slider behind its cover (see the Time nav_panel).
-        shinyjs::toggleClass(
+        toggleState("map_daterange", condition = !playing)
+        toggleState("map_interval", condition = !playing)
+        toggleState("map_show_time_label", condition = !playing)
+        toggleState("map_region_fixed_scale", condition = !playing)
+        # Cover the slider for the run (see the Time nav_panel).
+        toggleClass(
           id = "daterange_slider_wrap",
           class = "date-slider--playing",
           condition = playing
@@ -2640,7 +3854,7 @@ server <- function(
     )
 
     # Manual stepping (the two arrow-pairs) is deliberately independent of
-    # Play's frozen bins/index — each click always reads "Date range" +
+    # Play's run — each click always reads "Date range" +
     # "Interval" fresh off the live inputs and nudges just ONE end of the
     # currently displayed window by one interval unit, rather than resuming
     # some earlier frozen sequence. A step-based approach that shared Play's
@@ -2696,41 +3910,6 @@ server <- function(
       step_daterange("end", 1)
     })
 
-    # The tick loop: advance one bin every 750ms (comfortably above map_opts()'s
-    # 250ms debounce, so every tick reliably produces a rendered frame) while
-    # playing. Mirrors the guarded shiny$observe()+shiny$invalidateLater() polling pattern
-    # already used in app/view/typing.R for the typing-progress loop. Stops
-    # (does not reschedule) once the bins are exhausted; also goes dormant
-    # while this plot's tab is in the background — a hidden tab is only
-    # display:none, and Shiny auto-suspends hidden *outputs* but not a running
-    # shiny$observe() loop — and resumes automatically once visible() next
-    # reads back TRUE, since reading it here creates the reactive dependency.
-    # Always reveals cumulatively from the frozen bins' first (selected) bound.
-    shiny$observe({
-      if (!isTRUE(anim_playing())) {
-        return(NULL)
-      }
-      if (!isTRUE(visible())) {
-        return(NULL)
-      }
-      bins <- anim_bins()
-      shiny$req(bins)
-      idx <- shiny$isolate(anim_idx())
-      if (idx >= length(bins)) {
-        anim_playing(FALSE)
-        anim_idx(0L)
-        return(NULL)
-      }
-      nxt_idx <- idx + 1L
-      anim_idx(nxt_idx)
-      shiny$updateSliderInput(
-        session,
-        "map_daterange",
-        value = c(bins[1], bins[nxt_idx])
-      )
-      shiny$invalidateLater(750, session)
-    })
-
     output$map_anim_label <- shiny$renderText({
       rng <- input$map_daterange
       shiny$req(rng)
@@ -2754,7 +3933,7 @@ server <- function(
     shiny$observe({
       playing <- isTRUE(anim_playing())
       preview <- tryCatch(anim_bins_preview(), error = function(e) NULL)
-      shinyjs::toggleState(
+      toggleState(
         "map_play",
         condition = playing || length(preview) >= 2
       )
@@ -2765,19 +3944,19 @@ server <- function(
       lo <- if (can_step) as.Date(rng[1]) else NA
       hi <- if (can_step) as.Date(rng[2]) else NA
 
-      shinyjs::toggleState(
+      toggleState(
         "map_step_start_prev",
         condition = can_step && lo > bounds[1]
       )
-      shinyjs::toggleState(
+      toggleState(
         "map_step_start_next",
         condition = can_step && lo < hi
       )
-      shinyjs::toggleState(
+      toggleState(
         "map_step_end_prev",
         condition = can_step && hi > lo
       )
-      shinyjs::toggleState(
+      toggleState(
         "map_step_end_next",
         condition = can_step && hi < bounds[2]
       )
@@ -2790,7 +3969,7 @@ server <- function(
     # placeholder here and swapped for the location-count/estimate version (see
     # geocode_waiter_html()) at show time in the Generate observer, once the
     # metadata — and therefore the distinct-place count — is known.
-    waiter <- waiter::Waiter$new(
+    waiter <- Waiter$new(
       id = ns("plot_stage"),
       html = geocode_waiter_html(0L),
       # A faint white veil (rather than fully transparent) so the overlay reads
@@ -2801,58 +3980,99 @@ server <- function(
       color = "rgba(255, 255, 255, 0.85)"
     )
 
-    # All styling controls bundled together, debounced so dragging a slider
-    # doesn't rebuild the map on every intermediate value.
-    map_opts <- shiny$debounce(
-      shiny$reactive({
-        list(
-          mode = input$map_mode %||% "Markers",
-          # A basemap no longer offered (a saved plot on a CARTO one) draws
-          # the default rather than a watermarked tile.
-          tiles = if (isTRUE(input$map_tiles %in% map_providers)) {
-            input$map_tiles
-          } else {
-            "OpenStreetMap"
-          },
-          scalebar = isTRUE(input$map_scalebar),
-          minimap = isTRUE(input$map_minimap),
-          graticule = isTRUE(input$map_graticule),
-          show_controls = isTRUE(input$map_show_controls),
-          radius = input$map_radius %||% 10,
-          marker_color = input$map_marker_color %||% "#2C7FB8C7",
-          layer = mapped_layer(),
-          legend = isTRUE(input$map_legend),
-          legend_pos = input$map_legend_pos %||% "topleft",
-          legend_title = input$map_legend_title %||% "",
-          legend_opacity = input$map_legend_opacity %||% 0.85,
-          legend_digits = input$map_legend_digits %||% 2,
-          popup_fields = input$map_popup,
-          hover_field = input$map_hover_field,
-          permanent = isTRUE(input$map_permanent),
-          label_size = input$map_label_size %||% 12,
-          daterange = input$map_daterange,
-          show_time_label = isTRUE(input$map_show_time_label),
-          cluster = (input$map_cluster_radius %||% 0) > 0,
-          cluster_radius = input$map_cluster_radius %||% 0,
-          region_transform = input$map_region_transform %||% "Raw",
-          region_fixed_scale = isTRUE(input$map_region_fixed_scale),
-          region_scale = input$map_region_scale %||% "Oranges",
-          region_opacity = input$map_region_opacity %||% 0.7,
-          region_border = input$map_region_border %||% "#000000",
-          region_permanent = isTRUE(input$map_region_permanent),
-          heat_radius = input$map_heat_radius %||% 25,
-          heat_max = input$map_heat_max %||% 10,
-          heat_scale = input$map_heat_scale %||% "viridis",
-          chart_type = input$map_chart_type %||% "pie",
-          chart_size = input$map_chart_size %||% 40,
-          chart_opacity = input$map_chart_opacity %||% 0.7,
-          chart_cluster = (input$map_chart_cluster_radius %||% 100) > 0,
-          chart_cluster_radius = input$map_chart_cluster_radius %||% 100,
-          chart_max_categories = input$map_chart_max_categories %||% 0
-        )
-      }),
-      250
+    # Every styling control, as currently set.
+    control_opts <- shiny$reactive({
+      list(
+        mode = input$map_mode %||% "Markers",
+        focus = input$map_focus,
+        # A basemap no longer offered (a saved plot on a CARTO one) draws
+        # the default rather than a watermarked tile.
+        tiles = if (isTRUE(input$map_tiles %in% map_providers)) {
+          input$map_tiles
+        } else {
+          mode_tile_defaults[["Markers"]]
+        },
+        scalebar = isTRUE(input$map_scalebar),
+        minimap = isTRUE(input$map_minimap),
+        graticule = isTRUE(input$map_graticule),
+        show_controls = isTRUE(input$map_show_controls),
+        radius = input$map_radius %||% 10,
+        marker_color = input$map_marker_color %||% "#2C7FB8C7",
+        layer = mapped_layer(),
+        legend = isTRUE(input$map_legend),
+        legend_pos = input$map_legend_pos %||% "topleft",
+        legend_title = input$map_legend_title %||% "",
+        legend_opacity = input$map_legend_opacity %||% 0.85,
+        legend_digits = input$map_legend_digits %||% 2,
+        popup_fields = input$map_popup,
+        hover_field = input$map_hover_field,
+        permanent = isTRUE(input$map_permanent),
+        label_size = input$map_label_size %||% 12,
+        daterange = input$map_daterange,
+        date_field = time_field(),
+        date_bounds = daterange_bounds(),
+        show_time_label = isTRUE(input$map_show_time_label),
+        cluster = (input$map_cluster_radius %||% 0) > 0,
+        cluster_radius = input$map_cluster_radius %||% 0,
+        region_level = input$map_region_level %||% "country",
+        region_transform = input$map_region_transform %||% "Raw",
+        region_fixed_scale = isTRUE(input$map_region_fixed_scale),
+        region_scale = input$map_region_scale %||% "Oranges",
+        region_opacity = input$map_region_opacity %||% 0.7,
+        region_border = input$map_region_border %||% "#000000",
+        region_permanent = isTRUE(input$map_region_permanent),
+        heat_radius = input$map_heat_radius %||% 25,
+        heat_max = input$map_heat_max %||% 10,
+        heat_scale = input$map_heat_scale %||% "viridis",
+        chart_type = input$map_chart_type %||% "pie",
+        chart_size = input$map_chart_size %||% 40,
+        chart_opacity = input$map_chart_opacity %||% 0.7,
+        chart_cluster = (input$map_chart_cluster_radius %||% 100) > 0,
+        chart_cluster_radius = input$map_chart_cluster_radius %||% 100,
+        chart_max_categories = input$map_chart_max_categories %||% 0
+      )
+    })
+
+    # Bumped by this engine's own Generate, so each one draws (and frames) the
+    # map once even when it changes nothing else.
+    map_generation <- shiny$reactiveVal(0L)
+
+    # Everything the map is drawn from: the controls, the coordinates, the
+    # regions a country Choropleth counts and the polygons of the finer levels.
+    map_source <- shiny$reactive(list(
+      generation = map_generation(),
+      opts = control_opts(),
+      coords = map_coords(),
+      regions = map_regions(),
+      shapes = map_shapes()
+    ))
+
+    # The map's inputs as last published, republished only when they differ
+    # from what was drawn.
+    #
+    # Built straight from the controls, one Generate drew the map up to four
+    # times: once for the new coordinates, once more when the date, interval
+    # and heat controls it refits reached the debounced controls, and again for
+    # each slider's echo arriving from the browser after that. Settled and
+    # value-compared, as the Epi curve's and the AMR's `plot_inputs` are, a
+    # Generate draws once and no echo redraws. priority: the barrier settles
+    # before outputs are recalculated in the same flush.
+    map_inputs <- shiny$reactiveVal(NULL)
+    settled_source <- shiny$debounce(map_source, viz_helpers$PLOT_SETTLE_MS)
+    shiny$observe(
+      {
+        current <- settled_source()
+        if (!identical(shiny$isolate(map_inputs()), current)) {
+          map_inputs(current)
+        }
+      },
+      priority = 100
     )
+
+    # The controls the map on screen was drawn with, which the zoom re-cluster,
+    # the reset view and the export read too, so none of them can disagree
+    # with it.
+    map_opts <- shiny$reactive(shiny$req(map_inputs())$opts)
 
     # The plot output element is kept mounted so that each Generate re-renders
     # the *same* output; the "press Generate" prompt is an overlay toggled
@@ -2862,7 +4082,7 @@ server <- function(
     #
     # Both the prompt's and the map wrapper's *initial* visibility are baked
     # in here via `shiny$isolate(generated())` rather than left to the `generated`
-    # observer below: that observer's shinyjs::toggle() calls are reactive and
+    # observer below: that observer's toggle() calls are reactive and
     # would race the very first client-side paint (the toggle message can
     # arrive before the DOM node it targets exists, and get silently
     # dropped — leaving the map wrapper visible by default). Embedding the
@@ -2890,7 +4110,14 @@ server <- function(
       shiny$div(
         class = "map-plot-stage html-fill-container html-fill-item",
         id = ns("plot_stage"),
+        # What app/js/plot-reveal.js waits on before it ends the loading
+        # overlay and the UI hold Generate put up: the geocoding waiter only
+        # covers the server's share, and Leaflet still has to build the map
+        # and fetch its tiles once that is done.
+        `data-pt-output` = ns("map"),
+        `data-pt-reveal` = "leaflet",
         prompt,
+        viz_helpers$plot_loading_overlay(),
         shiny$div(
           id = ns("map_wrap"),
           style = if (isTRUE(shiny$isolate(generated()))) {
@@ -2902,7 +4129,7 @@ server <- function(
           # neutral #ddd backing off, so it keeps working for every plot tab's
           # own map instance. See the .viz-map-canvas rule for why it exists.
           shiny$tagAppendAttributes(
-            leafletOutput(ns("map"), height = "100%")
+            leaflet$leafletOutput(ns("map"), height = "100%")
             # class = "viz-map-canvas"
           )
         )
@@ -2910,65 +4137,89 @@ server <- function(
     })
 
     # Set TRUE by every Generate to make the renderer (re)frame the view on the
-    # new data, and held TRUE across the several re-renders one Generate can
-    # trigger — the generate observer also reprograms the date / interval / heat
-    # controls, each of which invalidates the debounced map_opts() ~250ms later
-    # and fires a second render pass. It's cleared only once the client reports
-    # the settled view back (see the map_center observer below). Tracking a mere
-    # "did the coords change" flag inside the render instead raced that second
-    # pass: the coords were already recorded, so the pass fell back to
-    # setView(current zoom/center) — but Leaflet reports a freshly fitted view
-    # only asynchronously, so it read the *pre-Generate* view and snapped the map
-    # back to the previous data's frame instead of the new isolates'.
+    # new data, and held TRUE across every re-render until the user moves the
+    # map themselves (see the map_user_view observer below). A Generate draws
+    # once (see map_inputs), but a control changed before the reader has touched
+    # the map draws again, and Leaflet reports a freshly fitted view only
+    # asynchronously: a pass that fell back to setView(current zoom/center) read
+    # the *pre-Generate* view and snapped the map back to the previous data's
+    # frame instead of the new isolates'.
     pending_fit <- shiny$reactiveVal(FALSE)
 
-    # Whole-map render. Reacts to the coordinates and the debounced control
-    # bundle; date-filtering and widget assembly are delegated to the helpers.
+    # Whole-map render, from the barrier's inputs and nothing else;
+    # date-filtering and widget assembly are delegated to the helpers.
     # While hidden (not yet generated — see the `generated` toggle below),
     # Shiny suspends this output entirely, so no tiles are ever built or shown
     # before the user's first Generate.
-    output$map <- renderLeaflet({
-      o <- map_opts()
-      base <- map_coords()
+    output$map <- leaflet$renderLeaflet({
+      p <- shiny$req(map_inputs())
+      o <- p$opts
+      base <- p$coords
       coords <- filter_coords(base, o)
+      # What the view is framed on: build_map() applies the Show filter itself.
+      shown <- focus_rows(base, o$focus)
 
       # Read the current view first so Charts-mode clustering can bin at the
       # live zoom (the client reports it after the first interaction); on the
       # very first render z is NULL and build_charts falls back to per-place,
       # which the debounced zoom observer below then re-clusters once fitBounds
       # settles a zoom.
-      has_data <- !is.null(coords) && nrow(coords) > 0
+      has_data <- !is.null(shown) && nrow(shown) > 0
       z <- shiny$isolate(input$map_zoom)
       ctr <- shiny$isolate(input$map_center)
       # Read (not depend on) the fit flag: clearing it must not itself trigger a
       # re-render, or every user pan — which clears it — would rebuild the map.
       refit <- shiny$isolate(pending_fit())
 
-      m <- build_map(coords, o, full_coords = base, zoom = z)
+      m <- build_map(
+        coords,
+        o,
+        full_coords = base,
+        zoom = z,
+        regions = p$regions,
+        shapes = p$shapes
+      )
 
-      # Refit to the data on a fresh Generate; otherwise keep the user's current
-      # view (zoom/center inputs are populated by Leaflet after interaction).
+      # Fit every mapped isolate after a Generate, and keep doing so on each
+      # re-render until the user moves the map; otherwise keep their view
+      # (zoom/center inputs are populated by Leaflet). Framed on all isolates
+      # rather than the date window, so an animation does not jump around.
       if (has_data && (refit || is.null(z) || is.null(ctr))) {
-        m <- frame_coords(m, coords)
+        m <- frame_coords(m, shown)
       } else if (!is.null(z) && !is.null(ctr)) {
-        m <- setView(m, lng = ctr$lng, lat = ctr$lat, zoom = z)
+        m <- leaflet$setView(m, lng = ctr$lng, lat = ctr$lat, zoom = z)
       } else {
-        m <- setView(m, lng = 10, lat = 50, zoom = 4)
+        m <- leaflet$setView(m, lng = 10, lat = 50, zoom = 4)
       }
-      m
+      # Reports the user's own pan, zoom or click on the map (not programmatic
+      # moves), which ends the refitting above. Hooked once per output element.
+      onRender(
+        m,
+        "function(el) {
+           if (el._userViewHooked) return;
+           el._userViewHooked = true;
+           var id = el.id + '_user_view';
+           ['mousedown', 'wheel', 'touchstart', 'keydown', 'dblclick'].forEach(function(ev) {
+             el.addEventListener(ev, function() {
+               if (window.Shiny) Shiny.setInputValue(id, Date.now());
+             }, {passive: true});
+           });
+         }"
+      )
     })
 
-    # The client reports a center after the fit lands (or after any user
-    # pan/zoom); either way the view is now settled, so stop forcing a refit.
-    # This keeps later restyles and animation frames on the user's view rather
-    # than re-framing every time, and — because it fires once the fitted view
-    # has actually been reported — leaves input$map_zoom/center consistent with
-    # a cleared flag, so the race described above resolves to the fitted frame
-    # whichever pass wins.
+    # Stop refitting once the user moves the map themselves. Clearing on the
+    # first reported center instead raced the several re-renders one Generate
+    # triggers: a pass could read a view reported before the fit landed and put
+    # the map back on the previous data's frame.
+    shiny$observeEvent(input$map_user_view, pending_fit(FALSE), ignoreInit = TRUE)
+
+    # A new Show selection frames its isolates, as a Generate does.
     shiny$observeEvent(
-      input$map_center,
-      pending_fit(FALSE),
-      ignoreInit = TRUE
+      input$map_focus,
+      pending_fit(TRUE),
+      ignoreInit = TRUE,
+      ignoreNULL = FALSE
     )
 
     # Charts-mode clustering: re-bin and redraw the minichart layer as the map
@@ -2979,29 +4230,37 @@ server <- function(
     # the correct clustering for the current zoom on any *control* change (it
     # reads the live zoom), so this observer only needs to handle the zoom
     # itself changing. leafletProxy edits the existing map in place — no full
-    # re-render — so it stays cheap even at this app's data volumes.
+    # re-render — so it stays cheap even at this app's data volumes. A run of
+    # Play updates the charts as they were clustered when it started, so the
+    # zoom waits for the run to end (see input$anim_event).
+    recluster_charts <- function(z) {
+      p <- shiny$req(shiny$isolate(map_inputs()))
+      o <- p$opts
+      if (!identical(o$mode, "Charts") || !isTRUE(o$chart_cluster) || is.null(z)) {
+        return(invisible(NULL))
+      }
+      base <- focus_rows(p$coords, o$focus)
+      coords <- filter_coords(base, o)
+      if (is.null(coords) || !nrow(coords)) {
+        return(invisible(NULL))
+      }
+      proxy <- leaflet$leafletProxy("map")
+      clearMinicharts(proxy)
+      # Pass the full (unfiltered) coords so a re-cluster on zoom keeps the
+      # same fixed full-range category set and palette the full render uses.
+      # The legend lists those same categories at every zoom, so the one the
+      # full render drew stays: drawn again here, each zoom stacked another
+      # copy, without the sizing and opacity that render applied to it.
+      o$legend <- FALSE
+      build_charts(proxy, coords, o, full_coords = base, zoom = z)
+    }
     map_zoom_d <- shiny$debounce(shiny$reactive(input$map_zoom), 250)
     shiny$observeEvent(
       map_zoom_d(),
       {
-        o <- map_opts()
-        z <- map_zoom_d()
-        if (!identical(o$mode, "Charts") || !isTRUE(o$chart_cluster)) {
-          return()
+        if (!isTRUE(shiny$isolate(anim_playing()))) {
+          recluster_charts(map_zoom_d())
         }
-        if (is.null(z)) {
-          return()
-        }
-        base <- map_coords()
-        coords <- filter_coords(base, o)
-        if (is.null(coords) || !nrow(coords)) {
-          return()
-        }
-        proxy <- leafletProxy("map")
-        clearMinicharts(proxy)
-        # Pass the full (unfiltered) coords so a re-cluster on zoom keeps the
-        # same fixed full-range category set/palette/legend the full render uses.
-        build_charts(proxy, coords, o, full_coords = base, zoom = z)
       },
       ignoreInit = TRUE
     )
@@ -3077,7 +4336,7 @@ server <- function(
         return(invisible(NULL))
       }
       prof <- prof[prof$field %in% fields, , drop = FALSE]
-      update_field_select(session, "map_layer_add", prof)
+      viz_helpers$update_field_select(session, "map_layer_add", prof)
 
       # The first fill always starts from the defaults: before it, the pickers
       # held only their sentinels, so the browser has already dropped the
@@ -3096,7 +4355,7 @@ server <- function(
         if (!length(sel)) {
           sel <- intersect(default, offered)
         }
-        update_field_select(
+        viz_helpers$update_field_select(
           session,
           id,
           prof,
@@ -3216,7 +4475,7 @@ server <- function(
       }
       cats <- scale_categories_for(
         if (isTRUE(binned$continuous)) shown else as.character(shown),
-        suitable_scale_categories(
+        viz_helpers$suitable_scale_categories(
           if (isTRUE(binned$continuous)) "Numeric" else "Factor",
           shown
         )
@@ -3227,7 +4486,7 @@ server <- function(
         size = "s",
         easyClose = TRUE,
         if (is_date_profile(prof)) {
-          granularity_select(
+          viz_helpers$granularity_select(
             ns,
             "map_layer_granularity",
             l$granularity,
@@ -3235,7 +4494,7 @@ server <- function(
             values = values
           )
         },
-        scale_select(
+        viz_helpers$scale_select(
           ns,
           "map_layer_palette",
           categories = cats,
@@ -3285,12 +4544,136 @@ server <- function(
     # build_markers()), which the flat "Fill opacity" slider it replaced was.
     shiny$observe({
       layer <- mapped_layer()
-      shinyjs::toggle(
+      toggle(
         id = "wrap_map_legend_digits",
         condition = identical(input$map_mode, "Markers") &&
           isTRUE(layer$continuous) &&
           !identical(layer$transform, "as_date")
       )
+    })
+
+    # Date variables the Time tab can filter by: standard metadata first with
+    # the collection date on top, then custom Date and Year variables.
+    date_choices <- shiny$reactive(timeline_fields(profiles()))
+
+    # The Time tab's date variable: the picked one while this data still has
+    # it, otherwise the first holding any readable date.
+    date_field <- shiny$reactive({
+      fields <- date_choices()
+      picked <- input$map_date_field
+      if (isTRUE(picked %in% fields)) {
+        return(picked)
+      }
+      first_dated_field(viz_metadata(), fields) %||%
+        (if (length(fields)) fields[[1]])
+    })
+
+    # The date variable the slider is currently fitted to; NULL while it holds
+    # no readable date, which switches the time filter off (filter_coords()).
+    time_field <- shiny$reactiveVal(NULL)
+
+    # Bumped to rebuild the date-variable picker; the value to rebuild with,
+    # when not the current one, is parked in restore_date_field (consumed on
+    # read). Rendered rather than updated, like the epi curve's own picker.
+    date_field_rebuild <- shiny$reactiveVal(0L)
+    restore_date_field <- shiny$reactiveVal(NULL)
+
+    # The Time tab's date-variable picker.
+    output$date_field_ui <- shiny$renderUI({
+      render_info("visualization_map date_field_ui")
+      date_field_rebuild()
+      fields <- date_choices()
+      pending <- shiny$isolate(restore_date_field())
+      if (!is.null(pending)) {
+        restore_date_field(NULL)
+      }
+      if (!length(fields)) {
+        return(shiny$div(
+          class = "timeline-field timeline-field-empty",
+          "No date variable in this database, so the map cannot be filtered",
+          "by time. Fill in collection dates under Database › Browse, or",
+          "create a Date or Year variable under Custom Variables."
+        ))
+      }
+      prof <- profiles()
+      shiny$div(
+        class = "timeline-field",
+        viz_helpers$field_select(
+          ns,
+          "map_date_field",
+          "Date variable",
+          profiles = prof[match(fields, prof$field), , drop = FALSE],
+          selected = if (isTRUE(pending %in% fields)) {
+            pending
+          } else {
+            shiny$isolate(date_field())
+          }
+        )
+      )
+    })
+
+    # Fit the date slider and the interval buttons to the chosen date variable:
+    # the slider spans its dates (a bare year to 31 December), and the
+    # intervals stop at its precision.
+    fit_time_controls <- function(coords) {
+      field <- shiny$isolate(date_field())
+      values <- if (length(field) && field %in% names(coords)) coords[[field]]
+      span <- date_extent(values)
+      if (is.null(span)) {
+        time_field(NULL)
+        return(invisible(NULL))
+      }
+      time_field(field)
+      daterange_bounds(span)
+      shiny$updateSliderInput(
+        session,
+        "map_daterange",
+        min = span[[1]],
+        max = span[[2]],
+        value = span
+      )
+      # "Hour" only makes sense when the values carry a time of day —
+      # filter_coords() works in whole days, so an Hour animation over
+      # date-only data would silently collapse back to Day. as.POSIXct's
+      # format guessing throws (not just warns) when no one format fits every
+      # value, so that reads as "no time component" rather than a crash.
+      ts <- tryCatch(
+        suppressWarnings(as.POSIXct(values, tz = "UTC")),
+        error = function(e) as.POSIXct(character(0), tz = "UTC")
+      )
+      has_time <- any(!is.na(ts) & format(ts, "%H:%M:%S") != "00:00:00")
+      interval_choices <- if (identical(date_precision(values), "year")) {
+        "Year"
+      } else if (has_time) {
+        c("Hour", "Day", "Week", "Month", "Year")
+      } else {
+        c("Day", "Week", "Month", "Year")
+      }
+      current <- shiny$isolate(input$map_interval)
+      updateRadioGroupButtons(
+        session,
+        "map_interval",
+        choices = interval_choices,
+        selected = if (isTRUE(current %in% interval_choices)) {
+          current
+        } else {
+          interval_choices[[1]]
+        }
+      )
+    }
+
+    # A different date variable re-fits the slider to its span. Only on an
+    # actual change: date_field() re-evaluates with every metadata refresh.
+    shown_date_field <- NULL
+    shiny$observeEvent(date_field(), {
+      f <- date_field()
+      changed <- !is.null(shown_date_field) && !identical(f, shown_date_field)
+      shown_date_field <<- f
+      coords <- map_coords()
+      if (changed && !is.null(coords) && nrow(coords)) {
+        anim_playing(FALSE)
+        fit_time_controls(coords)
+      }
     })
 
     # Refit the controls solved from the generated coordinates rather than
@@ -3301,25 +4684,37 @@ server <- function(
       if (is.null(coords) || !nrow(coords)) {
         return(invisible(NULL))
       }
-      dts <- suppressWarnings(as.Date(coords$sample_collection_date))
-      if (any(!is.na(dts))) {
-        lo <- min(dts, na.rm = TRUE)
-        hi <- max(dts, na.rm = TRUE)
-        daterange_bounds(c(lo, hi))
-        shiny$updateSliderInput(
-          session,
-          "map_daterange",
-          min = lo,
-          max = hi,
-          value = c(lo, hi)
-        )
-      }
+      fit_time_controls(coords)
       max_per_place <- max(table(coords$place))
       shiny$updateSliderInput(
         session,
         "map_heat_max",
         max = max(max_per_place, 10),
         value = max_per_place
+      )
+    }
+
+    # Countries the Show filter offers since the last Generate (NULL before
+    # any; filled then rather than at startup, so the country table loads with
+    # the map and the counts can be shown), and a restored selection waiting
+    # for them: a plot restored before its first Generate has nothing to
+    # select from yet. Plain state:
+    # nothing should re-run because either changed.
+    focus_offered <- NULL
+    focus_pending <- NULL
+
+    # Offer every country with this Generate's isolate counts, keeping the
+    # current (or restored) selection.
+    fill_focus_choices <- function(built) {
+      choices <- focus_choices(focus_counts(built$coords, built$regions))
+      focus_offered <<- unlist(lapply(choices$choices, function(g) g$options$value))
+      wanted <- focus_pending %||% shiny$isolate(input$map_focus)
+      focus_pending <<- NULL
+      updateVirtualSelect(
+        inputId = "map_focus",
+        session = session,
+        choices = choices,
+        selected = as.character(intersect(unlist(wanted), focus_offered))
       )
     }
 
@@ -3344,64 +4739,73 @@ server <- function(
       # countdown (see geocode_waiter_html()).
       waiter$show()
       on.exit(waiter$hide(), add = TRUE)
-      waiter$update(html = geocode_waiter_html(geocode_pending_count(meta)))
+      waiter$update(html = geocode_waiter_html(geocode_pending_count(meta, db_path())))
 
+      # Re-sent before every lookup: the count done and an estimate from the
+      # pace measured so far, so a slow geocoder lengthens it as it goes.
+      progress <- function(label, done, total, elapsed) {
+        waiter$update(html = geocode_waiter_html(total, done, elapsed, label))
+      }
       built <- tryCatch(
-        build_map_coords(meta),
+        build_map_coords(meta, db_path(), progress),
         error = function(e) {
           shiny$showNotification(
             paste("Could not geocode isolate locations:", conditionMessage(e)),
             type = "error"
           )
-          list(coords = NULL, status = empty_geocode_status())
+          list(coords = NULL, regions = NULL, shapes = NULL, status = empty_geocode_status())
         }
       )
       coords <- built$coords
       map_geocode_status(built$status)
 
       if (is.null(coords) || !nrow(coords)) {
+        # Recognised countries still draw a choropleth without any point.
+        choropleth_note <- if (!is.null(built$regions)) {
+          " Countries can still be shown in Choropleth mode."
+        } else {
+          ""
+        }
         shiny$showNotification(
-          "No mappable locations found in the metadata (country / state fields).",
-          type = "warning"
+          paste0(
+            if (nzchar(built$status$geocode_stop)) {
+              paste(
+                geocode_stop_text(built$status$geocode_stop),
+                "No isolate place could be geocoded."
+              )
+            } else {
+              paste(
+                "No mappable locations found. Fill in coordinates, or a city,",
+                "postcode, state/province or country."
+              )
+            },
+            choropleth_note
+          ),
+          type = "warning",
+          duration = 8
         )
       } else {
-        fit_data_controls(coords)
-        # "Hour" only makes sense to offer when the data actually carries a
-        # time-of-day component — filter_coords() floors to whole days, so an
-        # Hour animation over date-only data would silently collapse back to
-        # Day granularity and look broken rather than just under-precise.
-        # `sample_collection_date` is free text (see field_types.R), so
-        # as.POSIXct's format guessing can throw a hard error (not just a
-        # warning) when it can't find one format that fits every value —
-        # suppressWarnings() doesn't catch that. Fall back to "no time
-        # component" rather than crashing this observer.
-        ts <- tryCatch(
-          suppressWarnings(as.POSIXct(
-            coords$sample_collection_date,
-            tz = "UTC"
-          )),
-          error = function(e) as.POSIXct(character(0), tz = "UTC")
-        )
-        has_time <- any(!is.na(ts) & format(ts, "%H:%M:%S") != "00:00:00")
-        day_choices <- c("Day", "Week", "Month", "Year")
-        interval_choices <- if (has_time) {
-          c("Hour", day_choices)
-        } else {
-          day_choices
+        # A partial map would otherwise hide that the run was cut short: the
+        # sidebar's tooltip is easy to miss.
+        if (nzchar(built$status$geocode_stop)) {
+          shiny$showNotification(
+            paste(
+              geocode_stop_text(built$status$geocode_stop),
+              "The map shows the isolates placed so far; Generate again to",
+              "look up the rest."
+            ),
+            type = "warning",
+            duration = 10
+          )
         }
-        updateRadioGroupButtons(
-          session,
-          "map_interval",
-          choices = interval_choices,
-          selected = if (isTRUE(input$map_interval %in% interval_choices)) {
-            input$map_interval
-          } else {
-            "Day"
-          }
-        )
+        fit_data_controls(coords)
       }
       map_coords(coords)
+      map_regions(built$regions)
+      map_shapes(built$shapes)
+      fill_focus_choices(built)
       generated(TRUE)
+      map_generation(map_generation() + 1L)
       # Frame the view on this Generate's data, refitting even if the previous
       # map was left zoomed in on an earlier (e.g. single-isolate) selection.
       pending_fit(TRUE)
@@ -3416,17 +4820,18 @@ server <- function(
     shiny$observeEvent(
       generated(),
       {
-        shinyjs::toggle(id = "viz_prompt", condition = !isTRUE(generated()))
-        shinyjs::toggle(id = "map_wrap", condition = isTRUE(generated()))
+        toggle(id = "viz_prompt", condition = !isTRUE(generated()))
+        toggle(id = "map_wrap", condition = isTRUE(generated()))
       },
       ignoreNULL = FALSE
     )
 
     # Reset-view button: refit to the (date-filtered) data with a fly animation.
     shiny$observeEvent(input$map_reset, {
-      coords <- filter_coords(map_coords(), map_opts())
+      p <- shiny$req(map_inputs())
+      coords <- filter_coords(focus_rows(p$coords, p$opts$focus), p$opts)
       shiny$req(!is.null(coords) && nrow(coords) > 0)
-      frame_coords(leafletProxy("map"), coords, fly = TRUE)
+      frame_coords(leaflet$leafletProxy("map"), coords, fly = TRUE)
     })
 
     # ---- Export contract ----------------------------------------------------
@@ -3438,9 +4843,22 @@ server <- function(
       kind = "widget",
       label = "map",
       ready = shiny$reactive(isTRUE(generated())),
-      save = function(file, format, opts) {
+      # tile.openstreetmap.org serves an "Access blocked" image to any request
+      # without a Referer, which is every request from a saved HTML file opened
+      # from disk. The other providers have no such rule, and Choropleth draws
+      # no basemap (its minimap uses Esri), so only this case is refused.
+      blocked = shiny$reactive({
         o <- map_opts()
-        base <- map_coords()
+        if (identical(o$tiles, "OpenStreetMap") && !identical(o$mode, "Choropleth")) {
+          list(html = osm_html_block_reason)
+        } else {
+          list()
+        }
+      }),
+      save = function(file, format, opts) {
+        p <- shiny$req(map_inputs())
+        o <- p$opts
+        base <- p$coords
         coords <- filter_coords(base, o)
         # Bin Charts-mode clustering at the current on-screen zoom so the export
         # is a faithful snapshot; the exported HTML is static (no server), so it
@@ -3449,12 +4867,15 @@ server <- function(
           coords,
           o,
           full_coords = base,
-          zoom = shiny$isolate(input$map_zoom)
+          zoom = shiny$isolate(input$map_zoom),
+          regions = p$regions,
+          shapes = p$shapes
         )
-        if (!is.null(coords) && nrow(coords) > 0) {
-          m <- frame_coords(m, coords)
+        shown <- focus_rows(coords, o$focus)
+        if (!is.null(shown) && nrow(shown) > 0) {
+          m <- frame_coords(m, shown)
         }
-        htmlwidgets::saveWidget(m, file, selfcontained = TRUE)
+        saveWidget(m, file, selfcontained = TRUE)
       },
       # html2canvas re-rasterises the DOM at a multiple, so the overlays that
       # carry the data — markers, labels, legend, choropleth polygons — are
@@ -3481,49 +4902,36 @@ server <- function(
       capture_data = shiny$reactive(input$export_capture)
     )
 
-    # On session reset (top-level app-reset), clear the markers and cached
-    # coordinates so the stale map is torn down, and restore the sidebar
-    # controls to their defaults — mirroring the local "Reset settings" button
-    # (reset_map_settings(), defined below).
-    shiny$observeEvent(
-      session_reset(),
-      {
-        map_coords(NULL)
-        map_geocode_status(NULL)
-        generated(FALSE)
-        anim_playing(FALSE)
-        anim_idx(0L)
-        reset_map_settings()
-      },
-      ignoreInit = TRUE
-    )
-
     # Reset settings: restore every control in this engine's own sidebar to
     # its coded default, WITHOUT disturbing the already-geocoded plot (no
     # re-Generate needed), and drop the mapping, which is reactiveVal state
-    # rather than a control. Shared by the "Reset settings" button and the
-    # top-level app-reset (session_reset) path above.
+    # rather than a control.
     #
     # The catalogue (MAP_CONTROLS / map_control_defaults()) is what makes that
-    # complete: this used to be shinyjs::reset(), which silently skips every
+    # complete: this used to be reset(), which silently skips every
     # pickerInput, virtualSelectInput, colour swatch and radioGroupButtons in
     # this panel (see the reference at the top of viz_helpers.R). The
     # data-fitted controls are sent after it, unconditionally, so the fit is
     # the message that lands.
     reset_map_settings <- function() {
       anim_playing(FALSE)
-      anim_idx(0L)
       # The seq goes back to zero with the layers, which is safe only because
       # no card survives to address an id that will be handed out again.
       map_layers(list())
       map_layer_seq(0L)
 
-      apply_controls(session, map_control_defaults(), MAP_CONTROLS)
+      viz_helpers$apply_controls(session, map_control_defaults(), MAP_CONTROLS)
       populate_metadata_selects(force_default = TRUE)
+      # Back to the date variable the data opens on.
+      restore_date_field(first_dated_field(
+        shiny$isolate(viz_metadata()),
+        shiny$isolate(date_choices())
+      ))
+      date_field_rebuild(shiny$isolate(date_field_rebuild()) + 1L)
       fit_data_controls(map_coords())
     }
 
-    on_confirmed_reset(
+    viz_helpers$on_confirmed_reset(
       input,
       session,
       reset_map_settings,
@@ -3542,7 +4950,7 @@ server <- function(
     # Snapshot the map_* controls plus the mapping layers, which are
     # reactiveVal state rather than inputs.
     snapshot <- shiny$reactive(c(
-      collect_input_snapshot(input, "map_"),
+      viz_helpers$collect_input_snapshot(input, "map_"),
       list(.layers = map_layers())
     ))
 
@@ -3605,10 +5013,17 @@ server <- function(
       if (identical(vals$map_mode, "Choropleth")) {
         vals$map_region_scale <- vals$map_region_scale %||% vals$map_col_scale
       }
+      # A plot saved before the state level existed counted by country.
+      vals$map_region_level <- vals$map_region_level %||% "country"
+      # Saved before the Show filter, or with nothing ticked: the whole world.
+      vals$map_focus <- unlist(vals$map_focus) %||% character(0)
+      if (is.null(focus_offered)) {
+        focus_pending <<- vals$map_focus
+      }
 
       # Same catalogue a reset applies, holding saved values instead of the
       # coded ones.
-      apply_controls(session, vals, MAP_CONTROLS)
+      viz_helpers$apply_controls(session, vals, MAP_CONTROLS)
       # The popup and hover selections only stick once their choices exist, so
       # they are sent again together with the database's columns.
       populate_metadata_selects(
@@ -3629,6 +5044,12 @@ server <- function(
       if (!is.null(layers)) {
         map_layers(layers)
         map_layer_seq(length(layers))
+      }
+
+      # The Time tab's date variable: its picker is renderUI output.
+      if (is.character(vals$map_date_field) && nzchar(vals$map_date_field)) {
+        restore_date_field(vals$map_date_field)
+        date_field_rebuild(shiny$isolate(date_field_rebuild()) + 1L)
       }
 
       # Date-range slider: restore as Dates.

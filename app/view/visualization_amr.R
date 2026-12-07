@@ -89,21 +89,26 @@ box::use(
     viz_helpers[
       apply_controls,
       collect_input_snapshot,
+      count_label,
       field_select,
       granularity_select,
       control_families,
+      end_plot_loading,
       fit_hint,
       layer_action_btn,
       on_confirmed_reset,
+      plot_loading_overlay,
+      PLOT_SETTLE_MS,
       reset_button_row,
       scale_select,
       settled_inputs,
+      status_line,
       suitable_scale_categories,
       text_size_slider,
       update_field_select,
       update_scale_select,
       viz_color,
-      zoom_view_buttons
+      zoom_viewport
     ],
   app /
     logic /
@@ -180,6 +185,32 @@ ASPECT_STEP <- 0.05
 .snap_aspect <- function(value) {
   snapped <- ASPECT_MIN + round((value - ASPECT_MIN) / ASPECT_STEP) * ASPECT_STEP
   round(min(max(snapped, ASPECT_MIN), ASPECT_MAX), 2)
+}
+
+# The values the server has written to one slider, oldest first, so that what
+# the browser reports back can be told from the reader's own drag. Starts with
+# the value the slider is built with, whose first report is no drag either.
+#
+# The browser reports in the order it was sent, and a settled read can skip
+# values in between, so an echo consumes its own entry and every older one:
+# those can no longer arrive. Anything not in the log is a drag, which clears
+# it.
+.echo_log <- function(initial) {
+  sent <- initial
+  list(
+    note = function(value) {
+      sent <<- c(sent, value)
+    },
+    is_echo = function(value) {
+      hit <- which(abs(sent - value) < 1e-9)
+      if (!length(hit)) {
+        sent <<- numeric(0)
+        return(FALSE)
+      }
+      sent <<- sent[-seq_len(hit[1])]
+      TRUE
+    }
+  )
 }
 
 # One depth for both dendrograms, in percent of the depth fitted to the canvas
@@ -288,8 +319,7 @@ AMR_CONTROLS <- control_families(
   radio_groups = c(
     "amr_level",
     "amr_cluster_rows",
-    "amr_cluster_cols",
-    "zoom_view"
+    "amr_cluster_cols"
   ),
   colors = c("amr_dend_color", "amr_text_color", "amr_background_color")
 )
@@ -297,7 +327,7 @@ AMR_CONTROLS <- control_families(
 # Every catalogued control's coded default, taken from the named constant where
 # there is one so the reset and the widget cannot disagree.
 #
-# The cluster and zoom values are strings because radioGroupButtons'
+# The cluster values are strings because radioGroupButtons'
 # choiceValues are: the browser reports "TRUE", not TRUE, and
 # updateRadioGroupButtons matches on the value as written.
 AMR_CONTROL_DEFAULTS <- list(
@@ -323,8 +353,7 @@ AMR_CONTROL_DEFAULTS <- list(
   amr_bar_scale = BAR_SCALE_DEFAULT,
   amr_dend_color = DEND_COLOR_DEFAULT,
   amr_text_color = TEXT_COLOR_DEFAULT,
-  amr_background_color = BACKGROUND_DEFAULT,
-  zoom_view = "FALSE"
+  amr_background_color = BACKGROUND_DEFAULT
 )
 
 # --- AMR control tabs --------------------------------------------------------
@@ -763,7 +792,6 @@ amr_controls <- function(ns) {
         selected = PLOT_MODE_DEFAULT
       )
     ),
-    zoom_view_buttons(ns),
     reset_button_row(
       ns,
       paste(
@@ -776,10 +804,50 @@ amr_controls <- function(ns) {
   )
 }
 
+#' AMR Status for the Setup Sidebar
+#'
+#' What the screen plotted and the isolates it has nothing to show for, mounted
+#' by app/view/visualization_plot.R at the bottom of the plot tab's left
+#' sidebar. Rendered by this module's `output$amr_status_ui`.
+#'
+#' @param id The engine's namespaced id, the same one passed to `ui()`.
+#' @return A `uiOutput`.
+#' @export
+setup_ui <- function(id) {
+  shiny$uiOutput(shiny$NS(id, "amr_status_ui"), class = "map-geocode-status")
+}
+
+# The status lines for a drawn screen: isolates with no hit passing the filters
+# first, since an empty heatmap row or a missing share of a bar reads as a bug
+# unless it is explained, then what was plotted. `noun` is c(singular, plural);
+# `n_classes` is NA where the view does not split into drug classes.
+amr_status <- function(n_items, noun, n_classes, no_hit) {
+  shiny$tagList(
+    if (length(no_hit)) {
+      status_line(
+        sprintf("%s with no AMR hit", count_label(length(no_hit), "isolate")),
+        tip = paste(
+          "No hit passes the current filters for these isolates. They were not",
+          "screened, nothing was found, or the identity, coverage and element-type",
+          "filters removed it."
+        ),
+        items = no_hit,
+        warn = TRUE
+      )
+    },
+    status_line(paste0(
+      count_label(n_items, noun[[1]], noun[[2]]),
+      if (!is.na(n_classes) && n_classes > 0L) {
+        paste0(" in ", count_label(n_classes, "drug class", "drug classes"))
+      }
+    ))
+  )
+}
+
 #' @export
 # `options_ui` is accepted for one signature across all engines; this one has no
 # distance-computation controls, so the tab never passes any.
-ui <- function(id, generate_id, options_ui = NULL) {
+ui <- function(id, options_ui = NULL) {
   ns <- shiny$NS(id)
 
   layout_sidebar(
@@ -804,38 +872,6 @@ ui <- function(id, generate_id, options_ui = NULL) {
     ),
     shinyjs::useShinyjs(),
     waiter::useWaiter(),
-    # Loading overlay: shown when Generate (parent namespace) is clicked, scoped
-    # to this engine's own stage id, and cleared when the plot re-renders — the
-    # Epi engine's shiny:value variant, since this is an image output too.
-    shiny$tags$script(
-      shiny$HTML(
-        paste0(
-          "(function(){",
-          "var gen='",
-          generate_id,
-          "';var out='",
-          ns("amr_plot"),
-          "';var stage='",
-          ns("plot_stage"),
-          "';var timer;",
-          "function set(on){var s=document.getElementById(stage);if(!s)return;",
-          # Ignore Generate clicks while this engine's panel is hidden (another
-          # plot tab is active) — offsetParent is null when display:none.
-          "if(on&&s.offsetParent===null)return;",
-          "s.classList.toggle('is-loading',on);",
-          "if(on){var p=s.querySelector('.viz-plot-prompt');if(p)p.style.display='none';",
-          "clearTimeout(timer);timer=setTimeout(function(){set(false);},45000);}",
-          "else{clearTimeout(timer);}}",
-          "$(document).on('click','#'+gen.replace(/([:.])/g,'\\\\$1'),",
-          "function(){set(true);});",
-          "$(document).on('shiny:value shiny:recalculated',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "$(document).on('shiny:error',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "})();"
-        )
-      )
-    ),
     card(
       full_screen = TRUE,
       class = "plot-card",
@@ -849,7 +885,6 @@ server <- function(
   id,
   db_path = shiny$reactive(NULL),
   db_rev = db_events$new_bus(),
-  session_reset = shiny$reactive(0L),
   viz_metadata = shiny$reactive(NULL),
   # Per-column profile of the metadata: declared type, distinct-value count,
   # coverage and group, built once by the coordinator
@@ -1092,6 +1127,37 @@ server <- function(
     selected_genes <- shiny$reactive({
       g <- input$amr_genes
       if (!length(g)) NULL else g
+    })
+
+    # Status pinned to the bottom of the left sidebar (setup_ui()). Counts off
+    # the same reactives the plot is drawn from, so it follows the filters.
+    output$amr_status_ui <- shiny$renderUI({
+      shiny$req(generated())
+      no_hit <- setdiff(isolates(), filtered_hits()$isolate)
+      if (identical(mode(), "prevalence")) {
+        df <- prevalence_df()
+        shiny$req(nrow(df) > 0)
+        by_class <- identical(input$amr_level %||% LEVEL_DEFAULT, "class")
+        return(amr_status(
+          nrow(df),
+          if (by_class) c("drug class", "drug classes") else c("gene", "genes"),
+          NA_integer_,
+          no_hit
+        ))
+      }
+      mat <- presence_mat()
+      shiny$req(ncol(mat) > 0)
+      genes <- attr(mat, "genes")
+      resistance <- genes$group[genes$element_type == amr_plot$AMR_ELEMENT_TYPES[["Resistance"]]]
+      amr_status(
+        ncol(mat),
+        c("gene", "genes"),
+        length(setdiff(
+          unique(resistance),
+          c(names(amr_plot$AMR_ELEMENT_TYPES)[[1]], amr_plot$AMR_UNCLASSIFIED)
+        )),
+        no_hit
+      )
     })
 
     # The expensive reactive. Everything cosmetic reads the built plot below,
@@ -1711,30 +1777,27 @@ server <- function(
       )
     })
 
-    shiny$observeEvent(
-      session_reset(),
-      {
-        generated(FALSE)
-        reset_amr_settings()
-      },
-      ignoreInit = TRUE
-    )
-
     # --- generate -----------------------------------------------------------
 
-    # No plot will render when Generate bails, so the overlay's clearing event
-    # never fires — hide it now rather than leaving the spinner up for 45s.
+    # No plot will render when Generate bails, so the paint that normally ends
+    # the loading overlay and the UI hold never comes — end both now.
     bail <- function(...) {
       shiny$showNotification(..., type = "warning")
-      shinyjs::removeClass(id = "plot_stage", class = "is-loading")
+      end_plot_loading()
       generated(FALSE)
       invisible(NULL)
     }
+
+    # Set by a restore and spent by the next Generate, whether or not it draws,
+    # so it never outlives the reopened plot it was set for.
+    keep_layout <- FALSE
 
     shiny$observeEvent(generate(), {
       if (!identical(plot_type(), "AMR")) {
         return()
       }
+      refit <- !keep_layout
+      keep_layout <<- FALSE
       meta <- viz_metadata()
       if (is.null(meta) || !nrow(meta)) {
         return(bail("No isolate metadata to plot."))
@@ -1776,8 +1839,12 @@ server <- function(
 
       # Fitted before the plot is published, so the first draw is already at the
       # right ratio rather than being drawn once at the old one and again at the
-      # new one. Both views go back to their fit: a Generate is a new plot.
-      auto_fit_layout(unname(PLOT_MODES))
+      # new one. Both views go back to their fit: a Generate is a new plot. The
+      # one exception is the Generate that redraws a reopened plot, which
+      # keeps the ratio, text size and label switches it was saved with.
+      if (refit) {
+        auto_fit_layout(unname(PLOT_MODES))
+      }
       generated(TRUE)
     })
 
@@ -1786,26 +1853,42 @@ server <- function(
     # The canvas the plot is drawn on, in inches: a physical size, never the
     # width the browser reports, so no size report from the client can redraw
     # the plot and the preview, the export and a saved Analysis are one
-    # drawing. The heatmap grows it sideways for its gene columns (see
-    # amr_plot$amr_canvas_width_in()), and wider still for a bigger text size,
-    # since a gene name can only be as large as its column is wide; the
+    # drawing. The heatmap grows it sideways for its gene columns, and for a
+    # text size over 100% further still, but only while the page stays taller
+    # than the stage and its aspect is the fit's (see
+    # amr_plot$amr_canvas_width_in()): that is the height measured here, at
+    # the base width. A ratio the reader set keeps the base width. The
     # prevalence chart keeps the base.
     canvas_width <- function(col_names = show_col_names_mirror()) {
       if (identical(mode(), "prevalence")) {
         return(amr_plot$AMR_CANVAS_IN)
       }
-      amr_plot$amr_canvas_width_in(
+      args <- list(
         ncol(presence_mat()),
         col_names,
         length(anno_layers()),
         text_scale = text_scale_percent(text_size_mirror())
       )
+      base <- do.call(amr_plot$amr_canvas_width_in, args)
+      if (
+        args$text_scale <= 1 || !is.null(hand_aspect()[["heatmap"]])
+      ) {
+        return(base)
+      }
+      fitted <- do.call(
+        amr_plot$amr_auto_layout,
+        fit_args(col_names, width_in = base)
+      )
+      do.call(
+        amr_plot$amr_canvas_width_in,
+        c(args, list(height_in = base * fitted$aspect))
+      )
     }
     canvas_in <- shiny$reactive(canvas_width())
 
     # A radioGroupButtons round-trips its boolean choiceValues as the strings
-    # "TRUE"/"FALSE", never as a logical — see the zoom_view comment further
-    # down for why as.logical() is doing the work here rather than isTRUE().
+    # "TRUE"/"FALSE", never as a logical, so as.logical() does the work here
+    # rather than isTRUE().
     grouping <- function() {
       if (isTRUE(as.logical(input$amr_cluster_cols))) {
         "cluster"
@@ -1830,7 +1913,8 @@ server <- function(
     # where that view still follows its fit - the Epi curve's
     # aspect_follows_fit, kept per view because a heatmap's ratio means nothing
     # to a bar chart. Generate and a reset clear both, Auto-fit the one on
-    # screen, and a restore records the saved ratio against its view.
+    # screen, and a restore records the saved ratio against its view, which the
+    # Generate redrawing that reopened plot leaves in place (`keep_layout`).
     hand_aspect <- shiny$reactiveVal(list())
 
     # A user drag lands in the same mirror the fit writes to and is remembered
@@ -1842,13 +1926,14 @@ server <- function(
     # once it settles, and a server busy drawing a thousand-isolate heatmap can
     # let one echo settle after the fit has already moved on. Every value sent
     # since the reader last dragged is therefore recognised as the server's own.
-    aspects_sent <- numeric(0)
+    # The slider's own initial value counts as sent: a reopened plot's restore
+    # writes the mirror before that first report settles, and it is no drag.
+    aspects_sent <- .echo_log(ASPECT_DEFAULT)
     shiny$observeEvent(settled$amr_aspect_ratio(), {
       value <- settled$amr_aspect_ratio()
-      if (any(abs(aspects_sent - value) < 1e-9)) {
+      if (aspects_sent$is_echo(value)) {
         return()
       }
-      aspects_sent <<- numeric(0)
       if (!isTRUE(all.equal(shiny$isolate(aspect_mirror()), value))) {
         aspect_mirror(value)
         held <- shiny$isolate(hand_aspect())
@@ -1859,7 +1944,7 @@ server <- function(
 
     # Writes an aspect to the slider and to the mirror the plot reads.
     set_aspect <- function(value) {
-      aspects_sent <<- c(aspects_sent, value)
+      aspects_sent$note(value)
       shiny$updateSliderInput(session, "amr_aspect_ratio", value = value)
       aspect_mirror(value)
     }
@@ -1883,11 +1968,17 @@ server <- function(
       }
     })
 
-    # The text size is reset by Auto-fit, so it echoes as the aspect does.
+    # The text size is reset by Auto-fit and written by a restore, so it echoes
+    # as the aspect does, and its echoes are told from a reader's drag the same
+    # way.
     text_size_mirror <- shiny$reactiveVal(TEXT_SIZE_DEFAULT)
+    text_sizes_sent <- .echo_log(TEXT_SIZE_DEFAULT)
 
     shiny$observeEvent(settled$amr_text_size(), {
       value <- settled$amr_text_size()
+      if (text_sizes_sent$is_echo(value)) {
+        return()
+      }
       if (!isTRUE(all.equal(shiny$isolate(text_size_mirror()), value))) {
         text_size_mirror(value)
       }
@@ -1895,6 +1986,7 @@ server <- function(
 
     # Writes a text size to the slider and to the mirror the fit reads.
     set_text_size <- function(value) {
+      text_sizes_sent$note(value)
       shiny$updateSliderInput(session, "amr_text_size", value = value)
       text_size_mirror(value)
     }
@@ -1925,13 +2017,20 @@ server <- function(
     # (what Generate and Auto-fit seed the switches from).
     fit_args <- function(
       col_names = show_col_names_mirror(),
-      row_names = show_row_names_mirror()
+      row_names = show_row_names_mirror(),
+      # canvas_in() is this same width for the switch in force, cached: over
+      # 100% text size it costs a fit of its own (see canvas_width()), which
+      # layout_fit(), fitted_aspect() and the canvas would otherwise each redo.
+      width_in = if (identical(col_names, show_col_names_mirror())) {
+        canvas_in()
+      } else {
+        canvas_width(col_names)
+      }
     ) {
       mat <- presence_mat()
       shiny$req(ncol(mat) > 0)
       blocks <- amr_plot$amr_column_blocks(mat, grouping())
       elements <- amr_plot$amr_element_blocks(mat, grouping())
-      width_in <- canvas_width(col_names)
       list(
         n_rows = nrow(mat),
         n_cols = ncol(mat),
@@ -1940,6 +2039,7 @@ server <- function(
         show_col_names = col_names,
         show_element_names = show_element_names_mirror(),
         row_label_chars = max(nchar(rownames(mat)), 1L),
+        row_label_text = rownames(mat),
         col_label_chars = max(nchar(colnames(mat)), 1L),
         block_titles = blocks$titles,
         block_cols = blocks$cols,
@@ -2167,27 +2267,22 @@ server <- function(
       )
     }
 
-    # Rebuilt live as the controls change; the matrix reactives above are what
-    # re-run when a data control moves, this only redraws.
-    amr_ggplot <- shiny$reactive({
-      # Which Generate this is the answer to. Everything the plot is built
-      # from is value-driven, so a Generate that changes nothing invalidates
-      # nothing — re-confirming the same isolate set applies the same metadata
-      # and the same selection — and the loading overlay comes down on this
-      # output's own value event. Without a dependency here no plot is drawn
-      # and the spinner runs to its client-side safety timeout over a picture
-      # that was already correct. Pressing Generate is an explicit request for
-      # the plot, so it draws one.
+    # Everything the figure is built from, resolved: the data, the options and
+    # the canvas it is laid out against.
+    plot_source <- shiny$reactive({
       generate()
       shiny$req(generated())
       background <- input$amr_background_color %||% BACKGROUND_DEFAULT
-
-      if (identical(mode(), "prevalence")) {
+      m <- mode()
+      if (identical(m, "prevalence")) {
         df <- prevalence_df()
         shiny$req(nrow(df) > 0)
-        return(amr_plot$build_amr_prevalence(
-          df,
-          c(
+        return(list(
+          generation = generate(),
+          mode = m,
+          canvas = plot_canvas(),
+          data = df,
+          opts = c(
             list(
               bar_scale = input$amr_bar_scale %||% BAR_SCALE_DEFAULT,
               text_color = input$amr_text_color %||% TEXT_COLOR_DEFAULT,
@@ -2198,20 +2293,64 @@ server <- function(
           )
         ))
       }
-
-      # The size the finished image is bound for. ComplexHeatmap lays the
-      # legends out against the device it is drawn on, so this has to be the
-      # real canvas rather than grid.grabExpr's 7x7 default — see
-      # amr_plot$amr_as_ggplot().
-      canvas <- plot_canvas()
-
       mat <- presence_mat()
       shiny$req(ncol(mat) > 0)
+      list(
+        generation = generate(),
+        mode = m,
+        background = background,
+        canvas = plot_canvas(),
+        data = mat,
+        opts = heatmap_opts()
+      )
+    })
+
+    # The figure's inputs as last published, republished only when they differ
+    # from what was drawn.
+    #
+    # Built straight from plot_source(), the redraw was invalidation-driven: a
+    # Generate first reads the screen, and the observers that answers wakes
+    # refit the threshold sliders and the element picker while the gene picker
+    # mounts, each echoing back from the browser in its own flush. Every echo
+    # re-ran presence_mat() and drew the whole heatmap again, mostly to the same
+    # picture. Settled and value-compared, as the Tree's `plot_inputs` and the
+    # MST's `shell_built` are, no echo can redraw it.
+    #
+    # `generation` keeps a Generate that changes nothing visible: the loading
+    # overlay comes down on the plot's value event, so a re-confirmed identical
+    # selection must still draw. priority: the barrier settles before outputs
+    # are recalculated in the same flush.
+    plot_inputs <- shiny$reactiveVal(NULL)
+    settled_source <- shiny$debounce(plot_source, PLOT_SETTLE_MS)
+    shiny$observe(
+      {
+        current <- settled_source()
+        shiny$req(current)
+        if (!identical(shiny$isolate(plot_inputs()), current)) {
+          plot_inputs(current)
+        }
+      },
+      priority = 100
+    )
+
+    # The canvas the published figure is laid out on, which the render, the
+    # export and the thumbnail size it by.
+    drawn_canvas <- shiny$reactive(shiny$req(plot_inputs())$canvas)
+
+    # The figure, built from the barrier's inputs and nothing else.
+    amr_ggplot <- shiny$reactive({
+      p <- shiny$req(plot_inputs())
+      if (identical(p$mode, "prevalence")) {
+        return(amr_plot$build_amr_prevalence(p$data, p$opts))
+      }
+      # ComplexHeatmap lays the legends out against the device it is drawn on,
+      # so this has to be the real canvas rather than grid.grabExpr's 7x7
+      # default — see amr_plot$amr_as_ggplot().
       amr_plot$amr_as_ggplot(
-        amr_plot$build_amr_heatmap(mat, heatmap_opts()),
-        background,
-        width_in = canvas$width_in,
-        height_in = canvas$height_in
+        amr_plot$build_amr_heatmap(p$data, p$opts),
+        p$background,
+        width_in = p$canvas$width_in,
+        height_in = p$canvas$height_in
       )
     })
 
@@ -2236,30 +2375,18 @@ server <- function(
         )
       )
 
-      loading <- shiny$div(
-        class = "viz-loading",
-        shiny$div(
-          class = "spinner-custom viz-spinner-dark",
-          waiter::spin_flower(),
-          shiny$tags$h5("Generating plot …", class = "viz-loading_text")
-        )
-      )
+      loading <- plot_loading_overlay()
 
       shiny$div(
-        # The `is-zoom` modifier is re-applied on every (re)mount from the
-        # current control value via isolate() — read without a reactive
-        # dependency so toggling it never re-renders the plot; live toggles are
-        # the observer's job. radioGroupButtons' choiceValues = c(FALSE, TRUE)
-        # round-trip as the strings "FALSE"/"TRUE", never as a logical, which is
-        # what as.logical() is doing here.
-        class = paste(
-          "viz-plot-stage amr-stage",
-          if (isTRUE(as.logical(shiny$isolate(input$zoom_view)))) "is-zoom"
-        ),
+        class = "viz-plot-stage amr-stage",
         id = ns("plot_stage"),
+        # What app/js/plot-reveal.js waits on before it ends the loading
+        # overlay and the UI hold Generate put up.
+        `data-pt-output` = ns("amr_plot"),
+        `data-pt-reveal` = "image",
         prompt,
         loading,
-        shiny$plotOutput(ns("amr_plot"), height = "auto")
+        zoom_viewport(shiny$plotOutput(ns("amr_plot"), height = "auto"))
       )
     })
 
@@ -2298,24 +2425,6 @@ server <- function(
       }
     }
 
-    # Fit ⇄ Zoom display mode, driven by this engine's own `zoom_view` control
-    # (right sidebar, amr_controls()). Purely toggles the .is-zoom class on the
-    # mounted stage — the image is not re-rendered (see the amr-stage CSS in
-    # app/styles/main.scss), which is what makes it free on a matrix that takes
-    # a second to draw. ignoreInit: the initial state is already stamped on the
-    # stage div by renderUI's isolate() read.
-    shiny$observeEvent(
-      input$zoom_view,
-      {
-        shinyjs::toggleClass(
-          id = "plot_stage",
-          class = "is-zoom",
-          condition = isTRUE(as.logical(input$zoom_view))
-        )
-      },
-      ignoreInit = TRUE
-    )
-
     # Rendered through ggsave (via renderImage) rather than renderPlot so the
     # whole frame takes the chosen background: ggsave derives the device
     # background from the theme's plot.background, whereas renderPlot's device
@@ -2325,7 +2434,7 @@ server <- function(
     output$amr_plot <- shiny$renderImage(
       {
         render_info("visualization_amr amr_plot")
-        canvas <- plot_canvas()
+        canvas <- drawn_canvas()
         canvas_image(
           amr_ggplot(),
           canvas$width_in,
@@ -2344,7 +2453,7 @@ server <- function(
     export <- canvas_export(
       label = shiny$reactive(paste0("amr_", mode())),
       ready = shiny$reactive(isTRUE(generated())),
-      canvas = plot_canvas,
+      canvas = drawn_canvas,
       plot = amr_ggplot,
       note = function() {
         legibility_note(
@@ -2385,10 +2494,6 @@ server <- function(
       c(
         collect_input_snapshot(input, "amr_"),
         list(
-          # No amr_ prefix: `zoom_view` is the shared display-mode control, named
-          # the same here as in the Tree, so the prefix sweep never picks it up.
-          # Saved as a logical, as the Tree saves it.
-          zoom_view = isTRUE(as.logical(input$zoom_view)),
           .layers = amr_layers(),
           .element_colors = amr_element_colors()
         )
@@ -2464,16 +2569,21 @@ server <- function(
 
       # The mirror is what the render reads, and a restored slider reaches it
       # only via the browser's echo — which never arrives for a value that did
-      # not change. Writing it here makes a restore take effect on this flush.
+      # not change. Writing it here makes a restore take effect on this flush,
+      # and writing it as sent keeps that echo, arriving after the Generate
+      # that follows, from being taken for a drag and drawing the plot again.
       if (!is.null(vals$amr_aspect_ratio)) {
-        aspect_mirror(vals$amr_aspect_ratio)
+        set_aspect(vals$amr_aspect_ratio)
         held <- list()
         held[[vals$amr_mode %||% PLOT_MODE_DEFAULT]] <- vals$amr_aspect_ratio
         hand_aspect(held)
       }
       if (!is.null(vals$amr_text_size)) {
-        text_size_mirror(vals$amr_text_size)
+        set_text_size(vals$amr_text_size)
       }
+      # The saved layout is the plot being reopened; the Generate that redraws
+      # it must not refit it away.
+      keep_layout <<- TRUE
       if (!is.null(vals$amr_show_row_names)) {
         show_row_names_mirror(isTRUE(vals$amr_show_row_names))
       }
@@ -2509,7 +2619,7 @@ server <- function(
     # like the plot it stands for, with the resolution carrying the requested
     # pixel width.
     save_thumb <- function(file, w, h) {
-      canvas <- plot_canvas()
+      canvas <- drawn_canvas()
       render_canvas_png(
         amr_ggplot(),
         file,

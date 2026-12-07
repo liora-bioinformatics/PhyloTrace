@@ -19,16 +19,14 @@ box::use(
 box::use(
   app / logic / app_meta[APP_VERSION],
   app / logic / logging[log_event, logdir, session_log_file],
+  app / logic / urls[REPORT_ENDPOINT],
 )
 
 #' Report endpoint, overridable for testing via `PHYLOTRACE_REPORT_URL`.
 #' @export
 endpoint <- function() {
   # ponytail: placeholder URL until the receiver is deployed
-  Sys.getenv(
-    "PHYLOTRACE_REPORT_URL",
-    "https://liora-bioinformatics.com/api/phylotrace-report"
-  )
+  Sys.getenv("PHYLOTRACE_REPORT_URL", REPORT_ENDPOINT)
 }
 
 #' Folder of reports waiting to be uploaded.

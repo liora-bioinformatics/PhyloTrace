@@ -34,6 +34,7 @@ box::use(
     downloadHandler,
     showNotification,
     tags,
+    tagAppendAttributes,
     tagList,
     span,
     showModal,
@@ -63,10 +64,12 @@ box::use(
     pickerOptions,
     updateRadioGroupButtons,
   ],
+  shinyjs[runjs],
   DT[DTOutput, renderDT, datatable, dataTableProxy, selectRows, JS],
   rlang[`%||%`],
 )
 box::use(
+  app / logic / date_bins[date_extent, in_date_range],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_staging[imported_metadata_wide],
@@ -81,6 +84,8 @@ box::use(
       export_modal,
       export_panel,
       export_qualities,
+      export_release_js,
+      export_save_button,
       export_size,
       export_sizes,
       export_widget_px,
@@ -111,36 +116,44 @@ box::use(
 # from: the distance-based views (MST, Tree) need at least three isolates to form
 # a network worth reading, the rest need at least one. The creator form enforces
 # it before a tab is opened.
+# `setup_ui`, where present, is a function of the engine's namespaced id whose
+# result is pinned to the bottom of the left sidebar (the engine's status: the
+# Map's mapping summary, the Tree's tip count, the AMR screen's gene count...).
 .ENGINES <- list(
   MST = list(
     mod = visualization_mst,
     distance = TRUE,
     export_kind = "widget",
-    min_isolates = 3L
+    min_isolates = 3L,
+    setup_ui = visualization_mst$setup_ui
   ),
   Tree = list(
     mod = visualization_tree,
     distance = TRUE,
     export_kind = "ggplot",
-    min_isolates = 3L
+    min_isolates = 3L,
+    setup_ui = visualization_tree$setup_ui
   ),
   Map = list(
     mod = visualization_map,
     distance = FALSE,
     export_kind = "widget",
-    min_isolates = 1L
+    min_isolates = 1L,
+    setup_ui = visualization_map$setup_ui
   ),
   Epi = list(
     mod = visualization_epi,
     distance = FALSE,
     export_kind = "ggplot",
-    min_isolates = 1L
+    min_isolates = 1L,
+    setup_ui = visualization_epi$setup_ui
   ),
   AMR = list(
     mod = visualization_amr,
     distance = FALSE,
     export_kind = "ggplot",
-    min_isolates = 1L
+    min_isolates = 1L,
+    setup_ui = visualization_amr$setup_ui
   )
 )
 
@@ -508,12 +521,18 @@ ui <- function(id, plot_type) {
           class = "plot-setup",
           title = NULL,
           width = 340,
-          actionButton(
-            ns("generate"),
-            "Generate",
-            icon = icon("chalkboard"),
-            class = "btn-primary",
-            width = "100%"
+          # `data-pt-stage` names the engine's plot stage: clicking Generate
+          # puts up that stage's loading overlay and holds the UI until the
+          # plot has painted (app/js/plot-reveal.js).
+          tagAppendAttributes(
+            actionButton(
+              ns("generate"),
+              "Generate",
+              icon = icon("chalkboard"),
+              class = "btn-primary",
+              width = "100%"
+            ),
+            `data-pt-stage` = NS(ns("engine"), "plot_stage")
           ),
           accordion(
             id = ns("setup_accordion"),
@@ -558,7 +577,10 @@ ui <- function(id, plot_type) {
               ),
               uiOutput(ns("save_status"))
             )
-          )
+          ),
+          if (is.function(spec$setup_ui)) {
+            div(class = "plot-setup-footer", spec$setup_ui(ns("engine")))
+          }
         ),
         shinyjs::useShinyjs(),
         # The engine's whole inner layout. `as_fill_carrier` used to come from the
@@ -566,7 +588,6 @@ ui <- function(id, plot_type) {
         as_fill_carrier(
           spec$mod$ui(
             ns("engine"),
-            generate_id = ns("generate"),
             # The distance-computation controls, rendered in the engine's own
             # right-hand sidebar rather than here. They stay namespaced to this
             # module, so every observer behind them is unchanged — what moves is
@@ -626,7 +647,6 @@ server <- function(
   # plot is stored under, so it must not be re-derived from the type here.
   name = NULL,
   db_path = shiny::reactive(NULL),
-  session_reset = shiny::reactive(0L),
   # Local per-isolate metadata, read and cached once by the coordinator.
   viz_metadata = shiny::reactive(NULL),
   # One row per metadata column: its declared type, distinct-value count,
@@ -1014,7 +1034,7 @@ server <- function(
       if (is.null(d) || is.null(rng) || length(rng) != 2 || anyNA(rng)) {
         return(meta)
       }
-      keep <- !is.na(d) & d >= as.Date(rng[1]) & d <= as.Date(rng[2])
+      keep <- in_date_range(meta[[input$sel_date_field]], rng)
       meta[keep, , drop = FALSE]
     })
 
@@ -1043,13 +1063,15 @@ server <- function(
       if (is.null(d) || all(is.na(d))) {
         return()
       }
+      # A bare year runs to 31 December, so the window ends there too.
+      span <- date_extent(viz_metadata_all()[[input$sel_date_field]])
       updateDateRangeInput(
         session,
         "sel_date_range",
-        start = min(d, na.rm = TRUE),
-        end = max(d, na.rm = TRUE),
-        min = min(d, na.rm = TRUE),
-        max = max(d, na.rm = TRUE)
+        start = span[[1]],
+        end = span[[2]],
+        min = span[[1]],
+        max = span[[2]]
       )
     }))
 
@@ -1455,7 +1477,6 @@ server <- function(
         # database directly (AMR hits, the tree's AMR matrix, the MST's scheme
         # overview) need it to know when those reads went stale.
         db_rev = db_rev,
-        session_reset = gate(session_reset),
         # Resolved, never NULL - see engine_isolates. Declared by every engine
         # but read only by the two that compute a distance matrix.
         selected_isolates = gate(engine_isolates),
@@ -1558,6 +1579,12 @@ server <- function(
     # the file is written, so nothing downstream may read them live.
     export_request <- reactiveVal(NULL)
 
+    # Why the chosen format cannot be written right now, or NULL. An engine
+    # without a `blocked` reactive never refuses one.
+    export_block_reason <- reactive({
+      if (is.function(exporter$blocked)) exporter$blocked()[[export_format()]]
+    })
+
     reg(observeEvent(input$export_open, {
       # Refuse here rather than opening a settings form for a plot that does not
       # exist yet.
@@ -1589,6 +1616,11 @@ server <- function(
         condition = export_format() %in% c("pdf", "svg", "html")
       )
     }))
+
+    # Save, disabled with the reason on hover while the chosen format is blocked.
+    output$export_save <- renderUI({
+      export_save_button(ns, "export", export_block_reason())
+    })
 
     output$export_hint <- renderUI({
       aspect <- if (is.null(exporter$aspect)) {
@@ -1660,11 +1692,16 @@ server <- function(
     # The modal's Export button. Settings are read before the modal closes and
     # carried from here on, so nothing downstream depends on controls that no
     # longer exist.
+    #
+    # The Save click already put the UI on hold (see export_save_button()); every
+    # path out of here releases it, except a browser capture, whose hold runs
+    # on until the capture observer below has the image.
     reg(observeEvent(input$export_download, {
       fmt <- export_format()
       opts <- export_opts()
       removeModal()
       if (!isTRUE(exporter$ready())) {
+        runjs(export_release_js)
         showNotification(
           "Generate a plot before saving it.",
           type = "warning"
@@ -1677,7 +1714,7 @@ server <- function(
       if (export_widget && !identical(fmt, "html")) {
         exporter$capture(fmt, opts)
       } else {
-        stage(fmt, opts)
+        tryCatch(stage(fmt, opts), finally = runjs(export_release_js))
       }
     }))
 
@@ -1686,6 +1723,8 @@ server <- function(
       reg(observeEvent(
         exporter$capture_data(),
         {
+          # Ends the hold Save started, whether or not the capture succeeded.
+          on.exit(runjs(export_release_js), add = TRUE)
           fmt <- isolate(export_request())$format %||% "png"
           previous <- isolate(export_ready())
           if (!is.null(previous)) {
@@ -2197,6 +2236,18 @@ server <- function(
       # Non-UI state can be set straight away.
       if (!is.null(preset$plot_id)) {
         plot_id(as.integer(preset$plot_id))
+      }
+      # A reopened plot is generated without anyone pressing Generate, after
+      # the two deferrals below. Its loading overlay and UI hold start now,
+      # in the same flush that opens the tab, so the dashboard click stays
+      # blocked until the plot is on screen instead of freeing the UI over an
+      # empty tab for the length of those deferrals. The synthetic Generate
+      # click takes the same entry over (app/js/plot-reveal.js).
+      if (!is.null(preset$snapshot)) {
+        runjs(sprintf(
+          "if (window.__ptPlotLoading) window.__ptPlotLoading('%s', true);",
+          NS(ns("engine"), "plot_stage")
+        ))
       }
       if (!is.null(preset$selection)) {
         selected_isolates(preset$selection)

@@ -14,12 +14,9 @@
 #
 # The plot is a ggplot rendered by renderImage (through ggsave, so the whole
 # frame takes the theme background — see the epi_plot output), like the Tree but
-# for that one detail. Playback
-# is this module's own tick loop (see anim_playing), which re-renders the curve
-# one interval further along on each tick — the pattern the Map's "Play" already
-# uses. gganimate would have wanted a GIF renderer (gifski/magick/av), none of
-# which install here without system packages, and a server-rendered GIF would be
-# far slower than simply redrawing a ggplot.
+# for that one detail. Playback is prepared once on Play and played by the
+# browser (see input$epi_play): re-rendering the curve on a server tick, as it
+# once was, held every frame up for a full ggplot draw and image round trip.
 
 box::use(
   bslib[
@@ -33,6 +30,7 @@ box::use(
     nav_panel,
     navset_tab,
     sidebar,
+    tooltip,
   ],
   shiny,
   shinyWidgets[
@@ -42,9 +40,17 @@ box::use(
     updateVirtualSelect
   ],
   rlang[`%||%`],
+  utils[modifyList],
 )
 box::use(
-  app / logic / date_bins[bin_date_values],
+  app /
+    logic /
+    date_bins[
+      available_granularities,
+      bin_date_values,
+      first_dated_field,
+      timeline_fields
+    ],
   app / logic / db_events,
   app / logic / epi_plot,
   app / logic / field_labels[field_label],
@@ -67,27 +73,33 @@ box::use(
       rebalance_layers,
       set_layer_granularity,
     ],
-  app / logic / viz_export[canvas_export, canvas_image, render_canvas_png],
+  app / logic / viz_anim[render_frames, serve_images],
+  app /
+    logic /
+    viz_export[canvas_export, canvas_image, render_canvas_png, render_canvas_png_panel],
   app /
     logic /
     viz_fit[ASPECT_MAX, TEXT_SIZE_DEFAULT, legibility_note, text_scale_percent],
   app /
     logic /
     viz_helpers[
+      PLOT_SETTLE_MS,
       apply_controls,
       collect_input_snapshot,
       control_families,
+      end_plot_loading,
       field_select,
       fit_hint,
       granularity_select,
       on_confirmed_reset,
+      plot_loading_overlay,
       reset_button_row,
       scale_select,
       suitable_scale_categories,
       text_size_slider,
       update_field_select,
       viz_color,
-      zoom_view_buttons,
+      zoom_viewport,
     ],
   app /
     logic /
@@ -134,7 +146,7 @@ PLOT_MODES <- c(
 )
 PLOT_MODE_DEFAULT <- "stacked"
 
-# How long one playback step is held, in milliseconds.
+# How long playback spends on each bin, in milliseconds.
 STEP_MS <- 450
 
 # What the aspect slider holds before any data is loaded. Generate replaces it
@@ -194,7 +206,6 @@ EPI_CONTROLS <- control_families(
   sliders = c("epi_aspect_ratio", "epi_text_size", "epi_moving_avg_window"),
   texts = "epi_anno_label",
   dates = c("epi_anno_start", "epi_anno_end"),
-  radio_groups = "zoom_view",
   colors = c(
     "epi_single_color",
     "epi_text_color",
@@ -232,10 +243,7 @@ epi_control_defaults <- function() {
     epi_background_color = BACKGROUND_DEFAULT,
     epi_cumulative_color = CUMULATIVE_COLOR_DEFAULT,
     epi_moving_avg_color = MOVING_AVG_COLOR_DEFAULT,
-    epi_anno_color = ANNO_COLOR_DEFAULT,
-    # A string because radioGroupButtons' choiceValues are: the browser
-    # reports "FALSE", not FALSE.
-    zoom_view = "FALSE"
+    epi_anno_color = ANNO_COLOR_DEFAULT
   )
 }
 
@@ -248,6 +256,9 @@ epi_controls <- function(ns) {
       nav_panel(
         "Layout",
         icon = shiny$icon("sliders"),
+        # The x axis: any Date or Year variable, rendered server-side so it is
+        # created carrying this data's choices (see interval_ui).
+        shiny$uiOutput(ns("date_field_ui")),
         accordion(
           open = "Plot Mode",
           # Plot Mode ----------------------------------------------------------
@@ -566,7 +577,6 @@ epi_controls <- function(ns) {
         )
       )
     ),
-    zoom_view_buttons(ns),
     reset_button_row(
       ns,
       paste(
@@ -581,7 +591,7 @@ epi_controls <- function(ns) {
 #' @export
 # `options_ui` is accepted for one signature across all engines; this one has no
 # distance-computation controls, so the tab never passes any.
-ui <- function(id, generate_id, options_ui = NULL) {
+ui <- function(id, options_ui = NULL) {
   ns <- shiny$NS(id)
 
   layout_sidebar(
@@ -606,38 +616,6 @@ ui <- function(id, generate_id, options_ui = NULL) {
     ),
     shinyjs::useShinyjs(),
     waiter::useWaiter(),
-    # Loading overlay: shown when Generate (parent namespace) is clicked, scoped
-    # to this engine's own stage id, and cleared when the plot re-renders — the
-    # Tree's shiny:value variant, since this is an image output too.
-    shiny$tags$script(
-      shiny$HTML(
-        paste0(
-          "(function(){",
-          "var gen='",
-          generate_id,
-          "';var out='",
-          ns("epi_plot"),
-          "';var stage='",
-          ns("plot_stage"),
-          "';var timer;",
-          "function set(on){var s=document.getElementById(stage);if(!s)return;",
-          # Ignore Generate clicks while this engine's panel is hidden (a
-          # sibling engine is active) — offsetParent is null when display:none.
-          "if(on&&s.offsetParent===null)return;",
-          "s.classList.toggle('is-loading',on);",
-          "if(on){var p=s.querySelector('.viz-plot-prompt');if(p)p.style.display='none';",
-          "clearTimeout(timer);timer=setTimeout(function(){set(false);},45000);}",
-          "else{clearTimeout(timer);}}",
-          "$(document).on('click','#'+gen.replace(/([:.])/g,'\\\\$1'),",
-          "function(){set(true);});",
-          "$(document).on('shiny:value shiny:recalculated',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "$(document).on('shiny:error',",
-          "function(e){if(e.target.id===out)set(false);});",
-          "})();"
-        )
-      )
-    ),
     card(
       full_screen = TRUE,
       class = "plot-card",
@@ -646,12 +624,24 @@ ui <- function(id, generate_id, options_ui = NULL) {
   )
 }
 
+#' Epi Status for the Setup Sidebar
+#'
+#' How many isolates the curve could not place, mounted by
+#' app/view/visualization_plot.R at the bottom of the plot tab's left sidebar.
+#' Rendered by this module's `output$epi_status_ui`.
+#'
+#' @param id The engine's namespaced id, the same one passed to `ui()`.
+#' @return A `uiOutput`.
+#' @export
+setup_ui <- function(id) {
+  shiny$uiOutput(shiny$NS(id, "epi_status_ui"), class = "map-geocode-status")
+}
+
 #' @export
 server <- function(
   id,
   db_path = shiny$reactive(NULL),
   db_rev = db_events$new_bus(),
-  session_reset = shiny$reactive(0L),
   viz_metadata = shiny$reactive(NULL),
   # Per-column profile of the metadata: declared type, distinct-value count,
   # coverage and group, built once by the coordinator
@@ -733,7 +723,7 @@ server <- function(
     # update leaves the value untouched, so it can't feed back on the slider it
     # depends on. Falls back to the fitted interval before the buttons render.
     shiny$observe({
-      iv <- input$epi_interval %||% fitted_interval()
+      iv <- current_interval()
       n <- input$epi_moving_avg_window %||%
         epi_plot$EPI_MOVING_AVG_WINDOW_DEFAULT
       shiny$updateSliderInput(
@@ -796,15 +786,10 @@ server <- function(
       text_size_mirror(value)
     }
 
-    # Puts the fitted aspect back and resumes following the fit.
+    # Puts the fitted aspect back: the curve takes it at once (see plot_source),
+    # the slider once the refitted curve is drawn.
     refit_aspect <- function() {
       aspect_follows_fit(TRUE)
-      fitted <- shiny$isolate(
-        tryCatch(epi_layout()$fitted_aspect, error = function(e) NULL)
-      )
-      if (!is.null(fitted)) {
-        set_aspect(fitted)
-      }
     }
 
     # Timeline annotations the user has added (see the Annotations tab).
@@ -812,6 +797,12 @@ server <- function(
 
     # Bumped to rebuild the server-rendered interval picker (Reset settings).
     interval_rebuild <- shiny$reactiveVal(0L)
+
+    # Bumped to rebuild the server-rendered date-axis picker; the value it is
+    # rebuilt with, when not the current one, is parked in restore_date_field
+    # (consumed on read, for the reason given on restore_interval).
+    date_field_rebuild <- shiny$reactiveVal(0L)
+    restore_date_field <- shiny$reactiveVal(NULL)
 
     # The variables mapped onto the curve. At most one — a curve's bars are
     # already a stack, so the mapped variable *is* the stack (see MEDIUM) — but
@@ -849,28 +840,149 @@ server <- function(
     # it.
     win_start_idx <- shiny$reactiveVal(0L)
     win_end_idx <- shiny$reactiveVal(0L)
-    # The end index Play is walking towards; frozen at Play-press time so a
-    # mid-run change to epi_bins() (a data update while playing) can't move the
-    # goalposts.
-    anim_target_idx <- shiny$reactiveVal(0L)
 
     # --- controls fitted to the data ----------------------------------------
+
+    # Date variables the curve can run along: standard metadata first with the
+    # collection date on top, then custom Date and Year variables.
+    date_choices <- shiny$reactive(
+      timeline_fields(profiles(), epi_plot$EPI_DATE_FIELD)
+    )
+
+    # The date variable on the x axis: the picked one while this data still has
+    # it, otherwise the first holding any readable date, so a database whose
+    # collection dates were never filled in opens on one that has dates.
+    date_field <- shiny$reactive({
+      fields <- date_choices()
+      picked <- input$epi_date_field
+      if (isTRUE(picked %in% fields)) {
+        return(picked)
+      }
+      first_dated_field(viz_metadata(), fields) %||%
+        (if (length(fields)) fields[[1]]) %||%
+        epi_plot$EPI_DATE_FIELD
+    })
+
+    # The plotted date column's raw values, NULL when this data lacks it.
+    date_values <- shiny$reactive({
+      meta <- viz_metadata()
+      f <- date_field()
+      if (is.null(meta) || !nrow(meta) || !f %in% names(meta)) {
+        return(NULL)
+      }
+      meta[[f]]
+    })
+
+    # Intervals the plotted date supports: a Year variable offers only "Year".
+    allowed_intervals <- shiny$reactive({
+      allowed <- available_granularities(date_values())
+      epi_plot$EPI_INTERVALS[epi_plot$EPI_INTERVALS %in% allowed]
+    })
+
+    # The interval to bin by: the picked one if the plotted date supports it.
+    # Switching to a Year variable reaches here before the rebuilt buttons do,
+    # and a stale "Week" would bin every bare year away.
+    current_interval <- function() {
+      iv <- input$epi_interval
+      if (isTRUE(iv %in% allowed_intervals())) iv else fitted_interval()
+    }
 
     # The interval that suits this dataset: the finest one that keeps the curve
     # under EPI_MAX_BARS bars. A fixed default can't serve both a month-long
     # outbreak and a decade of surveillance — the same "Week" that reads well on
     # one draws 500 hairlines on the other.
     fitted_interval <- shiny$reactive({
-      meta <- viz_metadata()
-      if (
-        is.null(meta) ||
-          !nrow(meta) ||
-          !epi_plot$EPI_DATE_FIELD %in% names(meta)
-      ) {
+      values <- date_values()
+      if (is.null(values)) {
         return(INTERVAL_DEFAULT)
       }
-      epi_plot$epi_default_interval(meta[[epi_plot$EPI_DATE_FIELD]])
+      epi_plot$epi_default_interval(values)
     })
+
+    # The x-axis picker. Rendered rather than updated: the panel enters the DOM
+    # only once a database has loaded, and an update sent before then is lost.
+    output$date_field_ui <- shiny$renderUI({
+      render_info("visualization_epi date_field_ui")
+      date_field_rebuild()
+      fields <- date_choices()
+      pending <- shiny$isolate(restore_date_field())
+      if (!is.null(pending)) {
+        restore_date_field(NULL)
+      }
+      if (!length(fields)) {
+        return(shiny$div(
+          class = "timeline-field timeline-field-empty",
+          "No date variable in this database. Fill in collection dates under",
+          "Database › Browse, or create a Date or Year variable under",
+          "Custom Variables."
+        ))
+      }
+      prof <- profiles()
+      shiny$div(
+        class = "timeline-field",
+        field_select(
+          ns,
+          "epi_date_field",
+          "Date axis",
+          profiles = prof[match(fields, prof$field), , drop = FALSE],
+          selected = if (isTRUE(pending %in% fields)) {
+            pending
+          } else {
+            shiny$isolate(date_field())
+          }
+        )
+      )
+    })
+
+    # A different date axis is a different curve: re-fit its interval and show
+    # all of it, and say so at once if the new variable holds no dates. Only on
+    # an actual change: date_field() re-evaluates with every metadata refresh.
+    shown_date_field <- NULL
+    # TRUE while a requested curve is withheld because its axis holds no dates.
+    # The tab locks Generate once pressed, so only this lets a re-pick draw.
+    awaiting_dates <- FALSE
+    shiny$observeEvent(date_field(), {
+      f <- date_field()
+      if (is.null(shown_date_field) || identical(f, shown_date_field)) {
+        shown_date_field <<- f
+        return()
+      }
+      shown_date_field <<- f
+      refit_interval()
+      no_dates <- is.null(first_dated_field(shiny$isolate(viz_metadata()), f))
+      if (isTRUE(shiny$isolate(generated())) && no_dates) {
+        notify_no_dates()
+        shinyjs::show(id = "viz_prompt")
+        awaiting_dates <<- TRUE
+        generated(FALSE)
+      } else if (awaiting_dates && !no_dates) {
+        draw_curve()
+      }
+    })
+
+    # Why there is no curve: no date variable at all, or none of this one.
+    notify_no_dates <- function() {
+      fields <- shiny$isolate(date_choices())
+      detail <- if (!length(fields)) {
+        paste(
+          "This database has no date variable. Fill in collection dates under",
+          "Database › Browse, or create a Date or Year variable under",
+          "Custom Variables."
+        )
+      } else {
+        paste0(
+          "No isolate has a readable \"",
+          field_label(shiny$isolate(date_field())),
+          "\". Pick another date axis under Layout, or add dates under",
+          " Database › Browse."
+        )
+      }
+      shiny$showNotification(
+        shiny$tagList(shiny$tags$b("Nothing to plot."), shiny$br(), detail),
+        duration = 10,
+        type = "warning"
+      )
+    }
 
     # Rebuilt only when the fitted answer itself changes (a new database, a
     # different isolate selection) or on reset, so a deliberate choice of
@@ -897,11 +1009,12 @@ server <- function(
       if (!is.null(pending)) {
         restore_interval(NULL)
       }
+      choices <- allowed_intervals()
       radioGroupButtons(
         ns("epi_interval"),
         "Interval",
-        choices = epi_plot$EPI_INTERVALS,
-        selected = if (isTRUE(pending %in% epi_plot$EPI_INTERVALS)) {
+        choices = choices,
+        selected = if (isTRUE(pending %in% choices)) {
           pending
         } else {
           fitted_interval()
@@ -918,7 +1031,7 @@ server <- function(
       if (is.null(meta) || !length(names(meta))) {
         return(character())
       }
-      setdiff(names(meta), c("isolate", epi_plot$EPI_DATE_FIELD))
+      setdiff(names(meta), c("isolate", date_field()))
     })
 
     # Every column's profile, for the variable picker and the mapping engine.
@@ -1177,7 +1290,6 @@ server <- function(
       anim_playing(FALSE)
       win_start_idx(0L)
       win_end_idx(0L)
-      anim_target_idx(0L)
       # The mapping is reactiveVal state, not an input; the seq goes back to
       # zero with it, which is safe only because no card survives to address an
       # id that will be handed out again.
@@ -1191,6 +1303,12 @@ server <- function(
       shiny$updateDateInput(session, "epi_anno_start", value = d$start)
       shiny$updateDateInput(session, "epi_anno_end", value = d$end)
       text_size_mirror(TEXT_SIZE_DEFAULT)
+      # Back to the axis the data opens on.
+      restore_date_field(first_dated_field(
+        shiny$isolate(viz_metadata()),
+        shiny$isolate(date_choices())
+      ))
+      date_field_rebuild(shiny$isolate(date_field_rebuild()) + 1L)
       refit_interval()
       # For the aspect ratio the default *is* the fit: ASPECT_DEFAULT is only
       # what the slider holds before a curve exists.
@@ -1402,9 +1520,45 @@ server <- function(
       shiny$req(!is.null(meta), nrow(meta) > 0)
       epi_plot$build_epi_data(
         stratified_meta(meta),
-        epi_plot$EPI_DATE_FIELD,
+        date_field(),
         stratify_selected(),
-        input$epi_interval %||% fitted_interval()
+        current_interval()
+      )
+    })
+
+    # How many isolates the curve leaves out for want of a readable date at the
+    # current interval, pinned to the bottom of the left sidebar (setup_ui()).
+    # Live with the interval, so it never describes a curve no longer drawn.
+    output$epi_status_ui <- shiny$renderUI({
+      if (!isTRUE(generated())) {
+        return(NULL)
+      }
+      dropped <- attr(epi_data(), "dropped") %||% 0L
+      if (dropped == 0L) {
+        return(shiny$div(
+          class = "mt-2 small text-success",
+          shiny$icon("circle-check"),
+          " All isolates plotted"
+        ))
+      }
+      tooltip(
+        shiny$div(
+          class = "mt-2 small text-warning",
+          shiny$icon("triangle-exclamation"),
+          sprintf(
+            " %d isolate%s not plotted",
+            dropped,
+            if (dropped == 1L) "" else "s"
+          )
+        ),
+        sprintf(
+          paste(
+            "No \"%s\" readable at this interval",
+            "(a date known only to the year shows by year)."
+          ),
+          field_label(date_field())
+        ),
+        placement = "top"
       )
     })
 
@@ -1442,32 +1596,32 @@ server <- function(
       shiny$updateDateInput(session, "epi_anno_end", value = d$end)
     })
 
-    shiny$observeEvent(
-      session_reset(),
-      {
-        generated(FALSE)
-        reset_epi_settings()
-      },
-      ignoreInit = TRUE
-    )
-
+    # Generate for this engine; a curve withheld for want of dates is kept
+    # asked for, so picking a dated axis afterwards draws it (see the date-axis
+    # observer) rather than leaving the reader on a Generate the tab has locked.
     shiny$observeEvent(generate(), {
       if (!identical(plot_type(), "Epi")) {
         return()
       }
+      draw_curve()
+    })
+
+    # Bin the curve and publish it, or say why there is nothing to draw. Only
+    # called from observeEvent handlers, which already run isolated.
+    draw_curve <- function() {
       meta <- viz_metadata()
       if (is.null(meta) || !nrow(meta)) {
         shiny$showNotification("No isolate metadata to plot.", type = "warning")
-        shinyjs::removeClass(id = "plot_stage", class = "is-loading")
+        end_plot_loading()
         return()
       }
 
       binned <- tryCatch(
         epi_plot$build_epi_data(
           stratified_meta(meta),
-          epi_plot$EPI_DATE_FIELD,
+          date_field(),
           stratify_selected(),
-          input$epi_interval %||% fitted_interval()
+          current_interval()
         ),
         error = function(e) {
           shiny$showNotification(
@@ -1481,45 +1635,23 @@ server <- function(
       if (is.null(binned) || !nrow(binned)) {
         # An empty collection-date column is the common case for a freshly typed
         # database (the field is only ever filled in by hand), so point at where
-        # it gets filled rather than just reporting the curve is empty.
-        shiny$showNotification(
-          shiny$tagList(
-            shiny$tags$b("Nothing to plot."),
-            shiny$br(),
-            paste0(
-              "No isolate has a readable \"",
-              field_label(epi_plot$EPI_DATE_FIELD),
-              "\". Add dates under Database › Browse."
-            )
-          ),
-          duration = 10,
-          type = "warning"
-        )
-        # No plot will render, so the overlay's clearing event never fires —
-        # hide it now rather than leaving the spinner up for 45s.
-        shinyjs::removeClass(id = "plot_stage", class = "is-loading")
+        # dates get filled in, or at another date axis, rather than just
+        # reporting the curve is empty.
+        notify_no_dates()
+        # No plot will render, so the paint that normally ends the loading
+        # overlay and the UI hold never comes — end both now. The click also
+        # hid the prompt, which generated() staying FALSE never re-shows.
+        end_plot_loading()
+        shinyjs::show(id = "viz_prompt")
+        awaiting_dates <<- TRUE
         generated(FALSE)
         return()
       }
 
-      # Don't silently under-report the curve: say how many isolates were left
-      # out for want of a readable date.
-      dropped <- attr(binned, "dropped") %||% 0L
-      if (dropped > 0L) {
-        shiny$showNotification(
-          sprintf(
-            "%d isolate%s excluded: no readable collection date.",
-            dropped,
-            if (dropped == 1L) "" else "s"
-          ),
-          type = "message"
-        )
-      }
+      awaiting_dates <<- FALSE
       generated(TRUE)
-      # Fitted before the plot is published, so the first draw is already at
-      # the aspect this curve calls for rather than the one before it.
       refit_aspect()
-    })
+    }
 
     # --- playback ------------------------------------------------------------
 
@@ -1542,7 +1674,7 @@ server <- function(
     slider_bounds <- function(s, e) {
       bins <- shiny$isolate(epi_bins())
       rng <- shiny$isolate(epi_extent())
-      interval <- shiny$isolate(input$epi_interval %||% fitted_interval())
+      interval <- shiny$isolate(current_interval())
       lo <- bins[s]
       hi <- epi_plot$bin_end_date(bins[e], interval)
       if (!is.na(rng[1])) {
@@ -1595,12 +1727,9 @@ server <- function(
       ))
       shiny$div(
         class = "custom-slider date-slider",
-        # Covered while Play is running (see the anim_playing observer): even
-        # with the re-render gone, the per-tick updateSliderInput still redraws
-        # the ion.rangeSlider handles and rotated tick labels underneath. The
-        # window it would show is already narrated by the on-plot reveal, so the
-        # slider is hidden behind an opaque "Animating…" cover for the duration
-        # rather than left twitching.
+        # Covered while Play is running (see the anim_playing observer): the
+        # window is narrated by the on-plot reveal, and the slider stays where
+        # it was until the run ends.
         id = ns("daterange_slider_wrap"),
         shiny$sliderInput(
           ns("epi_daterange"),
@@ -1609,7 +1738,7 @@ server <- function(
           max = full[2],
           value = win_value,
           step = epi_plot$bin_width_days(
-            input$epi_interval %||% fitted_interval()
+            current_interval()
           ),
           timeFormat = "%Y-%m-%d"
         ),
@@ -1685,45 +1814,250 @@ server <- function(
     shiny$observeEvent(input$epi_step_end_prev, step_end_by(-1L))
     shiny$observeEvent(input$epi_step_end_next, step_end_by(1L))
 
-    # Play freezes the start handle wherever it currently sits, collapses the
-    # window to that single point, and then sweeps the end handle forward to
-    # wherever the end handle was — exactly the Map's own Play (which freezes
-    # its start bin and advances only the end index each tick). A pressed-again
-    # Play just pauses.
+    # Play reveals the window's bins one after another from the start handle to
+    # the end handle. The whole run is prepared once, here, and handed to the
+    # browser (app/js/viz-anim.js), which plays it on its own clock, so no frame
+    # waits on the server and the curve never re-renders mid-run. A
+    # pressed-again Play pauses where the run has got to.
+    #
+    # Wherever every frame shares one layout — the fixed date axis — a run is
+    # just two renders, the window with nothing revealed and fully revealed,
+    # and the browser wipes from one to the other, a continuous sweep rather
+    # than a step per bin; the cumulative lines' end labels, which follow the
+    # newest bin, are drawn by the browser on top. Where the layout moves with
+    # the window (the zoomed axis), every frame is rendered up front and played
+    # as a flipbook.
+
+    # Id of the latest run; the browser's reports name the run they are about.
+    last_run <- 0L
+    # The run the browser is still playing, dropped if playback stops from here.
+    open_run <- NULL
+    # The latest run's first and last bin index.
+    run_window <- NULL
+    # What the latest run was drawn from, its window aside.
+    run_picture <- NULL
+
+    # The curve's inputs with the window taken out: what a run's images show.
+    without_window <- function(p) {
+      p$opts$reveal_from <- NULL
+      p$opts$reveal_to <- NULL
+      p
+    }
+
+    # Sends one playback command to the browser's player.
+    send_anim <- function(cmd, ...) {
+      session$sendCustomMessage(
+        "pt-epi-anim",
+        list(
+          cmd = cmd,
+          output = ns("epi_plot"),
+          stage = ns("plot_stage"),
+          input = ns("anim_event"),
+          run = last_run,
+          ...
+        )
+      )
+    }
+
+    # The curve `p` with bins `from` to `to` revealed, built at its layout.
+    # `label_room` set: built without the end-of-line labels the layout made
+    # room for (the browser draws them), its y axis reaching that far below 0.
+    reveal_frame <- function(p, from, to, label_room = NULL) {
+      opts <- modifyList(p$opts, list(reveal_from = from, reveal_to = to))
+      lay <- epi_plot$epi_layout(
+        p$data,
+        c(
+          opts,
+          list(
+            width_in = epi_plot$EPI_CANVAS_IN,
+            aspect = p$aspect,
+            text_scale = text_scale_percent(p$text_size)
+          )
+        )
+      )
+      drawn <- lay
+      if (!is.null(label_room)) {
+        drawn$end_drawn <- FALSE
+        opts$end_label_room <- label_room
+      }
+      list(
+        plot = epi_plot$build_epi_ggplot(p$data, c(opts, list(layout = drawn))),
+        lay = lay,
+        opts = opts
+      )
+    }
+
+    # The end-of-line labels of a wipe over bins s to e, drawn by the browser so
+    # they glide with the line ends instead of jumping a bin at a time: each
+    # stratum's height in every frame (image fractions from the top, NA where it
+    # has none yet), kept inside the axis room the run holds; its colour, the
+    # text size and the gap to the line end.
+    wipe_labels <- function(p, bins, s, e, lay, geom, room) {
+      cats <- epi_plot$epi_strata_levels(p$data$stratum)
+      y <- lapply(s:e, function(k) {
+        opts <- modifyList(
+          p$opts,
+          list(reveal_from = bins[s], reveal_to = bins[k], end_label_room = room)
+        )
+        ends <- epi_plot$epi_end_labels(p$data, opts, lay)$positions
+        at <- ends$y_label[match(cats, ends$stratum)]
+        I(geom$panel_y[1] + (geom$y_range[2] - at) / diff(geom$y_range) * diff(geom$panel_y))
+      })
+      day_frac <- diff(geom$panel) / diff(geom$x_range)
+      list(
+        text = I(cats),
+        colour = I(unname(geom$colour_of(cats))),
+        y = y,
+        size_px = lay$end_pt / 72 * geom$res,
+        gap = epi_plot$EPI_LABEL_GAP_IN / lay$day_in * day_frac
+      )
+    }
+
+    # Renders what one run of bins s to e plays: for a wipe the first and the
+    # last frame and where each bin ends across them (fractions of the image
+    # width), for a flipbook one image per bin.
+    prepare_run <- function(p, bins, s, e) {
+      if (isTRUE(p$opts$fixed_axis)) {
+        files <- c(tempfile(fileext = ".png"), tempfile(fileext = ".png"))
+        # Cumulative lines with their end labels: the images leave the labels
+        # out and share the axis the last frame's labels need.
+        full <- reveal_frame(p, bins[s], bins[e])
+        room <- if (isTRUE(full$lay$end_drawn)) {
+          epi_plot$epi_end_labels(p$data, full$opts, full$lay)$bottom_room
+        }
+        if (!is.null(room)) {
+          full <- reveal_frame(p, bins[s], bins[e], label_room = room)
+        }
+        # The run opens on its first bin alone, as the old stepped Play did. A
+        # window revealing nothing at all would also drop the legend keys the
+        # moving average and cumulative lines add, and shift the layout.
+        first <- reveal_frame(p, bins[s], bins[s], label_room = room)
+        geom <- render_canvas_png_panel(
+          first$plot,
+          files[1],
+          first$lay$width_in,
+          first$lay$height_in
+        )
+        render_canvas_png(full$plot, files[2], full$lay$width_in, full$lay$height_in)
+        # A bin's bars run from its start to its start plus its calendar width,
+        # so the wipe stops at every bin's start and the last bin's end. It
+        # starts at the first bin's start although that bin's bars are in both
+        # images: the cumulative and moving-average lines begin inside it.
+        edges <- as.numeric(c(
+          bins[s:e],
+          bins[e] + epi_plot$exact_bin_widths(bins[e], p$opts$interval)
+        ))
+        frac <- geom$panel[1] +
+          (edges - geom$x_range[1]) / diff(geom$x_range) * diff(geom$panel)
+        return(list(
+          kind = "wipe",
+          urls = serve_images(session, "epi_anim", files),
+          edges = frac,
+          labels = if (!is.null(room)) wipe_labels(p, bins, s, e, full$lay, geom, room)
+        ))
+      }
+      # Named here, not in the workers: forked processes share one random
+      # state and would pick the same temporary names.
+      files <- vapply(s:e, function(k) tempfile(fileext = ".png"), character(1))
+      render_frames(
+        seq_along(files),
+        function(i) {
+          frame <- reveal_frame(p, bins[s], bins[s + i - 1L])
+          render_canvas_png(frame$plot, files[i], frame$lay$width_in, frame$lay$height_in)
+          files[i]
+        },
+        progress = function(done) send_anim("progress", value = done)
+      )
+      list(kind = "frames", urls = serve_images(session, "epi_anim", files))
+    }
+
     shiny$observeEvent(input$epi_play, {
       if (isTRUE(anim_playing())) {
+        open_run <<- NULL
+        send_anim("pause")
         anim_playing(FALSE)
         return(invisible(NULL))
       }
+      p <- shiny$isolate(plot_inputs())
       bins <- shiny$isolate(epi_bins())
-      shiny$req(length(bins) >= 2)
+      shiny$req(p, length(bins) >= 2)
       s <- resolve_idx(shiny$isolate(win_start_idx()), bins, 1L)
       e <- resolve_idx(shiny$isolate(win_end_idx()), bins, length(bins))
       shiny$req(e > s)
-      anim_target_idx(e)
-      win_start_idx(s)
-      win_end_idx(s)
-      shiny$updateSliderInput(
-        session,
-        "epi_daterange",
-        value = slider_bounds(s, s)
+      last_run <<- last_run + 1L
+      send_anim("prepare")
+      run <- tryCatch(prepare_run(p, bins, s, e), error = function(err) err)
+      if (inherits(run, "error")) {
+        send_anim("abort")
+        shiny$showNotification(
+          paste("The animation could not be prepared:", conditionMessage(run)),
+          type = "error"
+        )
+        return(invisible(NULL))
+      }
+      run_window <<- c(s, e)
+      run_picture <<- without_window(p)
+      open_run <<- last_run
+      send_anim(
+        "play",
+        kind = run$kind,
+        urls = I(run$urls),
+        # A flipbook has no wipe stops.
+        edges = if (!is.null(run$edges)) I(run$edges),
+        labels = run$labels,
+        step_ms = STEP_MS
       )
       anim_playing(TRUE)
     })
 
+    # The browser's report that a run ended: played to the end, or stopped by
+    # Pause at a bin. The window takes the bin it stopped at, and the browser
+    # keeps its last frame up until the curve has re-rendered to match.
+    shiny$observeEvent(input$anim_event, {
+      ev <- input$anim_event
+      if (!identical(as.integer(ev$run), last_run) || is.null(run_window)) {
+        return(invisible(NULL))
+      }
+      open_run <<- NULL
+      anim_playing(FALSE)
+      s <- run_window[1]
+      e <- run_window[2]
+      k <- min(max(s + as.integer(ev$bins %||% 0L) - 1L, s), e)
+      moved <- k != resolve_idx(shiny$isolate(win_end_idx()), shiny$isolate(epi_bins()), e)
+      if (moved) {
+        win_start_idx(s)
+        win_end_idx(k)
+        shiny$updateSliderInput(session, "epi_daterange", value = slider_bounds(s, k))
+      }
+      send_anim("release", wait = moved)
+    })
+
+    # A change to anything the curve is drawn from but its window ends the run:
+    # the browser is playing images of the curve as it was.
+    shiny$observeEvent(plot_inputs(), {
+      if (isTRUE(anim_playing()) && !identical(without_window(plot_inputs()), run_picture)) {
+        anim_playing(FALSE)
+      }
+    })
+
     shiny$observeEvent(anim_playing(), {
       playing <- isTRUE(anim_playing())
+      # Stopped from here (a new bin set, a reset, a changed curve): drop the
+      # run the browser is still playing.
+      if (!playing && !is.null(open_run)) {
+        open_run <<- NULL
+        send_anim("abort")
+      }
       shiny$updateActionButton(
         session,
         "epi_play",
         label = if (playing) "Pause" else "Play",
         icon = shiny$icon(if (playing) "pause" else "play")
       )
-      # Lock every other Time control for the duration of playback: a manual
-      # drag, step, interval switch or axis-zoom toggle mid-run is either
-      # indistinguishable server-side from a tick or rebinds the very bins the
-      # loop is walking, both of which race the animation into buggy behaviour.
-      # Play itself stays live so it can pause.
+      # Lock every other Time control for the duration of playback: a drag,
+      # step, interval switch or axis-zoom toggle mid-run would redraw or rebin
+      # the curve the browser is playing images of. Play itself stays live so
+      # it can pause.
       shinyjs::toggleState("epi_daterange", condition = !playing)
       shinyjs::toggleState("epi_step_start_prev", condition = !playing)
       shinyjs::toggleState("epi_step_start_next", condition = !playing)
@@ -1739,36 +2073,6 @@ server <- function(
       )
     })
 
-    # The tick loop. Mirrors the guarded observe() + invalidateLater() pattern
-    # the Map's animation and typing.R's progress poll already use. Stops (does
-    # not reschedule) once the target is reached, and goes dormant while
-    # another engine is showing — navset_hidden only hides a panel with CSS, it
-    # does not suspend a running observe().
-    shiny$observe({
-      if (!isTRUE(anim_playing())) {
-        return(NULL)
-      }
-      if (!identical(plot_type(), "Epi")) {
-        return(NULL)
-      }
-      bins <- shiny$isolate(epi_bins())
-      cur <- shiny$isolate(win_end_idx())
-      target <- shiny$isolate(anim_target_idx())
-      if (!length(bins) || target > length(bins) || cur >= target) {
-        anim_playing(FALSE)
-        return(NULL)
-      }
-      nxt <- cur + 1L
-      win_end_idx(nxt)
-      s <- shiny$isolate(win_start_idx())
-      shiny$updateSliderInput(
-        session,
-        "epi_daterange",
-        value = slider_bounds(s, nxt)
-      )
-      shiny$invalidateLater(STEP_MS, session)
-    })
-
     # --- plot ----------------------------------------------------------------
 
     # Every option the curve is drawn with except its layout. Read by both the
@@ -1782,7 +2086,11 @@ server <- function(
             CUMULATIVE_COLOR_DEFAULT,
           background = input$epi_background_color %||% BACKGROUND_DEFAULT,
           text_color = input$epi_text_color %||% TEXT_COLOR_DEFAULT,
-          interval = input$epi_interval %||% fitted_interval(),
+          interval = current_interval(),
+          # The default axis keeps its wording; any other names its variable.
+          x_title = if (!identical(date_field(), epi_plot$EPI_DATE_FIELD)) {
+            field_label(date_field())
+          },
           square = square_for(),
           fixed_axis = !isTRUE(input$epi_zoom_axis),
           label_ends = isTRUE(input$epi_label_ends),
@@ -1801,47 +2109,81 @@ server <- function(
       )
     }
 
-    # The curve's canvas and every size on it, solved once for the binned data
-    # (see epi_plot$epi_layout()). The canvas is a physical size, never the
-    # width the browser reports, so the preview, the export and a saved
-    # Analysis are one drawing.
-    epi_layout <- shiny$reactive({
-      # Which Generate this is the answer to. Everything the plot is built
-      # from is value-driven, so a Generate that changes nothing invalidates
-      # nothing — re-confirming the same isolate set applies the same metadata
-      # and the same selection — and the loading overlay comes down on the
-      # plot's own value event. Without a dependency here no plot is drawn
-      # and the spinner runs to its client-side safety timeout over a picture
-      # that was already correct. Pressing Generate is an explicit request for
-      # the plot, so it draws one.
-      generate()
+    # Everything the curve is drawn from, resolved: the binned data, every
+    # drawing option, and the aspect and text size it is laid out at.
+    plot_source <- shiny$reactive({
       binned <- epi_data()
       shiny$req(nrow(binned) > 0)
+      list(
+        generation = generate(),
+        data = binned,
+        opts = plot_opts(),
+        # NULL while the aspect follows the fit: the layout then fits it itself,
+        # so a curve whose fit changes is drawn once, at the new fit, rather
+        # than first at the old ratio and again once the slider has caught up.
+        aspect = if (isTRUE(aspect_follows_fit())) NULL else aspect_mirror(),
+        text_size = text_size_mirror()
+      )
+    })
+
+    # The curve's inputs as last published, republished only when they differ
+    # from what was drawn.
+    #
+    # Built straight from the controls, one Generate drew the curve up to four
+    # times: the interval, date-axis and date-range controls are renderUI
+    # output, and each one mounting reports its value back in a flush of its
+    # own, re-running date_field(), current_interval() or the window - each to
+    # the same answer, each a full redraw. Settled and value-compared, as the
+    # AMR's and the Tree's `plot_inputs` are, no echo can redraw it.
+    #
+    # `generation` keeps a Generate that changes nothing visible: the loading
+    # overlay comes down on the plot's value event, so a re-confirmed identical
+    # selection must still draw. priority: the barrier settles before outputs
+    # are recalculated in the same flush.
+    plot_inputs <- shiny$reactiveVal(NULL)
+    settled_source <- shiny$debounce(plot_source, PLOT_SETTLE_MS)
+    shiny$observe(
+      {
+        current <- settled_source()
+        shiny$req(current)
+        if (!identical(shiny$isolate(plot_inputs()), current)) {
+          plot_inputs(current)
+        }
+      },
+      priority = 100
+    )
+
+    # The curve's canvas and every size on it, solved once for the published
+    # inputs (see epi_plot$epi_layout()). The canvas is a physical size, never
+    # the width the browser reports, so the preview, the export and a saved
+    # Analysis are one drawing.
+    epi_layout <- shiny$reactive({
+      p <- shiny$req(plot_inputs())
       epi_plot$epi_layout(
-        binned,
+        p$data,
         c(
-          plot_opts(),
+          p$opts,
           list(
             width_in = epi_plot$EPI_CANVAS_IN,
-            aspect = aspect_mirror(),
-            text_scale = text_scale_percent(text_size_mirror())
+            aspect = p$aspect,
+            text_scale = text_scale_percent(p$text_size)
           )
         )
       )
     })
 
-    # Rebuilt live as the controls change; the binning above is what re-runs
-    # when a data control moves, this only redraws.
+    # The curve, built from the barrier's inputs and nothing else.
     epi_ggplot <- shiny$reactive({
-      lay <- epi_layout()
-      epi_plot$build_epi_ggplot(epi_data(), c(plot_opts(), list(layout = lay)))
+      p <- shiny$req(plot_inputs())
+      epi_plot$build_epi_ggplot(p$data, c(p$opts, list(layout = epi_layout())))
     })
 
-    # Keep a fitted aspect fitted as the curve changes shape — an annotation
-    # that needs another lane, a mapping whose lines need labelling — until the
-    # reader has set a ratio of their own. Ahead of the render (priority), so a
-    # changed fit is drawn once rather than at the old ratio first.
-    shiny$observe(priority = 10, {
+    # Keep the slider on the fitted ratio while the aspect follows the fit, as
+    # the curve changes shape — an annotation that needs another lane, a
+    # mapping whose lines need labelling. The curve itself already took the fit
+    # (see plot_source); this only shows it, so the slider's echo redraws
+    # nothing.
+    shiny$observe({
       shiny$req(aspect_follows_fit())
       fitted <- tryCatch(epi_layout()$fitted_aspect, error = function(e) NULL)
       shiny$req(fitted)
@@ -1887,28 +2229,18 @@ server <- function(
         )
       )
 
-      loading <- shiny$div(
-        class = "viz-loading",
-        shiny$div(
-          class = "spinner-custom viz-spinner-dark",
-          waiter::spin_flower(),
-          shiny$tags$h5("Generating plot …", class = "viz-loading_text")
-        )
-      )
+      loading <- plot_loading_overlay()
 
       shiny$div(
-        # `is-zoom` is re-applied on every (re)mount from the current control
-        # value via isolate(), so toggling it never re-renders the plot; live
-        # toggles are the observer's job. radioGroupButtons round-trips its
-        # choiceValues as the strings "FALSE"/"TRUE", which as.logical() reads.
-        class = paste(
-          "viz-plot-stage epi-stage",
-          if (isTRUE(as.logical(shiny$isolate(input$zoom_view)))) "is-zoom"
-        ),
+        class = "viz-plot-stage epi-stage",
         id = ns("plot_stage"),
+        # What app/js/plot-reveal.js waits on before it ends the loading
+        # overlay and the UI hold Generate put up.
+        `data-pt-output` = ns("epi_plot"),
+        `data-pt-reveal` = "image",
         prompt,
         loading,
-        shiny$plotOutput(ns("epi_plot"), height = "auto")
+        zoom_viewport(shiny$plotOutput(ns("epi_plot"), height = "auto"))
       )
     })
 
@@ -1940,21 +2272,6 @@ server <- function(
         )
       },
       deleteFile = TRUE
-    )
-
-    # Full ⇄ Zoomed display mode. Purely toggles the .is-zoom class on the
-    # mounted stage — the image is not re-rendered. ignoreInit: the initial
-    # state is already stamped on the stage div by renderUI's isolate() read.
-    shiny$observeEvent(
-      input$zoom_view,
-      {
-        shinyjs::toggleClass(
-          id = "plot_stage",
-          class = "is-zoom",
-          condition = isTRUE(as.logical(input$zoom_view))
-        )
-      },
-      ignoreInit = TRUE
     )
 
     # ---- Export contract ----------------------------------------------------
@@ -2070,6 +2387,11 @@ server <- function(
       if (!is.null(vals$epi_interval)) {
         restore_interval(vals$epi_interval)
         interval_rebuild(shiny$isolate(interval_rebuild()) + 1L)
+      }
+      # The date axis likewise: its picker is renderUI output.
+      if (is.character(vals$epi_date_field) && nzchar(vals$epi_date_field)) {
+        restore_date_field(vals$epi_date_field)
+        date_field_rebuild(shiny$isolate(date_field_rebuild()) + 1L)
       }
 
       # The mapping is written straight into its reactiveVal — no rebuild

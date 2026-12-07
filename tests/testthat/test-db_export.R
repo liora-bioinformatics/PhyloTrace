@@ -16,6 +16,7 @@ box::use(
     db_export[export_preview, export_database, exportable_custom_fields],
   app / logic / provenance[store_provenance],
   app / logic / db_compat[check_import_compatibility],
+  app / logic / geocode_cache[read_geocodes, write_geocodes],
 )
 
 fixture <- function(dir, ...) {
@@ -48,6 +49,25 @@ test_that("export_preview counts the subset without writing anything", {
     c("isolate", "organism", "sample_collection_date")
   )
   expect_identical(list.files(dir), before)
+})
+
+test_that("export refuses to replace its own source or write into a folder", {
+  dir <- local_tempdir()
+  src <- fixture(dir)
+  size <- file.size(src)
+
+  expect_error(export_database(src, src, "A"), "cannot replace the database")
+  expect_error(
+    export_database(src, file.path(dir, ".", "source.db"), "A"),
+    "cannot replace the database"
+  )
+  link <- file.path(dir, "link.db")
+  file.symlink(src, link)
+  expect_error(export_database(src, link, "A"), "cannot replace the database")
+  folder <- file.path(dir, "folder.db")
+  dir.create(folder)
+  expect_error(export_database(src, folder, "A"), "is a folder")
+  expect_identical(file.size(src), size)
 })
 
 test_that("export carries the scheme reference and prunes to used alleles", {
@@ -319,4 +339,39 @@ test_that("an export carries the provenance of the isolates it contains", {
   # Only the exported isolate's row travels, exactly like its results.
   expect_identical(rows$isolate, "A")
   expect_identical(rows$genome_digest, "digestA")
+})
+
+test_that("geocoded places travel with exported metadata only", {
+  dir <- local_tempdir()
+  src <- fixture(dir)
+  write_geocodes(src, data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4))
+
+  with_meta <- file.path(dir, "with.db")
+  export_database(src, with_meta, "A", "sample_collection_date")
+  expect_identical(read_geocodes(with_meta)$place, "Berlin, Germany")
+
+  without <- file.path(dir, "without.db")
+  export_database(src, without, "A", include_metadata = FALSE)
+  expect_identical(nrow(read_geocodes(without)), 0L)
+})
+
+test_that("provenance claims about left-out results are cleared in the export", {
+  dir <- local_tempdir()
+  src <- fixture(dir)
+  seed_results(src, "A")
+  store_provenance(src, "A", list(
+    genome_digest = "d",
+    cla_status = "known",
+    amr_status = "done"
+  ))
+  dest <- file.path(dir, "out.db")
+
+  export_database(src, dest, "A", include_classical = FALSE, include_amr = TRUE)
+
+  row <- qdf(dest, "SELECT genome_digest, cla_status, amr_status FROM typing_provenance")
+  expect_identical(row$genome_digest, "d")
+  expect_true(is.na(row$cla_status))
+  expect_identical(row$amr_status, "done")
+  # The source keeps its own record.
+  expect_identical(q1(src, "SELECT cla_status FROM typing_provenance"), "known")
 })

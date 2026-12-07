@@ -1303,15 +1303,15 @@ test_that("the legend is planned against the height it is drawn into", {
   )
   many <- amr_plot$amr_auto_layout(
     100, 40,
-    block_titles = paste0("Class-", 1:80)
+    block_titles = paste0("Class-", 1:300)
   )
   expect_equal(unname(few$legend_keys[["class:blocks"]]), 2L)
-  expect_lt(unname(many$legend_keys[["class:blocks"]]), 80L)
+  expect_lt(unname(many$legend_keys[["class:blocks"]]), 300L)
   expect_gte(many$fontsize_legend, impl$AMR_LEGEND_MIN_PT)
 
   tall <- amr_plot$amr_auto_layout(
     100, 40,
-    block_titles = paste0("Class-", 1:80),
+    block_titles = paste0("Class-", 1:300),
     aspect = 6
   )
   expect_gte(
@@ -1363,8 +1363,12 @@ test_that("the element-type row is fitted to its panel, not to a class block", {
     element_cols = c(219L, 8L, 17L),
     aspect = 0.65
   )
-  expect_gt(fit$fontsize_element, fit$fontsize_title)
-  expect_gte(fit$fontsize_element, impl$AMR_ELEMENT_MIN_PT)
+  # "Virulence" under eight columns leans into the room "Stress" leaves, so
+  # the row stays flat and legible rather than turning (rules T6/T7 in
+  # docs/figure-text-rules.md: shrink before rotating, and a panel title may
+  # sit under a group title where its own room forces it).
+  expect_identical(fit$element_rot, 0)
+  expect_gte(fit$fontsize_element, impl$AMR_ELEMENT_MIN_PT + 1)
   expect_true(fit$elements_legible)
 })
 
@@ -1454,6 +1458,9 @@ test_that("a mapped strip is drawn as wide as the body the fit took it from", {
     as.numeric(convertWidth(anno$anno@width, "in")),
     impl$AMR_STRIP_IN
   )
+  # The fit's own width, where it hands one in.
+  wide <- impl$.row_annotation(mat, layers, "#000000", legend_gp, list(strip_in = 0.3))
+  expect_equal(as.numeric(convertWidth(wide$anno@width, "in")), 0.3)
 
   # And its name is set to that width rather than to the legend's size, and
   # goes off entirely where the width will not carry the floor - the legend it
@@ -1552,10 +1559,11 @@ test_that("the heatmap legend shrinks for its width as well as its height", {
     cols = setNames(rep("#000000", 3), c("a", strrep("Macrolide/", 6), "b")),
     n = 3L
   ))
-  args <- list(n_rows = 40, n_cols = 20, legend_guides = guides)
+  args <- list(n_rows = 40, n_cols = 50, legend_guides = guides)
   wide <- do.call(amr_plot$amr_auto_layout, c(args, list(width_in = 30)))
-  # Nine inches with the isolate names beside the matrix leave the column too
-  # narrow for that name at any legible size: the floor, not the design size.
+  # Fifty gene columns at their 100% width and the isolate names leave nine
+  # inches no room for that name at any legible size: the floor, not the
+  # design size.
   narrow <- do.call(
     amr_plot$amr_auto_layout,
     c(args, list(width_in = 9, show_row_names = TRUE))
@@ -1811,7 +1819,9 @@ test_that("the canvas grows sideways for gene names it can set legibly", {
   )
 })
 
-test_that("a bigger text size widens the columns the gene names are set in", {
+test_that("without a fitted height the text size does not grow the canvas", {
+  # The preview is scaled to its frame: a page that doubled with the text
+  # would draw every label at the same share of the figure as before.
   fit_at <- function(k) {
     w <- amr_plot$amr_canvas_width_in(96, text_scale = k)
     list(w = w, fit = amr_plot$amr_auto_layout(990, 96, width_in = w, text_scale = k))
@@ -1819,17 +1829,98 @@ test_that("a bigger text size widens the columns the gene names are set in", {
   small <- fit_at(0.6)
   base <- fit_at(1)
   big <- fit_at(2)
-  expect_gt(big$w, amr_plot$AMR_CANVAS_IN * viz_fit$CANVAS_MAX_FACTOR)
-  expect_gt(big$fit$fontsize_col, base$fit$fontsize_col * 1.8)
-  expect_lt(small$w, base$w)
-  # Smaller text narrows the page, but not past names legible at the floor.
+  expect_equal(small$w, base$w)
+  expect_equal(big$w, base$w)
+  # A gene name is capped by its column, so a bigger size cannot pass it, and
+  # never comes out smaller for asking for bigger text.
+  expect_gte(big$fit$fontsize_col, base$fit$fontsize_col)
   expect_true(small$fit$cols_legible)
   expect_gte(small$fit$fontsize_col, viz_fit$MIN_PRINT_PT)
+})
+
+test_that("a bigger text size widens a tall page's columns up to the stage's shape", {
+  base <- amr_plot$amr_canvas_width_in(100)
+  # Without a height (a ratio the reader set) the columns keep their width.
+  expect_equal(amr_plot$amr_canvas_width_in(100, text_scale = 2), base)
+  # A page far taller than the stage widens as far as the text size asks...
+  tall <- amr_plot$amr_canvas_width_in(40, text_scale = 2, height_in = 45)
+  expect_gt(tall, amr_plot$amr_canvas_width_in(40) * 1.8)
+  # ...and one only a little taller stops where it reaches the stage's shape.
+  capped <- amr_plot$amr_canvas_width_in(100, text_scale = 2, height_in = 28)
+  expect_gt(capped, base)
+  expect_equal(capped, 28 / viz_fit$STAGE_ASPECT, tolerance = 0.02)
+  # A page already flatter than the stage is limited by its width: no gain.
+  expect_equal(
+    amr_plot$amr_canvas_width_in(50, text_scale = 2, height_in = 7),
+    amr_plot$amr_canvas_width_in(50)
+  )
+  # Smaller text never narrows the page, which would only scale it back up.
+  expect_equal(
+    amr_plot$amr_canvas_width_in(40, text_scale = 0.6, height_in = 45),
+    amr_plot$amr_canvas_width_in(40)
+  )
   # Names switched off are not text, so the size does not widen for them.
   expect_equal(
-    amr_plot$amr_canvas_width_in(96, show_col_names = FALSE, text_scale = 2),
-    amr_plot$amr_canvas_width_in(96, show_col_names = FALSE)
+    amr_plot$amr_canvas_width_in(40, FALSE, text_scale = 2, height_in = 45),
+    amr_plot$amr_canvas_width_in(40, FALSE)
   )
+})
+
+test_that("mapped strips widen with the text size, and the canvas only by that", {
+  base_w <- amr_plot$amr_canvas_width_in(45, n_strips = 3L)
+  big_w <- amr_plot$amr_canvas_width_in(45, n_strips = 3L, text_scale = 2)
+  expect_equal(big_w - base_w, 3 * impl$AMR_STRIP_IN, tolerance = 0.02)
+  base <- amr_plot$amr_auto_layout(1000, 45, width_in = base_w, n_strips = 3L, aspect = 2)
+  big <- amr_plot$amr_auto_layout(
+    1000, 45,
+    width_in = big_w, n_strips = 3L, aspect = 2, text_scale = 2
+  )
+  expect_equal(big$strip_in, 2 * base$strip_in)
+  expect_gt(big$fontsize_anno, base$fontsize_anno * 1.8)
+  # The strips' gain is the canvas's, not the gene columns'.
+  expect_equal(big$cell_width_in, base$cell_width_in, tolerance = 0.03)
+})
+
+test_that("a legend longer than the page wraps into columns before it shrinks", {
+  tiers <- c("Absent", "Partial", "Strong", "Perfect")
+  guide <- function(kind, title, keys) {
+    list(
+      id = paste0(kind, ":", title), kind = kind, title = title,
+      cols = setNames(rep("#000000", length(keys)), keys), n = length(keys)
+    )
+  }
+  guides <- c(
+    lapply(c("Resistance", "Virulence", "Stress"), function(t) {
+      guide("fill", paste(t, "gene call"), tiers)
+    }),
+    list(
+      guide("strip", "Year", as.character(2002:2020)),
+      guide("strip", "Country", c("AT", "CZ", "DK", "FR", "IT", "SE")),
+      guide("strip", "Source", c("dairy", "fish", "meat", "vegetable"))
+    )
+  )
+  args <- list(
+    1000, 45,
+    width_in = amr_plot$amr_canvas_width_in(45, n_strips = 3L),
+    n_strips = 3L, aspect = 0.8, legend_guides = guides
+  )
+  fit <- do.call(amr_plot$amr_auto_layout, args)
+  one_col <- impl$.legend_width_in(guides, list(ncol = fit$legend_ncol), fit$fontsize_legend)
+  expect_gt(fit$fontsize_legend, impl$AMR_LEGEND_MIN_PT + 2)
+  expect_gt(fit$legend_width_in, one_col)
+  # Every key, up to the cap a mapped variable is held to anyway.
+  want <- pmin(vapply(guides, function(g) g$n, integer(1)), viz_legend$LEGEND_FULL_MAX)
+  expect_true(all(fit$legend_keys >= want))
+  args$aspect <- 3
+  tall <- do.call(amr_plot$amr_auto_layout, args)
+  big <- do.call(amr_plot$amr_auto_layout, c(args, list(text_scale = 1.5)))
+  expect_gt(big$fontsize_legend, tall$fontsize_legend)
+})
+
+test_that(".wrap_columns starts a column where the next guide does not fit", {
+  expect_equal(impl$.wrap_columns(c(5, 5, 5), 10), 2L)
+  expect_equal(impl$.wrap_columns(c(5, 5), 10), 1L)
+  expect_equal(impl$.wrap_columns(c(12), 10), 1L)
 })
 
 test_that("text size moves every label's ceiling and none past its room", {
@@ -1968,4 +2059,126 @@ test_that("the element types open on as many panels as fit under the gene cap", 
   twice <- rbind(screen(60, 0, 50), screen(60, 0, 50))
   expect_identical(capped(twice), c("AMR", "STRESS"))
   expect_identical(capped(screen(60, 0, 50), cap = 200), every)
+})
+
+test_that("an element label leans into the room its neighbours leave", {
+  titles <- c("Resistance", "Virulence", "Stress")
+  cols <- c(4, 22, 19)
+  # One narrow panel no longer sets every label on the page at its own size.
+  own_panel <- 72 * 6 * 4 / 45 * impl$AMR_TITLE_FILL /
+    viz_fit$text_width_in("Resistance", 72)
+  lean <- impl$.element_fontsize(titles, cols, 6, 30, left_in = 1)
+  expect_gt(lean, own_panel * 1.5)
+  # Still no two neighbours overlap at the size it returns.
+  widths <- 6 * cols / sum(cols)
+  centres <- cumsum(widths) - widths / 2
+  half <- vapply(titles, viz_fit$text_width_in, numeric(1), pt = lean) / 2
+  expect_true(all(diff(centres) >= half[-1] + half[-3]))
+  # The cap still binds, and the band to the left is what the first label uses.
+  expect_equal(impl$.element_fontsize(titles, cols, 6, 8, left_in = 1), 8)
+  expect_lt(
+    impl$.element_fontsize(titles, cols, 6, 30, left_in = 0),
+    lean
+  )
+})
+
+# A short screen shaped like S. capitis: long isolate names, three mapped strips
+# and a legend longer than the page is tall.
+capitis_like <- function(text_scale = 1) {
+  # The canvas the view opens it on, widened by the strips' gain above 100%.
+  width_in <- amr_plot$amr_canvas_width_in(12, n_strips = 3L, text_scale = text_scale)
+  tiers <- c("Absent", "Partial", "Strong", "Perfect")
+  guide <- function(kind, title, keys) {
+    list(
+      id = paste0(kind, ":", title), kind = kind, title = title,
+      cols = setNames(rep("#000000", length(keys)), keys), n = length(keys)
+    )
+  }
+  guides <- c(
+    lapply(c("Resistance", "Virulence", "Stress"), function(t) {
+      guide("fill", paste(t, "gene call"), tiers)
+    }),
+    list(
+      guide("strip", "Sub Compartment", c("composite dishes", "dairy", "fish", "meat", "veg")),
+      guide("strip", "Year", as.character(2003:2016)),
+      guide("strip", "Country", c("Austria", "Czechia", "Denmark", "France", "Italy", "Sweden"))
+    )
+  )
+  amr_plot$amr_auto_layout(
+    22, 12,
+    width_in = width_in,
+    show_row_names = TRUE,
+    row_label_chars = 35,
+    row_label_text = "GCA_003040555.1_ASM304055v1_genomic",
+    element_titles = c("Resistance", "Virulence", "Stress"),
+    element_cols = c(8L, 1L, 3L),
+    n_strips = 3L,
+    aspect = 0.65,
+    text_scale = text_scale,
+    legend_guides = guides
+  )
+}
+
+test_that("the body is what the strips, names, legend and padding leave", {
+  fit <- capitis_like()
+  share <- 9 * impl$AMR_BODY_FRAC - 3 * impl$AMR_STRIP_IN
+  # The isolate names and a wrapped legend take more than a 62% share leaves.
+  expect_lt(fit$body_width_in, share)
+  # Solved against the body it predicts, to within the passes' tolerance.
+  expect_equal(fit$cell_width_in * 12, fit$body_width_in, tolerance = 0.05)
+  # Every key, wrapped beside the matrix rather than trimmed at the floor.
+  expect_true(all(fit$legend_keys >= pmin(c(4, 4, 4, 5, 14, 6), 18L)))
+  expect_gt(fit$fontsize_legend, impl$AMR_LEGEND_MIN_PT + 1)
+  # A tall screen without names leaves the body more than the share.
+  tall <- amr_plot$amr_auto_layout(1000, 40, width_in = 12)
+  expect_gt(tall$body_width_in, 12 * impl$AMR_BODY_FRAC)
+})
+
+test_that("the legend's height runs to the page foot, not the body's", {
+  fit <- capitis_like()
+  expect_gt(fit$legend_height_in, 22 * fit$row_pitch_in + fit$col_label_in - 1e-6)
+})
+
+test_that("a bigger text size shrinks no label on a page that does not grow", {
+  base <- capitis_like()
+  big <- capitis_like(text_scale = 2)
+  expect_gte(big$fontsize_legend, base$fontsize_legend)
+  expect_gte(big$fontsize_col, base$fontsize_col - 0.2)
+  expect_gte(big$fontsize_row, base$fontsize_row - 0.2)
+  expect_gte(sum(big$legend_keys), sum(base$legend_keys))
+})
+
+test_that(".fold_credit plans the keys a folded drawing holds", {
+  demand <- c(a = 4L, b = 15L, c = 14L, d = 6L)
+  plain <- viz_legend$legend_plan(demand, 30L, full_max = demand, max_rows_cap = 40L)
+  credited <- impl$.fold_credit(demand, 30L, demand, 40L)
+  expect_lt(sum(plain$keys), sum(demand))
+  expect_gt(sum(credited$keys), sum(plain$keys))
+  expect_lte(credited$rows, 30L)
+  expect_identical(credited$room, 30L)
+  # Nothing to credit where every key already fits.
+  roomy <- impl$.fold_credit(demand, 200L, demand, 40L)
+  expect_identical(roomy$keys, viz_legend$legend_plan(demand, 200L, demand, 40L)$keys)
+})
+
+test_that("a trimmed guide is measured by the keys it shows", {
+  levels <- c(paste0("L", 1:20), strrep("Very long rare level ", 4))
+  g <- list(
+    id = "strip:X", kind = "strip", title = "X",
+    cols = setNames(rep("#000000", 21), levels),
+    values = c(rep(paste0("L", 1:20), 5), levels[[21]]),
+    n = 21L
+  )
+  all_keys <- impl$.legend_width_in(list(g), list(keys = c("strip:X" = 21L)), 9)
+  shown <- impl$.legend_width_in(list(g), list(keys = c("strip:X" = 6L)), 9)
+  expect_lt(shown, all_keys)
+  # Guides planned from an estimate still reserve a key's width.
+  est <- impl$.estimated_guides(NULL, "Resistance", 0L)
+  expect_gt(impl$.legend_width_in(est, list(), 9), 0.5)
+})
+
+test_that("folded key columns are spaced for the export device's wider type", {
+  long <- "Lincosamide/Macrolide/Streptogramin"
+  expect_gt(impl$.key_gap_in(long, 18), impl$AMR_LEGEND_COL_GAP_MM / 25.4 + 0.1)
+  expect_equal(impl$.key_gap_in(character(0), 9), impl$AMR_LEGEND_COL_GAP_MM / 25.4)
 })

@@ -1,11 +1,27 @@
 import "./busy-shield";
+import "./delayed-busy";
 import "./dt-column-sizing";
 import "./dt-column-visibility";
+import "./dt-filter-exact";
+import "./dt-filter-popup";
+import "./dt-filter-scope";
+import "./dt-grid-patch";
 import "./dt-visibility-resync";
+import "./file-browser";
+import "./plot-reveal";
 import "./report-issue";
+import "./virtual-select-count-label";
 import "./virtual-select-popup-confirm";
 import "./virtual-select-popup-refresh";
+import "./viz-anim";
+import "./viz-plot-zoom";
 import "./viz-scale-swatch";
+import "./viz-tab-strip";
+
+export { attachColumnWidths } from "./dt-column-widths";
+export { attachGridWindow, createAllRows } from "./dt-grid-window";
+export { attachRowDrag } from "./dt-row-drag";
+export { attachSheet } from "./dt-sheet";
 
 /**
  * Determines whether an input element is exempt from character set sanitization.
@@ -37,12 +53,6 @@ document.addEventListener("input", function (event) {
   if (!regex.test(el.value)) {
     el.value = el.value.replace(/[^a-zA-Z0-9_-]/g, "");
   }
-});
-
-// Converts single-click interactions into double-clicks to enable immediate cell editing in DataTables.
-$(document).on("click", ".edit-table table.dataTable tbody td", function (e) {
-  if (e.target !== this) return; // Ignore clicks targetting active cell editors
-  $(this).trigger("dblclick");
 });
 
 // Fades out and cleans up the initial splash loading screen upon initial Shiny idle.

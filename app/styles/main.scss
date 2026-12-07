@@ -111,6 +111,13 @@ html.pt-busy-hold {
     --bs-btn-disabled-opacity: 0.3;
 }
 
+// shinyjs disables a downloadButton (an <a>) with a bare `disabled` attribute,
+// which Bootstrap only styles and blocks on real <button>s.
+a.btn[disabled] {
+    pointer-events: none;
+    opacity: var(--bs-btn-disabled-opacity);
+}
+
 // Card header with a help tooltip pushed to the far right.
 .help-header {
     display: flex;
@@ -582,8 +589,9 @@ $viz-tile-row-gap: 0.85rem;
 }
 
 // The preset banner only renders when the dashboard sent the user here; without
-// this the flex gap would still reserve a slot for the empty placeholder.
-.viz-creator-form .shiny-html-output:empty {
+// this the flex gap would still reserve a slot for the empty placeholder. The
+// Initiate slot is exempt: Shiny never renders an output that is display:none.
+.viz-creator-form .shiny-html-output:not(.viz-initiate-slot):empty {
     display: none;
 }
 
@@ -675,10 +683,6 @@ $viz-tile-row-gap: 0.85rem;
     width: 100%;
 }
 
-#app-scheme_browser-download_elapsed {
-    margin: 1rem;
-}
-
 // Applied to an .accordion-item when it's the only panel left visible in its
 // accordion (e.g. Choropleth's Color tab, once Variable Mapping is hidden).
 // Hides the collapsible header/chevron so the remaining inputs read as a
@@ -710,6 +714,16 @@ $viz-tile-row-gap: 0.85rem;
 .viz-disabled-note {
     opacity: 0.6;
     pointer-events: none;
+}
+
+// While the right controls sidebar collapses or expands, bslib's transition
+// briefly pushes the sidebar and its toggle a few px past the layout's right
+// edge, and #plot-setup's main column flashes a horizontal scrollbar for it.
+// Overflow on the left never scrolls, which is why the left sidebar is immune.
+// The layout's main column and sidebar scroll internally, so nothing needs to
+// spill out of it.
+.bslib-sidebar-layout:has(> .viz-controls-sidebar) {
+    overflow: hidden;
 }
 
 // Right controls sidebar: fill the full available height at any display ratio,
@@ -885,16 +899,32 @@ $viz-tile-row-gap: 0.85rem;
     margin: 0 0.3rem;
 }
 
-// Tree display modes (see visualization_tree.R). The ggtree image is rendered
-// at panel-width × aspect-ratio by renderPlot(); this only restyles how that
-// already-rendered image is presented in the stage — it never re-renders.
-//   default   → "fit": scale the whole plot down to fit the visible stage,
-//               keeping its aspect ratio, centered.
-//   .is-zoom  → present the image at its full rendered size and let the stage
-//               scroll any overflow.
-// The plotOutput div carries an inline height (height="auto"), so the height
-// overrides below need !important to win over it.
-.tree-stage .shiny-plot-output {
+// Zoomable viewport of the fixed-canvas plot stages: the Tree, the Epi curve
+// and the AMR heatmap (zoom_viewport() in app/logic/viz_helpers.R). Each image
+// is rendered once on a fixed physical canvas at PLOT_RES; everything here only
+// changes how that image is presented, and never re-renders it.
+//
+// The plot lives in its own scroll box, laid over the whole stage, rather than
+// scrolling the stage itself: the stage's overlays (`.viz-plot-prompt`, the
+// `.is-loading .viz-loading` spinner, the zoom badge) are positioned against
+// the stage, and inside a scrolled stage they would scroll away with the image.
+//   default     → "fit": the whole plot scaled down to fit, keeping its aspect
+//                 ratio, centered.
+//   .is-zoomed  → set by app/js/viz-plot-zoom.js once the reader zooms past
+//                 fit. The script sizes the image inline, the box scrolls the
+//                 overflow, and a mouse drag pans it.
+// The plotOutput div carries an inline width and height (height="auto"), so
+// the size overrides below need !important to win over them.
+.viz-plot-scroll {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.viz-plot-scroll .shiny-plot-output {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -902,106 +932,99 @@ $viz-tile-row-gap: 0.85rem;
     height: 100% !important;
 }
 
-.tree-stage .shiny-plot-output img {
+.viz-plot-scroll .shiny-plot-output img {
     width: auto !important;
     height: auto !important;
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+    // WebKit starts a native image drag before the pointer handlers can refuse it.
+    -webkit-user-drag: none;
 }
 
-.tree-stage.is-zoom {
+// Anchored at the start rather than centred: when the image overflows, flex
+// centering pushes it out on both sides and scrolling never reaches the left
+// and top edges.
+.viz-plot-scroll.is-zoomed {
     overflow: auto;
-    // Anchor to the top-left so the whole image stays reachable while scrolling
-    // (flex centering would push overflow out of reach on both sides).
     align-items: flex-start;
     justify-content: flex-start;
 }
 
-.tree-stage.is-zoom .shiny-plot-output {
-    width: max-content;
-    height: max-content !important;
-    // Still fill the stage when the plot is smaller than it.
-    min-width: 100%;
-    min-height: 100%;
-    // The stage's own flex-start is not enough: this box is a flex *item*, so
-    // `width: max-content` is only its base size and it is shrunk back to the
-    // stage's width. The image it centres then overflows on both sides, and
-    // scrolling reaches only the overflow past the end — a fifth of the plot's
-    // left edge, its margin and the start of the tree, could not be reached at
-    // all. Not shrinkable, and anchored at the start like the stage around it.
+// The output box shrink-wraps the image instead of filling the box. Its auto
+// margins centre it on any axis the image is smaller than the viewport on (a
+// tall tree narrower than the panel), and fall back to zero on an axis it
+// overflows, where flex-start keeps the start reachable. A box that filled the
+// viewport would pin a narrower image top-left with the unused width empty on
+// its right. Not shrinkable, or flex squeezes it back to the viewport's width.
+.viz-plot-scroll.is-zoomed .shiny-plot-output {
     flex: 0 0 auto;
-    align-items: flex-start;
-    justify-content: flex-start;
+    width: auto !important;
+    height: auto !important;
+    margin: auto;
 }
 
-.tree-stage.is-zoom .shiny-plot-output img {
+.viz-plot-scroll.is-zoomed .shiny-plot-output img {
     max-width: none;
     max-height: none;
 }
 
-// Epi and AMR plot stages (see visualization_epi.R / visualization_amr.R).
-// Both are ggplot images, so they are presented the way the Tree's is: rendered
-// at panel-width × aspect-ratio, then scaled down to fit the visible stage
-// without distorting the ratio. Keeps .viz-plot-stage for the shared
-// `.viz-plot-prompt` overlay and the `.viz-plot-stage.is-loading .viz-loading`
-// toggle. The plotOutput div carries an inline height (height="auto"), so the
-// override needs !important to win over it — same reason as .tree-stage.
-.epi-stage .shiny-plot-output,
-.amr-stage .shiny-plot-output {
-    display: flex;
-    align-items: center;
-    justify-content: center;
+// `.can-pan` is set only while the image overflows, so the grab cursor never
+// promises a drag that has nowhere to go.
+.viz-plot-scroll.can-pan {
+    cursor: grab;
+}
+
+.viz-plot-scroll.is-panning {
+    cursor: grabbing;
+    user-select: none;
+}
+
+// Epi Play, drawn by app/js/viz-anim.js over the plot image: the run's images
+// stacked in one box the script keeps aligned with the image, through zoom and
+// pan. It never takes the pointer, so wheel zoom and drag-pan reach the image.
+// A wipe uncovers its top image (the fully revealed curve) over its base (the
+// first frame) by clip-path.
+.viz-anim-layer {
+    position: absolute;
+    pointer-events: none;
+}
+
+// The cumulative lines' end labels, drawn by the player so they glide with the
+// wipe (see drawEpiLabels()); set as the plot's own labels are, left-aligned
+// and centred on the line's height.
+.viz-anim-label {
+    position: absolute;
+    transform: translateY(-50%);
+    font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.viz-anim-layer img {
+    position: absolute;
+    inset: 0;
+    display: block;
     width: 100%;
-    height: 100% !important;
+    height: 100%;
 }
 
-.epi-stage .shiny-plot-output img,
-.amr-stage .shiny-plot-output img {
-    width: auto !important;
-    height: auto !important;
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
-}
-
-// The Epi curve and the AMR heatmap get the Tree's second display mode as well:
-// both are drawn on a fixed physical canvas, a screen of hundreds of isolates
-// is several times taller than the stage, and scaled to fit it is a smear.
-// `.is-zoom` presents the image at its rendered size and lets the stage scroll
-// — same rules as `.tree-stage.is-zoom`, kept separate because the stages are
-// not otherwise interchangeable.
-.epi-stage.is-zoom,
-.amr-stage.is-zoom {
-    overflow: auto;
-    // Anchor top-left so the whole image stays reachable while scrolling
-    // (flex centering would push overflow out of reach on both sides).
-    align-items: flex-start;
-    justify-content: flex-start;
-}
-
-.epi-stage.is-zoom .shiny-plot-output,
-.amr-stage.is-zoom .shiny-plot-output {
-    width: max-content;
-    height: max-content !important;
-    // Still fill the stage when the plot is smaller than it.
-    min-width: 100%;
-    min-height: 100%;
-    // The stage's own flex-start is not enough: this box is a flex *item*, so
-    // `width: max-content` is only its base size and it is shrunk back to the
-    // stage's width. The image it centres then overflows on both sides, and
-    // scrolling reaches only the overflow past the end — a fifth of the plot's
-    // left edge, its margin and the start of the tree, could not be reached at
-    // all. Not shrinkable, and anchored at the start like the stage around it.
-    flex: 0 0 auto;
-    align-items: flex-start;
-    justify-content: flex-start;
-}
-
-.epi-stage.is-zoom .shiny-plot-output img,
-.amr-stage.is-zoom .shiny-plot-output img {
-    max-width: none;
-    max-height: none;
+// Zoom level and how to change it, in the stage's bottom-right corner. Below
+// the Generate prompt (z-index 2) and the loading spinner, so it never shows
+// through either; clear of the scrollbars the viewport grows when zoomed.
+.viz-zoom-badge {
+    position: absolute;
+    right: 1.5rem;
+    bottom: 1.5rem;
+    z-index: 1;
+    padding: 0.2rem 0.6rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 999px;
+    background: rgba(var(--bs-body-bg-rgb), 0.9);
+    color: var(--bs-secondary-color);
+    font-size: 0.75rem;
+    pointer-events: none;
+    user-select: none;
 }
 
 // Guidance under a control: secondary to the control it explains.
@@ -1173,6 +1196,13 @@ $viz-tile-row-gap: 0.85rem;
     }
 }
 
+// The MST cluster colour scale while clusters are drawn as outlines, which take
+// the edge colour instead. Inert rather than hidden, like .viz-color-row above.
+.mst-cluster-scale.is-disabled {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
 // A sliderInput whose control is disabled from the server: shinyjs dims the
 // ionRangeSlider track and handle on its own, but not the label above it.
 .viz-slider-row.is-disabled .control-label {
@@ -1256,6 +1286,23 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     // green/yellow/orange cluster fills. Pin them dark regardless of theme.
     .marker-cluster {
         color: #000;
+    }
+}
+
+// Map Play steps the regions' fills frame by frame (app/js/viz-anim.js); the
+// transition eases each change in, so the counts flow from one frame into the
+// next rather than snapping. A marker joining the map fades in the same way.
+.leaflet-container path.map-region {
+    transition: fill 0.45s ease;
+}
+
+.leaflet-container path.map-anim-in {
+    animation: map-anim-in 0.35s ease-out;
+}
+
+@keyframes map-anim-in {
+    from {
+        opacity: 0;
     }
 }
 
@@ -1369,8 +1416,22 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     color: var(--dark);
 }
 
-.viz-plot-stage.is-loading .viz-loading {
+// A direct child, so the Map's full-bleed stage (.map-plot-stage) shares it.
+.is-loading > .viz-loading {
     display: flex;
+}
+
+// Leaflet's panes and controls stack up to z-index 1000 in the stage's own
+// context, so the Map's overlay has to clear them to cover the map.
+.map-plot-stage > .viz-loading {
+    z-index: 1001;
+}
+
+// The geocoding waiter is inserted into the same stage and says more (place
+// count, countdown), so while it is up the stage's own overlay stands back
+// rather than showing a second spinner through its veil.
+.map-plot-stage:has(> .waiter-overlay) > .viz-loading {
+    display: none;
 }
 
 .viz-loading_text {
@@ -1503,6 +1564,44 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 }
 
 // Analysis Dashboard module ---------------------------------------------------
+
+// Positioning context for the stack's delayed busy overlay.
+.ad-stack-host {
+    position: relative;
+    min-height: 100%;
+}
+
+// Shown by app/js/delayed-busy.js only once a re-render of the stack runs past
+// a short delay (the landing page's database card works the same way). The
+// spinner sits near the top rather than centred: the stack can be far taller
+// than the viewport, which would put a centred spinner out of sight.
+.ad-stack-busy {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: start center;
+    padding-top: min(30vh, 12rem);
+    background-color: rgba(var(--bs-body-bg-rgb), 0.7);
+    opacity: 0;
+    visibility: hidden;
+    transition:
+        opacity 0.2s ease,
+        visibility 0s linear 0.2s;
+
+    .spinner-border {
+        width: 2rem;
+        height: 2rem;
+        border-width: 0.2rem;
+        color: var(--pt-brand-green);
+    }
+}
+
+.ad-stack-host.is-busy .ad-stack-busy {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.2s ease;
+}
 
 // Vertical stack of group cards in the main panel.
 .ad-group-stack {
@@ -1858,6 +1957,9 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 .db-page_body {
     overflow: hidden;
     padding: 0.5rem;
+    // Anchors the loading overlay (functions.R table_loading) laid over the
+    // grid until its first draw.
+    position: relative;
 
     .datatables {
         height: 100%;
@@ -1918,6 +2020,34 @@ table.dataTable>tbody>tr.selected>* {
     table.dataTable thead tr>.dtfc-fixed-left,
     table.dataTable tbody tr>.dtfc-fixed-left {
         background-color: var(--bs-body-bg);
+    }
+}
+
+// The editable grids pin their first column (`isolate`) themselves: the
+// columnDef class `dtfc-fixed-left` (database_browser.R, database_custom.R)
+// makes its cells sticky, which is all the FixedColumns extension did for one
+// column - only it also re-styled every drawn cell on every draw. Same class
+// name, so the fill and tint rules here apply to both kinds of pinned column.
+.edit-table {
+
+    table.dataTable thead tr>.dtfc-fixed-left,
+    table.dataTable tbody tr>.dtfc-fixed-left {
+        position: sticky;
+        left: 0;
+    }
+
+    table.dataTable thead tr>.dtfc-fixed-left {
+        z-index: 3;
+    }
+
+    table.dataTable tbody tr>.dtfc-fixed-left {
+        z-index: 1;
+    }
+
+    // The containing block DT's filter dropdowns position against, which
+    // FixedColumns used to set inline.
+    .dataTables_scroll {
+        position: relative;
     }
 }
 
@@ -2249,6 +2379,47 @@ $session-new-tint: 20%;
     font-weight: 600;
 }
 
+// Gesture hints under a grid's sidebar (sheet_hints() / key_hints() in
+// app/logic/sheet_grid.R): keys on the left, what they do on the right.
+.sheet-hints {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.3rem 0.5rem;
+    align-items: center;
+    font-size: 0.72rem;
+    color: var(--bs-secondary-color);
+
+    kbd {
+        margin-right: 0.15rem;
+        padding: 0 0.25rem;
+        font-size: 0.65rem;
+        color: var(--bs-body-color);
+        background: var(--bs-tertiary-bg);
+        border: 1px solid var(--bs-border-color);
+        box-shadow: none;
+        white-space: nowrap;
+    }
+}
+
+.sheet-hint-keys {
+    white-space: nowrap;
+}
+
+.sheet-hints-note {
+    grid-column: 1 / -1;
+    font-style: italic;
+}
+
+// The fill handle as it looks on the grid (.sheet-corner::after).
+.sheet-hint-handle {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-left: 0.3rem;
+    background: var(--bs-primary);
+    outline: 1px solid var(--bs-body-bg);
+}
+
 .selection-stats-empty {
     font-size: 0.8rem;
     font-style: italic;
@@ -2266,7 +2437,7 @@ $session-new-tint: 20%;
     height: 100%;
 }
 
-// .browse-sidebar (Browse Entries only - see database_browser.R) stretches to
+// .browse-sidebar (Browse Entries and Custom Variables) stretches to
 // fill that now-100%-tall .sidebar-content rather than shrinking to its own
 // content's height, which is what lets .selection-stats-slot's
 // margin-top:auto below push it all the way to the bottom edge instead of
@@ -2320,10 +2491,70 @@ $session-new-tint: 20%;
     cursor: pointer;
 }
 
+// Spreadsheet range selection in Edit mode (app/js/dt-sheet.js). Painted as an
+// inset shadow, the way DataTables draws its own row selection, so it layers
+// over every background tint (session-new/import rows, the pinned column)
+// instead of competing with those rules. !important beats DataTables' own
+// sorted-column shadow.
+.sheet-grid {
+    outline: none;
+
+    table.dataTable tbody td.sheet-sel {
+        box-shadow: inset 0 0 0 9999px rgba(var(--bs-primary-rgb), 0.16) !important;
+    }
+
+    table.dataTable tbody td.sheet-sel.sheet-active {
+        box-shadow:
+            inset 0 0 0 2px var(--bs-primary),
+            inset 0 0 0 9999px rgba(var(--bs-primary-rgb), 0.06) !important;
+    }
+
+    // Cells a fill-handle drag is about to write.
+    table.dataTable tbody td.sheet-fill {
+        box-shadow: inset 0 0 0 9999px rgba(var(--bs-primary-rgb), 0.07) !important;
+        outline: 1px dashed var(--bs-primary);
+        outline-offset: -1px;
+    }
+
+    // The fill handle on the range's bottom-right cell. The pinned column is
+    // already position: sticky, which positions the handle just as well -
+    // making it relative would unpin it.
+    table.dataTable tbody td.sheet-corner:not(.dtfc-fixed-left) {
+        position: relative;
+    }
+
+    table.dataTable tbody td.sheet-corner::after {
+        content: "";
+        position: absolute;
+        right: -1px;
+        bottom: -1px;
+        width: 7px;
+        height: 7px;
+        background: var(--bs-primary);
+        border: 1px solid var(--bs-body-bg);
+        cursor: crosshair;
+        z-index: 2;
+    }
+
+    // A drag selects cells, not the text inside them.
+    table.dataTable tbody {
+        user-select: none;
+    }
+
+    table.dataTable tbody td input,
+    table.dataTable tbody td textarea {
+        user-select: text;
+    }
+}
+
 .db-menu-item {
     text-align: left;
     padding-left: 1rem;
     border-radius: 2rem;
+    // Bootstrap fades text and background in opposite directions, so a button
+    // losing `active` passes through grey-on-grey and its label briefly
+    // vanishes. Colours switch instantly; only the focus ring still animates.
+    transition: box-shadow 0.15s ease-in-out;
 }
 
 // Import / Export panels. Unlike Browse Entries these hold flowing content
@@ -2757,16 +2988,6 @@ td {
     padding: 5px !important;
 }
 
-#app-scheme_browser-scheme_overview {
-    .table {
-        margin: 0px !important;
-    }
-
-    .table>thead {
-        display: none;
-    }
-}
-
 .values-table table.dataTable th {
     text-transform: uppercase;
 }
@@ -2778,7 +2999,7 @@ td {
     overflow-y: hidden;
 }
 
-.tab-pane[data-value="scheme_browser_panel"] {
+.tab-pane[data-value="db_wizard_panel"] {
     padding: 0 !important;
 }
 
@@ -2903,6 +3124,23 @@ td {
         max-height: none !important;
         height: auto !important;
         border-left: 0 !important;
+    }
+}
+
+// Windowed grids and Scroller tables pin their column widths
+// (app/js/dt-column-widths.js): a <colgroup> sized from every row heads the
+// header and body tables, and fixed layout makes those widths binding, so the
+// rows in view cannot re-fit them. The width DataTables writes inline is
+// overridden with the colgroup's total; with any other width the two tables
+// would share the difference out unlike.
+.dataTables_scroll table.dataTable.dt-pinned-cols {
+    table-layout: fixed;
+    width: var(--dt-pinned-width) !important;
+
+    // A value wider than its column until the next draw widens it.
+    tbody td {
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 }
 
@@ -3194,17 +3432,6 @@ table.dataTable thead>tr>th.sorting {
     gap: 1rem;
 }
 
-#app-landing_page-load_database {
-    width: 100%;
-    font-size: 1.2em;
-    margin-top: 2rem;
-    height: 4rem;
-}
-
-#app-landing_page-selected_database td:nth-child(2) {
-    font-style: italic;
-}
-
 #app-interface {
     width: 100%;
     height: 100%;
@@ -3213,78 +3440,16 @@ table.dataTable thead>tr>th.sorting {
     gap: var(--bslib-spacer, 1rem);
 }
 
-.landing-page-ui {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    gap: 2rem;
-    height: 100%;
-}
-
-#app-landing_page-phylotrace_large {
-    width: fit-content !important;
-    height: 30% !important;
-    position: absolute;
-    right: 0;
-}
-
-#loading-instructions #instructions {
-    font-family: monospace;
-    border-bottom: 1px solid black;
-    padding-bottom: 2rem;
-    margin-bottom: 2rem;
-}
-
 #scheme-load,
 #db-load {
     font-size: 2em;
     font-family: monospace;
 }
 
-#app-landing_page-phylotrace_large img {
-    height: 100%;
-}
-
-#loading-instructions {
-    justify-items: center;
-}
-
-#loading-inputs {
-    display: flex;
-    gap: 1rem;
-    justify-content: center;
-}
-
-#loading-inputs .btn {
-    width: 200px;
-    min-width: fit-content;
-}
-
 .path {
     font-style: italic;
     font-family: monospace;
 
-}
-
-#app-landing_page-database_selection>div {
-    margin-top: 5rem;
-}
-
-#app-landing_page-database_selection p {
-    font-weight: bold;
-}
-
-.db-selection-invalid {
-    max-width: 32rem;
-    margin: 0 auto;
-    padding: 0.75rem 1rem;
-    border: 1px solid #e0b4b4;
-    border-radius: 8px;
-    background: #fff6f6;
-    color: #9f3a38;
-    font-size: 0.9rem;
-    line-height: 1.4;
 }
 
 #close {
@@ -3324,35 +3489,6 @@ table.dataTable thead>tr>th.sorting {
     justify-self: center;
     top: 1px;
     position: relative;
-}
-
-#app-scheme_browser-scheme_title {
-    font-size: 1.5em;
-    padding-bottom: 1rem;
-    border-bottom: 1px solid #000;
-    margin-bottom: 1rem;
-    font-family: monospace;
-}
-
-#app-scheme_browser-scheme_table table.dataTable tbody tr,
-#app-scheme_browser-scheme_table table.dataTable tbody td {
-    cursor: default;
-    font-size: small;
-}
-
-#app-scheme_browser-scheme_table table.dataTable.hover>tbody>tr:hover>*,
-#app-scheme_browser-scheme_table table.dataTable.display>tbody>tr:hover>* {
-    box-shadow: none !important;
-}
-
-#app-scheme_browser-species_img {
-    height: fit-content !important;
-}
-
-#app-scheme_browser-species_img img {
-    display: block;
-    width: 100%;
-    max-height: 300px;
 }
 
 .scheme-waiter {
@@ -3396,6 +3532,8 @@ table.dataTable thead>tr>th.sorting {
 .scheme-info-layout>.scheme-info-main {
     flex: 1 1 auto;
     min-width: 0;
+    // Cards stacked in the main column (cgMLST Distribution) keep apart.
+    gap: var(--bs-gutter-x, 1.5rem);
 }
 
 // Species photo + Details card stack. A fixed (non-shrinking) width keeps the
@@ -3453,6 +3591,9 @@ table.dataTable thead>tr>th.sorting {
 
 .loci-export-btn {
     width: auto;
+    // Overhangs the header's padding instead of stretching it, so a header with
+    // an export button keeps the height of one without.
+    margin-block: -0.25rem;
 }
 
 // The three allele actions (copy sequence / copy index / download locus).
@@ -3536,9 +3677,9 @@ table.dataTable thead>tr>th.sorting {
 
 // While Play is running the slider wrapper gets .date-slider--playing (see the
 // anim_playing observers in visualization_epi.R / visualization_map.R). The
-// per-tick updateSliderInput redraws the ion.rangeSlider on every frame, which
-// reads as a flickering, half-broken control — so an opaque cover with an
-// "Animating…" spinner is laid over it instead.
+// browser plays the run (app/js/viz-anim.js) and the slider keeps the window it
+// had until the run ends, so an opaque cover with an "Animating…" spinner says
+// what is going on instead of a slider that looks stuck.
 //
 // The cover deliberately does NOT rely on `visibility: hidden` on the slider:
 // ionRangeSlider sets INLINE `visibility: visible` on its handle tooltips as
@@ -3552,6 +3693,16 @@ table.dataTable thead>tr>th.sorting {
 // and it clips the negatively-offset tooltips/grid to that same box.
 .date-slider {
     position: relative;
+}
+
+// The date-axis picker heading the Epi Layout tab and the Map Time tab.
+.timeline-field {
+    margin-bottom: 0.75rem;
+}
+
+.timeline-field-empty {
+    font-size: 0.85em;
+    color: var(--bs-secondary-color);
 }
 
 .date-slider_cover {
@@ -3679,9 +3830,15 @@ table.dataTable thead>tr>th.sorting {
 
 // color-coded nucleotide viewer.
 // Loci table body: mirror the Browse Entries (.db-page_body) fill/scroll rules
-// so the DataTable fills the card and scrolls internally (paging is off and
-// scrollY = "1px" + scrollCollapse enables the scrolling body). Only the fill
-// wiring is copied here - not the editable-cell cursor styling.
+// so the DataTable fills the card and scrolls internally (scrollY = "1px" +
+// scrollCollapse enables the scrolling body, Scroller draws its rows). Only the
+// fill wiring is copied here - not the editable-cell cursor styling.
+// Tables fill their card: no inset around them. Two classes to outrank
+// Bootstrap's own `.card-body` padding regardless of stylesheet order.
+.card-body.loci-table-body {
+    padding: 0;
+}
+
 .loci-table-body {
     overflow: hidden;
     // Anchor the absolutely-positioned loading overlay.
@@ -3693,15 +3850,25 @@ table.dataTable thead>tr>th.sorting {
 
     .dataTables_wrapper {
         height: 100%;
-        display: flex;
+        // Outranks Scroller's `div.dts { display: block !important }`, which
+        // would let the scrolling body grow to its max-height and push the
+        // card body into scrolling as well.
+        display: flex !important;
         flex-direction: column;
     }
 
+    // While a filter popup is open DT sets the header and body to
+    // `overflow: visible` and this wrapper to `overflow-x: scroll`, so the
+    // popup can hang out of the clipped header. That added a second scrollbar
+    // and stopped the header from scrolling with the body; the `!important`s
+    // here keep the layout as it is, and the popup escapes the header by being
+    // fixed instead (app/js/dt-filter-popup.js).
     .dataTables_scroll {
         flex: 1 1 auto;
         min-height: 0;
         display: flex;
         flex-direction: column;
+        overflow: visible !important;
     }
 
     .dataTables_scrollHead {
@@ -3709,11 +3876,43 @@ table.dataTable thead>tr>th.sorting {
         overflow: hidden !important;
     }
 
+    // DataTables copies the header, filter popups included, into the scrolling
+    // body on every draw to size the columns. A popup open during a draw (a
+    // filter just applied) is copied open, and its absolute position lets it
+    // escape the zero-height copy: a second, dead slider below the real one.
+    .dataTables_scrollBody>table>thead {
+        visibility: hidden;
+    }
+
     .dataTables_scrollBody {
         flex: 1 1 auto !important;
         min-height: 0 !important;
-        max-height: none !important;
+        // Scroller sizes its viewport from the computed max-height, which
+        // `none` leaves at zero. The window height is never reached inside a
+        // card - the flex fill decides the height - but gives Scroller a real
+        // length, a little more than the visible rows.
+        max-height: 100vh !important;
         overflow-y: auto !important;
+        // DT's FixedColumns stylesheet is loaded app-wide and draws a left rule
+        // on every scrolling body; tables here run edge to edge instead.
+        border-left: 0 !important;
+    }
+
+    // Scroller places rows by one measured row height, so no cell may wrap.
+    table.dataTable tbody td {
+        white-space: nowrap;
+    }
+
+    // A message table holds one sentence and no Scroller rows, so it wraps to
+    // the card instead of overflowing it horizontally.
+    table.dataTable.message-table tbody td {
+        white-space: normal;
+    }
+
+    // Scroller stripes the scrolling body as a placeholder for rows still
+    // loading; it shows below a short table, so keep the body plain.
+    div.dts div.dataTables_scrollBody {
+        background: none;
     }
 
     .dataTables_info {
@@ -3782,6 +3981,20 @@ table.dataTable thead>tr>th.sorting {
 // buttons and the sequence are no longer split into a bordered header/body.
 // as_fill_carrier makes this a flex column; the header keeps its natural height
 // and the sequence fill-item grows and scrolls the remaining space.
+.loci-allele-group {
+    min-height: 0;
+    gap: 0.75rem;
+
+    // An empty hash line (MLST has none) must not add a second gap.
+    >.shiny-html-output:empty {
+        display: none;
+    }
+
+    .form-group {
+        margin-bottom: 0;
+    }
+}
+
 .loci-allele-panel {
     min-height: 0;
     gap: 0.75rem;
@@ -3983,91 +4196,1258 @@ table.dataTable thead>tr>th.sorting {
     margin: 0.5rem 0 0;
 }
 
-#scheme-selection .form-group {
-    width: 100%;
-}
-
-#scheme-selection .btn {
-    border: 1px solid black;
-}
-
-#location-define-ui,
-#download-buttons {
-    display: flex;
-    gap: 1rem;
-}
-
-#download-buttons .btn {
-    width: 100%;
-}
-
-#location-selected-ui {
-    display: flex;
-    gap: 1rem;
-    justify-content: space-between;
-}
-
-#location-selected-ui pre {
-    margin: 0;
-    width: 100%;
-}
-
-#app-scheme_browser-download_location {
-    width: 50%;
-}
-
-#target-location {
-    white-space: nowrap;
-    align-content: center;
-}
-
-// Storage-location guidance under the new-database location picker. Muted
-// rather than an alert: it is advice at a decision point, not a fault report.
-.storage-location-hint {
-    margin-top: 0.5rem;
-    font-size: 0.85rem;
-    line-height: 1.4;
-    color: var(--bs-secondary-color);
-
-    i {
-        margin-right: 0.15rem;
-    }
-}
-
-#app-scheme_browser-db_name_input .form-group {
-    margin-bottom: unset;
-    width: 50%;
-}
-
 label {
     font-size: 0.8em;
     font-style: italic;
 }
 
-#app-scheme_browser-scheme_download {
-    min-width: 235px;
-}
-
-#scheme-selection .dropdown-menu li a .text {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
+// Database setup (app/view/db_wizard.R) ----------------------------------------
+// A stepper in the card header, a two-column step body (form left, live
+// validation report right) and the navigation in the card footer.
+.setup-wizard {
+    box-sizing: border-box;
     width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 1rem;
+
+    >.card {
+        min-width: 0;
+        min-height: 0;
+        margin: 0;
+    }
+
+    .setup-header {
+        height: auto !important;
+        padding: 0.6rem 1rem;
+    }
+
+    .card-body {
+        overflow-y: auto;
+    }
 }
 
-#scheme-selection .dropdown-menu li a .text .text-muted {
-    margin-left: 1rem;
-}
-
-#scheme-selection .filter-option-inner-inner {
+.setup-steps {
     display: flex;
-    justify-content: space-between;
     align-items: center;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: none;
 }
 
-#scheme-selection .filter-option-inner-inner .text-muted {
-    margin-left: 1rem;
-    margin-right: 1rem;
+.setup-step {
+    display: flex;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
+
+    // Connector to the next step.
+    &:not(:last-child)::after {
+        content: "";
+        width: 2rem;
+        height: 2px;
+        margin-left: 0.5rem;
+        background: var(--bs-border-color);
+    }
+
+    &.is-done:not(:last-child)::after {
+        background: var(--bs-primary);
+    }
+
+    a {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        color: var(--bs-secondary-color);
+        text-decoration: none;
+        pointer-events: none;
+        white-space: nowrap;
+    }
+
+    &.is-reachable a {
+        pointer-events: auto;
+    }
+
+    &.is-active a,
+    &.is-done a {
+        color: var(--bs-emphasis-color);
+    }
+
+    &.is-active .setup-step_label {
+        font-weight: 600;
+    }
+}
+
+.setup-step_number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    width: 1.7rem;
+    height: 1.7rem;
+    border-radius: 50%;
+    border: 2px solid var(--bs-border-color);
+    font-size: 0.8rem;
+    font-weight: 600;
+    flex: none;
+
+    .is-active & {
+        border-color: var(--bs-primary);
+        background: var(--bs-primary);
+        color: #fff;
+    }
+
+    .is-done & {
+        border-color: var(--bs-primary);
+        color: var(--bs-primary);
+    }
+}
+
+// Species step: a 2x2 grid that fills the step's height. The choice and the
+// setup overview size to their content; the species card and its schemes take
+// the rest and scroll inside their own cells, so the page itself never does.
+.setup-wizard .card-body>.tab-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.setup-wizard .tab-content>.tab-pane.active {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+// Steps that may outgrow the window (all but species): the tab wrappers are
+// fixed at 100% height app-wide (Database Browser layout), so a taller step
+// would overflow them and the card body's bottom padding would be lost - the
+// last cards would touch the footer. Here they are a flex chain instead, at
+// least as tall as the card body and growing with the step.
+.setup-wizard .tabbable:has(.tab-pane.active > .setup-fill) {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 100%;
+
+    >.tab-content {
+        display: flex;
+        flex-direction: column;
+        flex: 1 0 auto;
+        height: auto;
+    }
+
+    >.tab-content>.tab-pane.active {
+        flex: 1 0 auto;
+        height: auto;
+    }
+}
+
+.setup-species {
+    height: 100%;
+    margin-bottom: 0;
+    // Below this the lower cards would get too short to read; the card body
+    // scrolls instead.
+    min-height: 30rem;
+
+    >.card {
+        margin-bottom: 0;
+    }
+}
+
+// The species card keeps the shaded look of the species details.
+.setup-species_card.card {
+    background: var(--bs-tertiary-bg);
+}
+
+// Stacked on narrow screens: every card at its own height, the step scrolls.
+@media (max-width: 991.98px) {
+    .setup-species {
+        height: auto;
+        min-height: 0;
+        grid-template-rows: none !important;
+    }
+}
+
+// A scheme list inside a task: bounded, scrolling on its own, so the provider
+// picker below and the next task stay visible on common screen sizes.
+.setup-schemes.is-scroll {
+    max-height: min(22vh, 12.5rem);
+    overflow-y: auto;
+    padding-right: 0.25rem;
+}
+
+// The setup at a glance: numbered steps, a check once a step is settled.
+.setup-plan {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.setup-plan_item {
+    display: flex;
+    gap: 0.7rem;
+    align-items: flex-start;
+}
+
+.setup-plan_number {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 1.4rem;
+    height: 1.4rem;
+    margin-top: 0.05rem;
+    border-radius: 50%;
+    border: 2px solid var(--bs-border-color);
+    background: var(--bs-body-bg);
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1;
+
+    .is-done & {
+        border-color: var(--bs-success);
+        background: var(--bs-success);
+        color: #fff;
+    }
+}
+
+.setup-plan_title {
+    font-weight: 600;
+    font-size: 0.9rem;
+    line-height: 1.3;
+}
+
+.setup-plan_detail {
+    font-size: 0.82rem;
+    line-height: 1.3;
+    color: var(--bs-secondary-color);
+}
+
+// Two-column steps (bslib::layout_columns): the cards stretch over the full
+// height of the step, like the species step. The grid never shrinks below its
+// content, so a tall step scrolls instead.
+.setup-fill {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+
+    // A nested fill area (the MLST form below its switch) takes only the
+    // height left over, so the step does not overflow by the switch's height.
+    .setup-fill {
+        flex: 1 0 auto;
+        min-height: 0;
+    }
+
+    .setup-columns {
+        flex: 1 0 auto;
+        margin-bottom: 0;
+    }
+}
+
+// bslib wraps every column in a flex-column grid item; the form stack has to
+// grow inside it for its cards to reach the bottom.
+.setup-columns>.bslib-grid-item>.setup-form {
+    flex: 1 1 auto;
+}
+
+@media (max-width: 1100px) {
+    .setup-step_label {
+        display: none;
+    }
+
+    .setup-step.is-active .setup-step_label {
+        display: inline;
+    }
+}
+
+.setup-form {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+
+    // Stacked cards share the column's height evenly, whatever they hold, so
+    // content appearing in one (a terms note, a file check) does not resize
+    // the others. A card still grows when its content needs more room.
+    >.card {
+        flex: 1 1 0;
+        min-height: min-content;
+        margin-bottom: 0;
+    }
+}
+
+.setup-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+
+    .form-group,
+    .shiny-input-container {
+        margin-bottom: 0;
+    }
+}
+
+.setup-section_title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
+    padding-bottom: 0.3rem;
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.setup-optional {
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+    border: 1px dashed;
+    border-radius: 6px;
+    padding: 0 0.4rem;
+}
+
+.setup-help {
+    font-size: 0.85rem;
+    line-height: 1.4;
+    color: var(--bs-secondary-color);
+}
+
+.setup-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem 1rem;
+}
+
+.setup-pick {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+
+    .btn {
+        flex: none;
+        min-width: 13rem;
+    }
+
+    .shiny-html-output {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        min-width: 0;
+    }
+}
+
+.setup-picked {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+    font-size: 0.85rem;
+
+    &.is-empty {
+        font-style: italic;
+        color: var(--bs-secondary-color);
+    }
+}
+
+.setup-picked_name {
+    flex: none;
+    max-width: 60%;
+    font-family: monospace;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-picked_dir {
+    min-width: 0;
+    color: var(--bs-secondary-color);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-pick .action-button.shiny-bound-input:not(.btn) {
+    flex: none;
+    white-space: nowrap;
+}
+
+.setup-toggle {
+    margin-bottom: 1rem;
+
+    .setup-help+.shiny-html-output:not(:empty) {
+        margin-top: 0.5rem;
+    }
+}
+
+.setup-actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-top: 0.5rem;
+
+    .btn {
+        min-width: 12rem;
+    }
+}
+
+.setup-embedded {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    padding: 1rem;
+    overflow-y: auto;
+}
+
+.setup-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+
+    .btn {
+        min-width: 8rem;
+    }
+}
+
+.setup-footer_hint {
+    flex: 1 1 auto;
+    text-align: right;
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+}
+
+.setup-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 0.6rem;
+}
+
+.setup-stat {
+    padding: 0.6rem 0.8rem;
+    border-radius: 8px;
+    background: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+
+    &.is-good .setup-stat_value {
+        color: var(--bs-success);
+    }
+
+    &.is-warn .setup-stat_value {
+        color: var(--bs-warning-text-emphasis);
+    }
+}
+
+.setup-stat_value {
+    font-size: 1.4rem;
+    font-weight: 600;
+    line-height: 1.2;
+}
+
+// A word instead of a figure: smaller, on a line as tall as a figure's, so
+// tiles in one row keep the same height.
+.setup-stat.is-text .setup-stat_value {
+    font-size: 1rem;
+    line-height: 1.68rem;
+}
+
+.setup-stat_label {
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+}
+
+.setup-note {
+    display: flex;
+    gap: 0.6rem;
+    padding: 0.6rem 0.8rem;
+    border-radius: 8px;
+    border-left: 3px solid var(--bs-info);
+    // A translucent tint of the note's tone rather than a fixed colour: it
+    // stands out from whatever it sits on - card, shaded panel, dark mode.
+    background: rgba(var(--bs-info-rgb), 0.08);
+    font-size: 0.9rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+
+    >i {
+        margin-top: 0.2rem;
+        color: var(--bs-info);
+    }
+
+    &.is-good {
+        border-left-color: var(--bs-success);
+        background: rgba(var(--bs-success-rgb), 0.08);
+
+        >i {
+            color: var(--bs-success);
+        }
+    }
+
+    &.is-warn {
+        border-left-color: var(--bs-warning);
+        background: rgba(var(--bs-warning-rgb), 0.1);
+
+        >i {
+            color: var(--bs-warning);
+        }
+    }
+
+    &.is-bad {
+        border-left-color: var(--bs-danger);
+        background: rgba(var(--bs-danger-rgb), 0.08);
+
+        >i {
+            color: var(--bs-danger);
+        }
+    }
+}
+
+.setup-issue {
+    font-size: 0.85rem;
+}
+
+.setup-issue_loci,
+.setup-loci {
+    font-family: monospace;
+    font-size: 0.78rem;
+    color: var(--bs-secondary-color);
+    overflow-wrap: anywhere;
+}
+
+.setup-summary {
+    display: flex;
+    flex-direction: column;
+}
+
+.setup-summary_row {
+    display: grid;
+    grid-template-columns: 9rem minmax(0, 1fr);
+    gap: 1rem;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--bs-border-color-translucent);
+    font-size: 0.9rem;
+
+    &.is-missing .setup-summary_value {
+        color: var(--bs-warning-text-emphasis);
+    }
+}
+
+.setup-summary_label {
+    font-weight: 600;
+}
+
+// Published schemes of a species (app/logic/scheme_index.R).
+.setup-schemes {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.setup-scheme {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem 0.75rem;
+    padding: 0.45rem 0.7rem;
+    border-radius: 8px;
+    border: 1px solid var(--bs-border-color);
+    background: var(--bs-body-bg);
+}
+
+.setup-scheme_main {
+    flex: 1 1 14rem;
+    min-width: 0;
+}
+
+.setup-scheme_head {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.setup-scheme_type {
+    flex: none;
+    font-size: 0.62rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    padding: 0 0.35rem;
+    border-radius: 6px;
+    border: 1px dashed var(--bs-primary);
+    color: var(--bs-primary);
+}
+
+.setup-scheme_name {
+    font-weight: 600;
+    font-size: 0.9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-scheme_meta {
+    font-size: 0.78rem;
+    color: var(--bs-secondary-color);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.setup-scheme_actions {
+    display: flex;
+    flex: none;
+    gap: 0.4rem;
+
+    .btn {
+        min-width: 0;
+        padding: 0.15rem 0.5rem;
+        font-size: 0.78rem;
+    }
+}
+
+// Cards of the setup screens (setup_ui setup_card() and setup_task()): the
+// 42px header of the Database overview cards, the title centred and a hint
+// question mark (overview_ui hint_icon()) at the right end; the content
+// stacked in the body.
+.setup-card.card {
+    margin-bottom: 0;
+
+    >.card-header {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        min-width: 0;
+        height: 42px;
+        padding-top: 0;
+        padding-bottom: 0;
+    }
+
+    .form-group,
+    .shiny-input-container {
+        margin-bottom: 0;
+    }
+}
+
+.setup-card_body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    min-width: 0;
+}
+
+// Keeps the first element of a card clear of the header, whatever it is (a
+// button, an input or a note) and wherever the card shows up.
+.setup-card .card-body.setup-card_body {
+    padding-top: 0.75rem;
+}
+
+// A numbered task: number, title and status in the header. Its state
+// (current, done, locked) is set by setup_ui$task_states().
+
+.setup-task_lock {
+    display: none;
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+}
+
+.setup-task_number {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 50%;
+    border: 2px solid var(--bs-border-color);
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+
+// The digit and the check are centred in the circle on their own box, not on
+// the text baseline, so the icon sits in the middle like the digit does.
+.setup-task_digit,
+.setup-task_check {
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+}
+
+.setup-task_digit {
+    display: inline-flex;
+}
+
+.setup-task_check {
+    display: none;
+
+    >i,
+    >svg {
+        display: block;
+        line-height: 1;
+    }
+}
+
+.setup-task_title {
+    font-weight: 600;
+}
+
+.setup-task_status {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+// The status already takes the free space, so the hint follows it directly.
+.setup-task_head .overview-hint {
+    margin-left: 0;
+}
+
+.setup-task_status-text {
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+
+    &.is-good {
+        color: var(--bs-success);
+    }
+
+    &.is-warn {
+        color: var(--bs-warning-text-emphasis);
+    }
+
+    &.is-bad {
+        color: var(--bs-danger);
+    }
+}
+
+.setup-task_body {
+    transition: opacity 0.15s ease;
+}
+
+.setup-subtitle {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+}
+
+// The check of picked files, directly under the picker that produced it.
+.setup-check {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 0.75rem;
+    border-radius: 8px;
+    background: var(--bs-tertiary-bg);
+}
+
+// What a screening covers: one line per category, ticked or not.
+.setup-coverage {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.setup-coverage_item {
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-start;
+    padding: 0.6rem 0.8rem;
+    border-radius: 8px;
+    background: var(--bs-tertiary-bg);
+
+    >i {
+        margin-top: 0.2rem;
+    }
+
+    &.is-on>i {
+        color: var(--bs-success);
+    }
+
+    &.is-off {
+
+        >i,
+        .setup-coverage_label {
+            color: var(--bs-secondary-color);
+        }
+    }
+}
+
+.setup-coverage_label {
+    font-weight: 600;
+}
+
+.setup-coverage_detail {
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+}
+
+// A setting that is decided automatically, with the override folded away.
+.setup-advanced {
+    summary {
+        cursor: pointer;
+        font-size: 0.85rem;
+        color: var(--bs-secondary-color);
+    }
+
+    .shiny-input-container {
+        margin-top: 0.5rem;
+    }
+}
+
+// The closed setup: the created database and the only two ways on.
+.setup-done {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    max-width: 1000px;
+    margin: 1rem auto;
+    padding: 1.5rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 12px;
+    background: var(--bs-body-bg);
+}
+
+.setup-done_head {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+
+    >i {
+        font-size: 2.2rem;
+        color: var(--bs-success);
+    }
+
+    h4 {
+        margin: 0 0 0.2rem;
+    }
+
+    code {
+        overflow-wrap: anywhere;
+    }
+}
+
+// The location picker and the create button share one width.
+.setup-storage .setup-pick .btn,
+.setup-storage .setup-actions .btn {
+    width: 16rem;
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.setup-done_actions .btn {
+    min-width: 14rem;
+}
+
+// The finished screen has the width for one-line tile captions; tiles wrap to
+// a new row before a caption would have to.
+.setup-done .setup-stats {
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+.setup-done .setup-stat_label {
+    white-space: nowrap;
+}
+
+// Confirmation of the provider's terms before a scheme is imported: the
+// checkbox and a link to the terms on one row.
+.scheme-terms {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1rem;
+    margin-top: 0.6rem;
+    padding: 0.5rem 0.9rem;
+    border-radius: 8px;
+    border: 1px solid var(--bs-warning-border-subtle);
+    background: var(--bs-warning-bg-subtle);
+
+    .form-group,
+    .shiny-input-container {
+        flex: 1 1 18rem;
+        margin: 0;
+    }
+
+    .checkbox {
+        margin: 0;
+    }
+
+    .checkbox label {
+        font-size: 0.85rem;
+        font-style: normal;
+        font-weight: 600;
+    }
+}
+
+.scheme-terms_link {
+    font-size: 0.85rem;
+    white-space: nowrap;
+}
+
+// The provider's commercial-use rule, on its own row above the checkbox.
+.scheme-terms_rule {
+    flex: 1 1 100%;
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.35;
+}
+
+.species-card_media img {
+    display: block;
+    width: 100%;
+    max-height: 300px;
+    object-fit: cover;
+    border-radius: 8px;
+}
+
+.species-card_credit {
+    margin-top: 0.3rem;
+    font-size: 0.7rem;
+    line-height: 1.3;
+    color: var(--bs-secondary-color);
+    text-align: right;
+
+    a {
+        color: inherit;
+    }
+}
+
+// Classical MLST scheme line in the typing sidebar.
+.typing-scheme-status {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.82rem;
+    line-height: 1.4;
+
+    >i {
+        margin-top: 0.2rem;
+        color: var(--bs-success);
+    }
+
+    &.is-missing>i {
+        color: var(--bs-secondary-color);
+    }
+}
+
+// File dialog (app/view/file_dialog.R) -------------------------------------------
+// The dialog's own overlay: above Shiny's and Bootstrap's dialogs (z-index
+// 1055), so it can open from inside one.
+.modal.fb-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 1070;
+    overflow-y: auto;
+    background: rgba(0, 0, 0, 0.5);
+
+    &.is-open {
+        display: block;
+    }
+
+    .modal-dialog {
+        pointer-events: auto;
+    }
+}
+
+html.fb-open {
+    overflow: hidden;
+}
+
+.fb-modal .modal-body {
+    padding: 0.75rem 1rem;
+}
+
+.fb {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+
+    .form-group,
+    .shiny-input-container {
+        margin-bottom: 0;
+    }
+}
+
+// Items stretch to the toolbar's height, which the buttons set, so the text
+// fields line up with the Up / Refresh / Create buttons beside them.
+.fb-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 0.5rem;
+
+    .shiny-input-container {
+        height: 100%;
+    }
+
+    input.form-control {
+        height: 100%;
+    }
+}
+
+.fb-path {
+    flex: 1 1 auto;
+    min-width: 12rem;
+
+    input {
+        font-family: monospace;
+        font-size: 0.85rem;
+    }
+}
+
+.fb-newfolder {
+    display: flex;
+    align-items: stretch;
+    gap: 0.25rem;
+
+    .shiny-input-container {
+        width: 10rem !important;
+    }
+}
+
+// Narrow windows: places above the listing, and only icon and name per row.
+@media (max-width: 640px) {
+    .fb-main {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        height: min(60vh, 520px);
+    }
+
+    .fb-places {
+        flex-direction: row;
+        flex-wrap: wrap;
+        overflow-y: visible;
+    }
+
+    .fb-row {
+        grid-template-columns: 1.6rem minmax(0, 1fr);
+
+        .fb-size,
+        .fb-date {
+            display: none;
+        }
+    }
+
+    .fb-path {
+        min-width: 0;
+    }
+}
+
+.fb-crumbs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.15rem;
+    font-size: 0.85rem;
+}
+
+.fb-crumb {
+    padding: 0.1rem 0.4rem;
+    border-radius: 6px;
+    text-decoration: none;
+
+    &:hover {
+        background: var(--bs-tertiary-bg);
+    }
+}
+
+.fb-crumb-sep {
+    font-size: 0.6rem;
+    color: var(--bs-secondary-color);
+}
+
+.fb-main {
+    display: grid;
+    grid-template-columns: 11rem minmax(0, 1fr);
+    // A bounded row, so a folder with thousands of entries scrolls inside the
+    // listing instead of growing the dialog.
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0.75rem;
+    height: min(52vh, 520px);
+}
+
+.fb-places {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.fb-place {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.35rem 0.6rem;
+    border-radius: 6px;
+    color: var(--bs-body-color);
+    font-size: 0.88rem;
+    text-decoration: none;
+
+    i {
+        width: 1.1rem;
+        text-align: center;
+        color: var(--bs-secondary-color);
+    }
+
+    &:hover,
+    &.is-active {
+        background: var(--bs-tertiary-bg);
+    }
+}
+
+.fb-list-wrap {
+    min-height: 0;
+    overflow-y: auto;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 8px;
+}
+
+.fb-row {
+    display: grid;
+    grid-template-columns: 1.6rem minmax(0, 1fr) 6rem 9rem;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.75rem;
+    font-size: 0.88rem;
+    cursor: default;
+    user-select: none;
+
+    &:nth-child(even) {
+        background: var(--bs-tertiary-bg);
+    }
+
+    &:hover {
+        background: var(--bs-secondary-bg);
+    }
+
+    &.is-selected {
+        background: rgba(var(--bs-primary-rgb), 0.18);
+        box-shadow: inset 3px 0 0 var(--bs-primary);
+    }
+
+    &.is-dir .fb-icon {
+        color: var(--bs-warning);
+    }
+
+    // Files of another kind than expected stay pickable (downloads can lack
+    // an extension) but recede behind the expected ones.
+    &.is-other .fb-name,
+    &.is-other .fb-icon {
+        opacity: 0.6;
+    }
+
+    &.is-match .fb-name {
+        font-weight: 600;
+    }
+
+    // Files listed in a folder picker: visible, but not selectable.
+    &.is-inert {
+        color: var(--bs-secondary-color);
+
+        &:hover {
+            background: inherit;
+        }
+    }
+}
+
+.fb-icon {
+    color: var(--bs-secondary-color);
+    text-align: center;
+}
+
+.fb-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.fb-size,
+.fb-date {
+    font-size: 0.78rem;
+    color: var(--bs-secondary-color);
+    text-align: right;
+    white-space: nowrap;
+}
+
+.fb-empty {
+    padding: 2rem;
+    text-align: center;
+    font-style: italic;
+    color: var(--bs-secondary-color);
+}
+
+.fb-save {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.4rem;
+
+    .shiny-input-container {
+        flex: 1 1 auto;
+        width: auto !important;
+    }
+}
+
+.fb-ext {
+    padding-bottom: 0.45rem;
+    font-family: monospace;
+}
+
+.fb-hint {
+    font-size: 0.82rem;
+    color: var(--bs-secondary-color);
+}
+
+.fb-status {
+    font-size: 0.85rem;
+    color: var(--bs-danger);
+}
+
+// In the footer, left of the buttons: it takes the free width and at most two
+// lines, so a message never changes the height of the dialog.
+.modal-footer .fb-status {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-right: auto;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+// The database build overlay: name, elapsed time and Cancel, spaced apart.
+.setup-build {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+
+    .btn {
+        margin-top: 1rem;
+        min-width: 8rem;
+    }
 }
 
 .spinner-custom {
@@ -4084,21 +5464,46 @@ label {
 .tab-pane[data-value="custom_fields"],
 .tab-pane[data-value="visualization_panel"],
 .tab-pane[data-value="cgmlst_overview"],
-.tab-pane[data-value="scheme_browser_panel"] {
+.tab-pane[data-value="mlst_overview"],
+.tab-pane[data-value="amr_overview"],
+.tab-pane[data-value="isolate_overview"] {
     .bslib-card .card-header {
         height: 49px;
     }
 }
 
-.tab-pane[data-value="database_panel"] .bslib-sidebar-layout>.main {
-    padding: 0;
+.bslib-card>.card-header {
+    background-color: #fafafa;
 }
 
-#app-database-custom_fields-body .bslib-card:first-child,
-.tab-pane[data-value="cgmlst_overview"]>div:first-child,
-#app-scheme_browser-scheme-download-container>.bslib-card:first-child {
+[data-bs-theme="dark"] .bslib-card>.card-header {
+    background-color: #2b3035;
+}
+
+.bslib-card:has(>.card-header>.card-header-tabs) {
     border-radius: 0;
-    border: none;
+}
+
+// Tabset headers span the page edge to edge. Their divider is an inset shadow
+// rather than a border so the active tab's background paints over it and
+// merges with the card body. Anchoring the tabs to the header's bottom edge
+// keeps that seamless under any fixed header height (like the 49px above).
+.bslib-card>.card-header:has(>.card-header-tabs) {
+    border-radius: 0;
+    border-bottom: 0;
+    box-shadow: inset 0 -1px 0 var(--bs-border-color);
+    display: flex;
+    align-items: flex-end;
+    padding-bottom: 0;
+
+    >.card-header-tabs {
+        flex: 1 1 auto;
+        margin-bottom: 0;
+    }
+}
+
+.tab-pane[data-value="database_panel"] .bslib-sidebar-layout>.main {
+    padding: 0;
 }
 
 .tab-pane[data-value="visualization_panel"] {
@@ -4154,7 +5559,7 @@ label {
     justify-content: center;
 }
 
-.tab-pane[data-value="scheme_browser_panel"] .waiter-overlay,
+.tab-pane[data-value="db_wizard_panel"] .waiter-overlay,
 .tab-pane[data-value="import"] .waiter-overlay,
 .tab-pane[data-value="export"] .waiter-overlay,
 .tab-pane[data-value="browse_entries"] .waiter-overlay {
@@ -4166,8 +5571,50 @@ label {
 }
 
 
-.shinyFiles i {
-    margin-right: 1ch;
+// Plot tab strip: one row that scrolls sideways instead of wrapping. The card
+// header is a fixed 49px, so a wrapped second row pushed the first one (and
+// with it the "New" tab) out of sight. app/js/viz-tab-strip.js maps the mouse
+// wheel to horizontal scrolling, keeps the active tab in view and sets the
+// overflow classes used below.
+#app-visualization-plot_set {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--bs-secondary-color) transparent;
+
+    >li {
+        flex: 0 0 auto;
+    }
+
+    .nav-link {
+        white-space: nowrap;
+    }
+
+    // "New" stays pinned at the left edge while plot tabs scroll beneath it.
+    // Its background hides the tabs passing under it, so it repaints the
+    // header's 1px divider itself (the header draws it as an inset shadow
+    // beneath its children).
+    >li:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        background-color: #fafafa;
+        box-shadow: inset 0 -1px 0 var(--bs-border-color);
+    }
+
+    &.viz-strip-more-left>li:first-child {
+        box-shadow: inset 0 -1px 0 var(--bs-border-color), 6px 0 6px -4px rgba(0, 0, 0, 0.2);
+    }
+
+    // Fade the right edge while more tabs lie beyond it.
+    &.viz-strip-more-right {
+        mask-image: linear-gradient(to left, transparent 0, #000 2.5rem);
+    }
+}
+
+[data-bs-theme="dark"] #app-visualization-plot_set>li:first-child {
+    background-color: #2b3035;
 }
 
 #app-visualization-plot_set>li:first-child>.nav-link {
@@ -4189,10 +5636,10 @@ label {
     width: 100%;
 }
 
+// Centred by .modal's align-content above. No min-height: Bootstrap's own
+// centring recipe sizes the dialog to the viewport minus its margins, and with
+// a mismatched margin it ends up taller than the viewport and scrolls the page.
 .start-modal .modal-dialog {
-    display: flex;
-    align-items: center;
-    min-height: calc(100% - 1rem);
     width: auto;
     max-width: 500px;
     margin: 1.75rem auto;
@@ -4261,7 +5708,10 @@ label {
 // table can carry a lot of columns, and a time filter benefits from showing
 // many rows at once) but still clamped to it by `min()`, so on a small display
 // it shrinks with the window rather than overflowing it.
-.selection-modal .modal-dialog {
+// .modal-wide shares the width with dialogs that are not .selection-modal
+// frames (no forced viewport height), e.g. the map's geographic-problems list.
+.selection-modal .modal-dialog,
+.modal-wide .modal-dialog {
     width: auto;
     max-width: min(1400px, 95vw);
     margin: 1rem auto;
@@ -4364,6 +5814,20 @@ label {
     }
 }
 
+// The time-axis picker's menu opens upward from the footer and hangs off a
+// button only as wide as the selected label, so bootstrap-select pins the menu
+// to that width and wraps "Collection Date" mid-word. Let it grow to its
+// longest option instead (the viewport cap on .dropdown-menu still applies).
+.selection-modal-filter .bootstrap-select .dropdown-menu {
+    min-width: 100%;
+    width: max-content;
+
+    .dropdown-item,
+    .dropdown-item .text {
+        white-space: nowrap;
+    }
+}
+
 // The footer is the one row the whole time filter has to share with Cancel /
 // Confirm, so it may not wrap: a filter that grew (a long column label in the
 // picker) has to compress rather than drop the buttons onto a line of their
@@ -4421,6 +5885,16 @@ label {
     max-width: calc(100vw - 1rem);
 }
 
+// The same cap for height. A picker created empty and filled later through
+// updatePickerInput (the overviews' allele and isolate pickers) gets its
+// option list's max-height inline-set to the whole list's height, thousands
+// of px, so `size` never applies and the menu runs off the bottom of the
+// window. `!important` beats that inline style; the list scrolls inside.
+.bootstrap-select .dropdown-menu .inner {
+    max-height: min(24rem, 60vh) !important;
+    overflow-y: auto !important;
+}
+
 // bootstrap-select's own sizing (setMenuSize in its bundled JS) only shrinks
 // the menu to fit when the option count exceeds the `size` option; otherwise
 // it inline-sets min-height to "whatever room is left below the toggle down
@@ -4458,6 +5932,14 @@ label {
 
 .vscomp-option-text {
     overflow-wrap: anywhere;
+}
+
+// virtual-select's hover label (the "A, B, + 21 more..." summary on the toggle)
+// is a body-level popper whose inline z-index is the picker's own (2), so any
+// positioned sibling in the page - the sidebar's radio buttons, the table's
+// scroll area - paints over it. Inline style, hence `!important`.
+.tooltip-comp {
+    z-index: 2000 !important;
 }
 
 // selectize (plain `selectInput`) sizes its dropdown to the control, so it can
@@ -4654,6 +6136,56 @@ table.dataTable thead>tr>th.sorting {
     margin-top: 0.5rem;
 }
 
+// Data-advisory tooltips name isolates, whose ids are long and unbroken: wider
+// than Bootstrap's 200px default, left-aligned, one isolate per block.
+.geo-advisory-tip {
+    --bs-tooltip-max-width: 22rem;
+
+    .tooltip-inner {
+        text-align: left;
+    }
+
+    .geo-tip-item {
+        margin-top: 0.35rem;
+        overflow-wrap: anywhere;
+    }
+
+    .geo-tip-more {
+        margin-top: 0.35rem;
+        font-style: italic;
+    }
+}
+
+.geo-problems-link,
+.geo-cache-link {
+    display: block;
+    margin-top: 0.25rem;
+}
+
+// The "Show all" dialog's table scrolls inside the dialog, however many rows.
+.geo-problem-table {
+    max-height: 60vh;
+    overflow: auto;
+
+    td {
+        overflow-wrap: anywhere;
+    }
+}
+
+// Engine status pinned to the bottom of the plot tab's left sidebar. bslib's
+// .sidebar-content is a flex column but only as tall as its content, so it is
+// stretched to the aside's height first (min-height, so a taller-than-screen
+// sidebar still scrolls); the footer's auto top margin then takes the slack.
+.plot-setup>.sidebar-content {
+    min-height: 100%;
+}
+
+.plot-setup-footer {
+    margin-top: auto;
+    padding: 0.5rem 0.75rem 0.75rem;
+    border-top: 1px solid var(--bs-border-color);
+}
+
 // virtualSelectInput (Browse Entries' column picker) ---------------------------
 //
 // virtual-select is the only multi-select in the stack that offers a checkbox on
@@ -4708,6 +6240,15 @@ table.dataTable thead>tr>th.sorting {
 // in dark mode.
 .vscomp-dropbox-container {
     background-color: var(--bs-body-bg);
+    // The dropbox is moved to <body> (dropboxWrapper = "body"), out of
+    // `.vscomp-wrapper`, so it does not inherit the themed text colour and
+    // fell back to the library's dark grey - unreadable in dark mode.
+    color: var(--bs-body-color);
+}
+
+.vscomp-option,
+.vscomp-option-text {
+    color: var(--bs-body-color);
 }
 
 .vscomp-dropbox {
@@ -4738,6 +6279,7 @@ table.dataTable thead>tr>th.sorting {
     color: var(--bs-secondary-color);
 
     .vscomp-option-text {
+        color: inherit;
         opacity: 1;
     }
 }
@@ -4794,6 +6336,32 @@ table.dataTable thead>tr>th.sorting {
 .vscomp-dropbox-close-button {
     background-color: var(--bs-body-bg);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+// Options and group headers that carry a count (the Map's Show filter, see
+// app/js/virtual-select-count-label.js): label on the left, count right-aligned.
+.vscomp-option-text:has(> .pt-vs-count) {
+    display: flex;
+    width: 100%;
+    gap: 0.75rem;
+}
+
+.pt-vs-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pt-vs-count {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--bs-secondary-color);
+    font-variant-numeric: tabular-nums;
+}
+
+.pt-vs-count-zero {
+    opacity: 0.5;
 }
 
 // Only the multi-select popups get a Confirm button beside the close button,
@@ -4918,6 +6486,165 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
+// The empty state's two ways in sit side by side; the import button's own
+// w-100 (it fills the sidebar elsewhere) would push the other onto a new line.
+.custom-fields-hint_actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+
+    .w-100 {
+        width: auto !important;
+    }
+}
+
+// "Import from Table" wizard (app/view/database_custom_import.R), built on the
+// .selection-modal frame.
+.table-import-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.6rem;
+    margin-right: auto;
+}
+
+.table-import-step {
+    font-size: 0.75rem;
+    padding: 0.1rem 0.5rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 0.75rem;
+    color: var(--bs-secondary-color);
+}
+
+// Step 1 holds a summary, not a table: size the dialog to it rather than to
+// the viewport-tall .selection-modal frame step 2 needs.
+.table-import-modal.is-check .modal-content {
+    height: auto;
+}
+
+// Step 2's body has no top padding (the toolbar carries that space instead):
+// a sticky header pins below the scrollport's padding, which rows would
+// otherwise scroll through above it.
+.table-import-modal:not(.is-check) {
+    .modal-body {
+        padding-top: 0;
+    }
+
+    .table-import-toolbar {
+        padding-top: 1.5rem;
+    }
+}
+
+// Hover list of isolate names on the wizard's stat tiles: names never wrap
+// mid-identifier, and the list is capped server-side (.TIP_MAX).
+.table-import-tooltip {
+    --bs-tooltip-max-width: 28rem;
+}
+
+.table-import-tip {
+    text-align: left;
+    font-family: monospace;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.table-import-tip_more {
+    margin-top: 0.25rem;
+    font-family: var(--bs-body-font-family);
+    font-style: italic;
+}
+
+// A labelled picker in the wizard's toolbar (sheet, key column).
+.table-import-pick {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.9rem;
+
+    .form-group,
+    .shiny-input-container {
+        margin-bottom: 0;
+    }
+}
+
+// The wizard's menus are attached to the modal (see .MENU_CONTAINER in
+// database_custom_import.R), where bootstrap-select pins them to the button's
+// width; let them grow to their longest option instead of wrapping it.
+.table-import-modal .bs-container .dropdown-menu {
+    min-width: 100%;
+    width: max-content;
+
+    .dropdown-item,
+    .text,
+    .text-muted {
+        white-space: nowrap;
+    }
+}
+
+.table-import-section {
+    margin: 1rem 0 0.6rem;
+    font-weight: 600;
+}
+
+// Column, action, name, type and result: a grid rather than a <table>, so the
+// rows' controls line up without table layout resizing them as results change.
+.table-import-row {
+    display: grid;
+    grid-template-columns:
+        minmax(9rem, 1.2fr) minmax(11rem, 1.3fr) minmax(9rem, 1fr) minmax(9rem, 0.9fr) minmax(12rem, 1.6fr);
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.45rem 0;
+    border-bottom: 1px solid var(--bs-border-color);
+
+    .form-group,
+    .shiny-input-container {
+        margin-bottom: 0;
+    }
+
+    &.is-header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        background: var(--bs-body-bg);
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--bs-secondary-color);
+    }
+}
+
+.table-import-cell {
+    min-width: 0;
+
+    &.is-column {
+        overflow-wrap: anywhere;
+    }
+
+    &.is-status {
+        font-size: 0.85rem;
+    }
+}
+
+.table-import-notes {
+    margin-bottom: 0.5rem;
+    padding-left: 1.2rem;
+    color: var(--bs-secondary-color);
+    font-size: 0.9rem;
+}
+
+.table-import-target {
+    font-size: 0.9rem;
+    overflow-wrap: anywhere;
+}
+
+.table-import-sample {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .custom-fields-hint_examples {
     list-style: none;
     padding-left: 0;
@@ -4934,4 +6661,1481 @@ table.dataTable thead>tr>th.sorting {
 
 .datepicker-dropdown {
     z-index: 9999 !important;
+}
+
+// Database overviews (cgMLST, MLST; app/logic/overview_ui.R). The aside is a
+// little wider than the Scheme Info one to fit two stat tiles across, and
+// stacks two cards when a tab has more than one.
+.scheme-info-layout>.scheme-aside.overview-aside {
+    flex: 0 0 460px;
+    width: 460px;
+    gap: var(--bs-gutter-x, 1.5rem);
+    min-height: 0;
+}
+
+// Cards stacked in the aside share its height equally and each scroll, so a
+// long list in one (many settings groups) cannot squeeze the other to nothing.
+.scheme-info-layout>.scheme-aside.overview-aside>.html-fill-item {
+    flex: 1 1 0;
+    min-height: 0;
+}
+
+.overview-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 1.25rem;
+
+    // bslib spaces stacked cards with a bottom margin; the grid gap does it here.
+    .stat-box {
+        margin-bottom: 0;
+    }
+}
+
+// Summary blocks (sections()): a plain stack, since the card body's own gap
+// would otherwise spread the captions and rows apart.
+.overview-sections {
+    display: block;
+
+    .overview-stats {
+        margin-bottom: 0.9rem;
+    }
+}
+
+.overview-section {
+    margin-bottom: 0.9rem;
+
+    &:last-child {
+        margin-bottom: 0;
+    }
+}
+
+.overview-section-title {
+    margin: 0 0 0.35rem;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+}
+
+.overview-note {
+    margin: 0.9rem 0 0;
+    font-size: 0.75rem;
+    color: var(--bs-secondary-color);
+}
+
+.overview-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: 34rem;
+    margin: 0 auto;
+
+    i,
+    svg {
+        font-size: 1.4rem;
+        opacity: 0.6;
+    }
+
+    p {
+        margin: 0;
+    }
+}
+
+// Horizontal bar rows (bar_rows()): label, track, count, share. Thin bars with
+// rounded ends on a recessive track; the figures stay in text colours and the
+// bar alone carries the tone.
+.overview-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.overview-bar {
+    display: grid;
+    grid-template-columns: minmax(5rem, 9rem) minmax(0, 1fr) 3.2rem 3.4rem;
+    align-items: center;
+    gap: 0.6rem;
+    font-size: 0.82rem;
+    cursor: default;
+}
+
+.overview-bar_label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.overview-bar_track {
+    height: 0.6rem;
+    border-radius: 4px;
+    background: var(--bs-tertiary-bg);
+    overflow: hidden;
+}
+
+.overview-bar:hover .overview-bar_track {
+    box-shadow: 0 0 0 1px var(--bs-border-color);
+}
+
+.overview-bar_fill {
+    height: 100%;
+    min-width: 2px;
+    border-radius: 4px;
+    background: var(--bs-primary);
+
+    &.is-success {
+        background: var(--bs-success);
+    }
+
+    &.is-info {
+        background: var(--bs-info);
+    }
+
+    &.is-warning {
+        background: var(--bs-warning);
+    }
+
+    &.is-danger {
+        background: var(--bs-danger);
+    }
+
+    &.is-secondary {
+        background: var(--bs-secondary-color);
+    }
+}
+
+.overview-bar_value {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.overview-bar_share {
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    color: var(--bs-secondary-color);
+}
+
+.overview-allele-bars {
+    flex: 0 0 auto;
+}
+
+// Provenance checks: one row per check, the tone on the left edge and the icon.
+.overview-checks {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.overview-check {
+    --overview-tone: var(--bs-secondary-color);
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--bs-border-color);
+    border-left: 3px solid var(--overview-tone);
+    border-radius: 8px;
+
+    >i,
+    >svg {
+        flex: 0 0 auto;
+        margin-top: 0.2rem;
+        color: var(--overview-tone);
+    }
+
+    &.is-success {
+        --overview-tone: var(--bs-success);
+    }
+
+    &.is-info {
+        --overview-tone: var(--bs-info);
+    }
+
+    &.is-warning {
+        --overview-tone: var(--bs-warning);
+    }
+
+    &.is-danger {
+        --overview-tone: var(--bs-danger);
+    }
+}
+
+.overview-check_body {
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.overview-check_title {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.overview-check_count {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--bs-secondary-color);
+}
+
+.overview-check_detail {
+    margin: 0.2rem 0 0;
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+}
+
+// Grouped lists on the Diagnostics tab (scheme releases, typing settings).
+.overview-group {
+    padding: 0.55rem 0;
+    border-bottom: 1px solid var(--bs-border-color-translucent);
+    font-size: 0.82rem;
+
+    &:first-child {
+        padding-top: 0;
+    }
+
+    &:last-child {
+        border-bottom: none;
+    }
+}
+
+.overview-group_head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 600;
+}
+
+.overview-group_badges {
+    display: flex;
+    gap: 0.35rem;
+    flex: 0 0 auto;
+}
+
+.overview-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 1.3rem;
+    padding: 0 0.45rem;
+    border: 1px dashed;
+    border-radius: 6px;
+    font-size: 0.62rem;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+
+    &.is-primary {
+        color: var(--bs-primary);
+    }
+}
+
+// The selected profile of AMR Overview's Distribution tab: the longest card of
+// the aside, so it takes twice the height of the bar cards beside it.
+.scheme-info-layout>.scheme-aside.overview-aside>.html-fill-item:has(.overview-profile) {
+    flex-grow: 2;
+}
+
+.overview-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.overview-chip {
+    padding: 0.15rem 0.55rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 999px;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+    background: var(--bs-tertiary-bg);
+
+    &.is-primary {
+        color: var(--bs-primary);
+        border-color: var(--bs-primary);
+    }
+
+    &.is-secondary {
+        color: var(--bs-body-color);
+    }
+}
+
+.overview-group_meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.9rem;
+    margin-top: 0.2rem;
+    color: var(--bs-secondary-color);
+
+    i,
+    svg {
+        margin-right: 0.3rem;
+        opacity: 0.7;
+    }
+}
+
+// Floating help button (app/view/help.R), bottom-right of the module it
+// belongs to; hidden along with that module's panel.
+.help-fab {
+    position: fixed;
+    right: 1.25rem;
+    bottom: 1.25rem;
+    z-index: 1030;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 1.1rem;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+    background: var(--bs-body-bg);
+}
+
+// Help dialog: a portrait sheet of paper, taller than wide, that scrolls
+// inside rather than growing past the viewport.
+.help-modal {
+    .modal-dialog {
+        max-width: min(46rem, 94vw);
+        margin: 1rem auto;
+    }
+
+    .modal-content {
+        height: min(calc(100vh - 2rem), 66rem);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .modal-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 2.5rem 3rem;
+    }
+}
+
+.help-page {
+    line-height: 1.55;
+
+    h1 {
+        font-size: 1.6rem;
+        margin-bottom: 0.75rem;
+    }
+
+    h2 {
+        font-size: 1.15rem;
+        margin: 2rem 0 0.6rem;
+        padding-bottom: 0.3rem;
+        border-bottom: 1px solid var(--bs-border-color);
+    }
+
+    h3 {
+        font-size: 0.95rem;
+        font-weight: 600;
+        margin: 1.25rem 0 0.4rem;
+    }
+
+    ul {
+        padding-left: 1.2rem;
+    }
+
+    li {
+        margin-bottom: 0.3rem;
+    }
+
+    code {
+        font-size: 0.85em;
+    }
+}
+
+.help-lead {
+    font-size: 1.05rem;
+    color: var(--bs-secondary-color);
+}
+
+.help-note {
+    font-size: 0.9rem;
+    color: var(--bs-secondary-color);
+}
+
+// Term / explanation pairs, side by side.
+.help-terms {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 0.35rem 1rem;
+    margin-bottom: 1rem;
+
+    dt {
+        font-weight: 600;
+    }
+
+    dd {
+        margin: 0;
+    }
+}
+
+.help-table {
+    font-size: 0.9rem;
+
+    td:first-child {
+        white-space: nowrap;
+    }
+}
+
+// Right end of a table card's header: a switch (AMR Overview's element type),
+// the export button and the hint, in that order.
+.overview-header-end {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-left: auto;
+}
+
+.overview-header-controls .btn-group {
+    margin-block: -0.25rem;
+}
+
+// AMR Overview's element-type picker (Distribution) and source switch (tab
+// bar): one equal-width column per choice instead of widths following each
+// label's text. `1fr` columns size to the widest label; the hidden `.btn-check`
+// inputs are absolutely positioned and take no column.
+#app-database-amr_overview-dist_type,
+#app-database-amr_overview-source {
+    .btn-group-container-sw {
+        display: grid !important;
+        grid-auto-flow: column;
+        grid-auto-columns: 1fr;
+    }
+
+    .btn-group-container-sw .btn {
+        white-space: nowrap;
+    }
+}
+
+// AMR Overview's source switch, at the right end of the tab bar. The tabs sit
+// on the header's bottom edge, so a flex item would line up with them; taken
+// out of the flow it centres on the whole 49px header instead.
+.card-header:has(.amr-source-switch) {
+    position: relative;
+}
+
+.nav-item:has(> .amr-source-switch) {
+    position: absolute;
+    right: var(--bs-card-cap-padding-x, 1rem);
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.amr-source-switch .form-group {
+    margin-bottom: 0;
+}
+
+.amr-source-switch .btn-group {
+    margin-block: 0;
+}
+
+// The hover hint wraps each label, so the label takes over the button's padding
+// to make the whole button, not just its text, the hover target.
+.amr-source-switch .btn {
+    padding: 0;
+
+    bslib-tooltip {
+        display: contents;
+    }
+
+    span {
+        display: block;
+        padding: var(--bs-btn-padding-y) var(--bs-btn-padding-x);
+    }
+}
+
+// Details of one selected call (AMR Overview's Elements tab): label column and
+// value column, the values free to wrap.
+.overview-detail {
+    overflow-y: auto;
+    min-height: 0;
+    padding: 0.25rem 0.5rem;
+
+    dl {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: 0.45rem 1rem;
+        margin: 0;
+        font-size: 0.85rem;
+    }
+
+    dt {
+        font-size: 0.68rem;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--bs-secondary-color);
+        padding-top: 0.1rem;
+    }
+
+    dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
+// The question mark that explains a card on hover or focus (overview_ui
+// hint_icon()), at the right end of its header; the explanation lives in a
+// tooltip, not the body.
+.overview-hint {
+    display: inline-flex;
+    align-items: center;
+    margin-left: auto;
+    color: var(--bs-secondary-color);
+    cursor: help;
+
+    &:hover,
+    &:focus-visible {
+        color: var(--bs-primary);
+        outline: none;
+    }
+}
+
+// Several calls of one element in an isolate (AMR Overview) are set apart.
+.overview-detail dl+dl {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+}
+
+
+// Overview card headers (cgMLST, MLST, AMR, Isolates): shorter than the 49px
+// the tab bar keeps, with the title centred whether or not an export button
+// sits beside it.
+.tab-pane[data-value="cgmlst_overview"],
+.tab-pane[data-value="mlst_overview"],
+.tab-pane[data-value="amr_overview"],
+.tab-pane[data-value="isolate_overview"] {
+    .bslib-card .card-header:not(:has(> .card-header-tabs)) {
+        height: 42px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-top: 0;
+        padding-bottom: 0;
+    }
+}
+
+// Overview table text cells stop at one line (overview_ui TRUNCATE_CELL), as
+// every row must be one line high for Scroller; the full value shows on hover.
+.overview-truncate {
+    max-width: 20rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+// Column headers never wrap: the tables scroll sideways rather than stack a
+// name like "Mean Contig (bp)" over several lines.
+table.dataTable.overview-table thead th {
+    white-space: nowrap;
+}
+
+// The global `th.sorting { padding-top: 0 }` rule leaves the header label
+// above the cell's middle, where DT centres its sort arrows (50% of the cell),
+// and only on columns not currently sorted. Symmetric padding with a middle
+// alignment puts label and arrows on one line in every sort state.
+table.dataTable.overview-table thead>tr>th,
+.values-table table.dataTable thead>tr>th,
+.custom-fields-values table.dataTable thead>tr>th {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+    vertical-align: middle;
+}
+
+// A line of allele details between the picker and the sequence (the cgMLST
+// allele hash).
+.overview-allele-info {
+    display: flex;
+    gap: 0.6rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+}
+
+.overview-allele-info_label {
+    flex: 0 0 auto;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+}
+
+.overview-allele-info_value {
+    font-family: monospace;
+}
+
+// The AMR Overview's carrier search keeps to its column: a long selected label
+// is cut with an ellipsis instead of widening the control, and its options wrap.
+.loci-controls .selectize-control {
+    width: 100%;
+    max-width: 100%;
+
+    // Padding and border inside the 100%, not on top of it, and no growing to
+    // fit the label (Bootstrap 5's selectize theme sets min-width: fit-content).
+    .selectize-input {
+        box-sizing: border-box;
+        width: 100%;
+        min-width: 0;
+        overflow: hidden;
+
+        >.item {
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+    }
+}
+
+.selectize-dropdown .option {
+    overflow-wrap: anywhere;
+}
+
+// Server-side selectize dropdowns (AMR Overview's carrier search) stay inside
+// the window like every other picker.
+.selectize-dropdown-content {
+    max-height: min(18rem, 45vh);
+}
+
+// Brand -----------------------------------------------------------------------
+// Colours of the PhyloTrace hex logo: its green ring and its slate fill.
+:root {
+    --pt-brand-green: #3c8c56;
+    --pt-brand-ink: #282f39;
+}
+
+[data-bs-theme="dark"] {
+    --pt-brand-green: #62b47c;
+}
+
+// The Liora Bioinformatics logo ships in a black and a white variant (see
+// brand_logo() in app/view/about.R); show the one that reads on the theme.
+.brand-logo {
+    display: block;
+    max-width: 100%;
+    height: auto;
+}
+
+.brand-logo--dark {
+    display: none;
+}
+
+[data-bs-theme="dark"] {
+    .brand-logo--light {
+        display: none;
+    }
+
+    .brand-logo--dark {
+        display: block;
+    }
+}
+
+// Navbar utilities ------------------------------------------------------------
+// Version, About, theme and power share one nav item (see main.R): an inline
+// cluster on the expanded navbar, a row of its own in the collapsed menu.
+.navbar-utilities {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+}
+
+.navbar-version {
+    margin-right: 0.5rem;
+    padding: 0.1rem 0.55rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: 999px;
+    font-family: var(--bs-font-monospace);
+    font-size: 0.75rem;
+    color: var(--bs-secondary-color);
+    white-space: nowrap;
+}
+
+.navbar .navbar-toggle,
+.navbar .navbar-toggler {
+    padding: 0.35rem 0.55rem;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-size: 1.1rem;
+
+    &:hover {
+        background-color: var(--bs-tertiary-bg);
+    }
+
+    &:focus {
+        box-shadow: none;
+    }
+
+    &:focus-visible {
+        box-shadow: 0 0 0 0.2rem rgba(var(--bs-emphasis-color-rgb), 0.15);
+    }
+}
+
+// Pushes the loaded database's name (inserted on load, see main.R) to the right
+// of the tabs - only while the tabs are a row.
+@media (min-width: 992px) {
+    .navbar-db-item {
+        margin-left: auto;
+    }
+}
+
+// Collapsed menu (below Bootstrap's lg breakpoint, where bslib collapses the
+// navbar): tabs as full-width rows with the active one marked by a side bar
+// instead of the underline, and the utility cluster as a separated row below.
+@media (max-width: 991.98px) {
+    .navbar .navbar-collapse {
+        .navbar-nav {
+            gap: 2px;
+            margin-top: 0.5rem;
+            padding-block: 0.5rem;
+            border-top: 1px solid var(--bs-border-color-translucent);
+        }
+
+        .nav-underline .nav-link {
+            margin-bottom: 0;
+            padding-block: 0.55rem;
+            // bslib pins underline links to 5px side padding with !important.
+            padding-inline: 0.75rem !important;
+            border-bottom: 0;
+            border-radius: 6px;
+
+            &:hover {
+                background-color: var(--bs-tertiary-bg);
+            }
+
+            &.active {
+                background-color: var(--bs-tertiary-bg);
+                box-shadow: inset 3px 0 0 var(--pt-brand-green);
+            }
+        }
+
+        .navbar-utilities {
+            margin-top: 0.5rem;
+            padding: 0.5rem 0.25rem 0 0.75rem;
+            border-top: 1px solid var(--bs-border-color-translucent);
+        }
+
+        .navbar-version {
+            margin-right: auto;
+        }
+
+        #loaded-db-path {
+            max-width: 100%;
+            padding: 0.55rem 0.75rem 0;
+        }
+    }
+}
+
+// Start screen (app/view/landing_page.R) ---------------------------------------
+// Introduction left, database card right, over a faint minimum spanning tree
+// silhouette; the maker footer underneath.
+// One column below the lg breakpoint; the large hex logo goes on narrow
+// screens, where the navbar brand already shows it.
+.landing {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    padding: 0 clamp(1rem, 4vw, 3rem);
+    // A fill item of the tab pane (see main.R), so it scrolls itself when the
+    // window is too short for its content.
+    overflow-x: hidden;
+    overflow-y: auto;
+}
+
+// Decorative: the silhouette is a mask, so its colour follows the theme.
+.landing_backdrop {
+    position: absolute;
+    z-index: -1;
+    right: -4vw;
+    bottom: 3rem;
+    width: min(64vw, 70rem);
+    aspect-ratio: 1279 / 966;
+    background-color: var(--pt-brand-ink);
+    opacity: 0.07;
+    pointer-events: none;
+    -webkit-mask: url("../images/mst_silhouette.png") center / contain no-repeat;
+    mask: url("../images/mst_silhouette.png") center / contain no-repeat;
+}
+
+[data-bs-theme="dark"] .landing_backdrop {
+    background-color: #b9cde4;
+    opacity: 0.06;
+}
+
+.landing_main,
+.landing_footer {
+    width: 100%;
+    max-width: 74rem;
+    margin-inline: auto;
+}
+
+.landing_main {
+    flex: 1 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    align-items: center;
+    gap: clamp(2rem, 5vw, 5rem);
+    padding-block: clamp(1.5rem, 6vh, 4rem);
+}
+
+.landing_hero {
+    display: flex;
+    align-items: flex-start;
+    gap: clamp(1rem, 2.5vw, 2rem);
+    min-width: 0;
+}
+
+.landing_logo {
+    flex: none;
+    width: clamp(5rem, 9vw, 8.5rem);
+    height: auto;
+    filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.18));
+}
+
+.landing_intro {
+    min-width: 0;
+}
+
+.landing_title {
+    margin: 0;
+    font-size: clamp(2.25rem, 4.2vw, 3.5rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.05;
+    color: var(--bs-emphasis-color);
+}
+
+.landing_tagline {
+    max-width: 30ch;
+    margin: 0.75rem 0 0;
+    font-size: clamp(1.05rem, 1.6vw, 1.35rem);
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--bs-emphasis-color);
+}
+
+.landing_lead {
+    max-width: 44ch;
+    margin: 0.75rem 0 0;
+    color: var(--bs-secondary-color);
+}
+
+.landing_actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.75rem;
+
+    .btn {
+        min-width: 11rem;
+        padding-block: 0.6rem;
+    }
+}
+
+// Database card. Its body is re-rendered on every selection change; the fixed
+// minimum height and the fade-in keep that swap from jolting the layout.
+.landing-db {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    min-width: 0;
+    padding: clamp(1.25rem, 2.5vw, 1.75rem);
+    border: 1px solid var(--bs-border-color-translucent);
+    border-radius: 14px;
+    background-color: var(--bs-body-bg);
+    box-shadow:
+        0 1px 2px rgba(16, 24, 40, 0.04),
+        0 12px 32px -8px rgba(16, 24, 40, 0.14);
+}
+
+[data-bs-theme="dark"] .landing-db {
+    background-color: var(--bs-tertiary-bg);
+    box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.5);
+}
+
+.landing-db_body {
+    // Shiny's own recalculation fade is replaced by the delayed overlay below.
+    --shiny-fade-opacity: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 13rem;
+
+    >* {
+        animation: landing-fade-in 0.22s ease-out both;
+    }
+}
+
+@keyframes landing-fade-in {
+    from {
+        opacity: 0;
+        transform: translateY(4px);
+    }
+
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+.landing-db_entry {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    min-width: 0;
+}
+
+.landing-db_entry--empty {
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    text-align: center;
+}
+
+.landing-db_kicker {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--bs-secondary-color);
+}
+
+.landing-db_title {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    min-width: 0;
+}
+
+.landing-db_thumb {
+    flex: none;
+    width: 3.25rem;
+    height: 3.25rem;
+    border: 1px solid var(--bs-border-color-translucent);
+    border-radius: 12px;
+    object-fit: cover;
+}
+
+.landing-db_thumb--icon {
+    display: grid;
+    place-items: center;
+    background-color: var(--bs-secondary-bg);
+    font-size: 1.3rem;
+    color: var(--bs-secondary-color);
+}
+
+.landing-db_thumb--warning {
+    background-color: var(--bs-warning-bg-subtle);
+    color: var(--bs-warning-text-emphasis);
+}
+
+.landing-db_heading {
+    min-width: 0;
+}
+
+// Up to two lines. Breaks fall after "_" and "-" (see breakable() in
+// landing_page.R); `anywhere` is only the fallback for a name without them.
+.landing-db_name {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 1.15rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--bs-emphasis-color);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+}
+
+.landing-db_species {
+    font-style: italic;
+    color: var(--bs-secondary-color);
+}
+
+.landing-db_path {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    font-family: var(--bs-font-monospace);
+    font-size: 0.78rem;
+    color: var(--bs-secondary-color);
+    overflow-wrap: anywhere;
+
+    >:first-child {
+        flex: none;
+    }
+}
+
+.landing-db_facts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem 1.25rem;
+    margin: 0;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+
+    dt {
+        font-size: 0.7rem;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--bs-secondary-color);
+    }
+
+    dd {
+        margin: 0.1rem 0 0;
+        font-weight: 500;
+        color: var(--bs-emphasis-color);
+        overflow-wrap: anywhere;
+    }
+}
+
+.landing-db_alert {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--bs-danger-border-subtle);
+    border-radius: 10px;
+    background-color: var(--bs-danger-bg-subtle);
+    font-size: 0.9rem;
+    line-height: 1.4;
+    color: var(--bs-danger-text-emphasis);
+
+    >:first-child {
+        flex: none;
+        margin-top: 0.2rem;
+    }
+}
+
+.landing-db_empty-icon {
+    display: grid;
+    place-items: center;
+    width: 3.5rem;
+    height: 3.5rem;
+    margin-bottom: 0.35rem;
+    border-radius: 50%;
+    background-color: var(--bs-secondary-bg);
+    font-size: 1.4rem;
+    color: var(--bs-secondary-color);
+}
+
+.landing-db_empty-title {
+    font-weight: 700;
+    color: var(--bs-emphasis-color);
+}
+
+.landing-db_hint {
+    max-width: 34ch;
+    margin: 0;
+    font-size: 0.9rem;
+    color: var(--bs-secondary-color);
+}
+
+.landing-db_load {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding-block: 0.8rem;
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+// Shown by app/js/delayed-busy.js only once a card update runs past a short
+// delay, then kept up for a minimum time, so a fast update never flashes it.
+.landing-db_busy {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    border-radius: inherit;
+    background-color: rgba(var(--bs-body-bg-rgb), 0.7);
+    opacity: 0;
+    visibility: hidden;
+    transition:
+        opacity 0.2s ease,
+        visibility 0s linear 0.2s;
+
+    .spinner-border {
+        width: 2rem;
+        height: 2rem;
+        border-width: 0.2rem;
+        color: var(--pt-brand-green);
+    }
+}
+
+.landing-db.is-busy .landing-db_busy {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.2s ease;
+}
+
+.landing_footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.5rem;
+    padding-block: 1rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+}
+
+.landing_maker {
+    flex: none;
+
+    .brand-logo {
+        width: auto;
+        height: 1.75rem;
+    }
+}
+
+.landing_legal {
+    flex: 1 1 auto;
+    text-align: center;
+}
+
+.about-link {
+    font-weight: 600;
+    color: inherit;
+    text-decoration: none;
+
+    &:hover,
+    &:focus-visible {
+        color: var(--bs-emphasis-color);
+        text-decoration: underline;
+    }
+}
+
+@media (max-width: 991.98px) {
+
+    .landing_main,
+    .landing_footer {
+        max-width: 40rem;
+    }
+
+    .landing_main {
+        grid-template-columns: minmax(0, 1fr);
+        align-items: start;
+    }
+
+    .landing_backdrop {
+        top: 1rem;
+        right: -30vw;
+        bottom: auto;
+        width: 110vw;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .landing_logo {
+        display: none;
+    }
+
+    .landing_actions .btn {
+        flex: 1 1 100%;
+    }
+
+    .landing_footer {
+        justify-content: center;
+        text-align: center;
+    }
+}
+
+// Short windows: keep the database card above the fold.
+@media (max-height: 700px) and (min-width: 992px) {
+    .landing_logo {
+        width: 4.5rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .landing-db_body>* {
+        animation: none;
+    }
+}
+
+// About dialog (app/view/about.R) -----------------------------------------------
+// Shares the help dialog's sheet (.help-modal), but shrink-wraps its shorter
+// content instead of keeping the help page's fixed portrait height.
+.about-modal .modal-content {
+    height: auto;
+    max-height: min(calc(100vh - 2rem), 66rem);
+}
+
+.about {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.about_head {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.about_logo {
+    flex: none;
+    width: 4.5rem;
+    height: auto;
+}
+
+.about_title {
+    margin: 0;
+    font-size: 1.75rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+}
+
+.about_tagline {
+    margin: 0.2rem 0 0;
+    color: var(--bs-secondary-color);
+}
+
+.about_lead {
+    margin: 0;
+}
+
+.about_points {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    li {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+        padding: 0.75rem 0.9rem;
+        border-left: 3px solid var(--pt-brand-green);
+        border-radius: 4px 10px 10px 4px;
+        background-color: var(--bs-tertiary-bg);
+        font-size: 0.875rem;
+    }
+
+    strong {
+        color: var(--bs-emphasis-color);
+    }
+
+    span {
+        color: var(--bs-secondary-color);
+    }
+}
+
+.about_facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.45rem 1.5rem;
+    margin: 0;
+    font-size: 0.9rem;
+
+    dt {
+        font-weight: 600;
+        color: var(--bs-secondary-color);
+    }
+
+    dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+    }
+}
+
+.about_maker {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+
+    a {
+        flex: none;
+    }
+
+    p {
+        margin: 0;
+    }
+}
+
+.about_maker-logo {
+    width: 11rem;
+    height: auto;
+}
+
+.about_disclaimer {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+}
+
+.about_credits {
+    margin-bottom: 1rem;
+    font-size: 0.8rem;
+    color: var(--bs-secondary-color);
+
+    summary {
+        cursor: pointer;
+    }
+
+    ul {
+        max-height: 12rem;
+        overflow-y: auto;
+        margin: 0.5rem 0 0;
+        padding-left: 1.1rem;
+    }
+
+    a {
+        color: inherit;
+    }
+}
+
+@media (max-width: 575.98px) {
+
+    .about_points,
+    .about_facts {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .about_facts dd {
+        margin-bottom: 0.4rem;
+    }
+
+    .about_maker {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+}
+// Scheme download guide (app/logic/scheme_guide.R) -----------------------------
+// Shares the about dialog's sheet (.help-modal.about-modal), a little wider so
+// the commands fit without scrolling sideways.
+.scheme-guide-modal .modal-dialog {
+    max-width: min(54rem, 94vw);
+}
+
+.scheme-guide {
+    >.setup-note {
+        margin-bottom: 1.5rem;
+    }
+
+    // The steps read as body text here, not as the setup's compact overview.
+    .setup-plan {
+        gap: 1.25rem;
+    }
+
+    .setup-plan_number {
+        width: 1.7rem;
+        height: 1.7rem;
+        font-size: 0.8rem;
+    }
+
+    .setup-plan_title {
+        font-size: 1rem;
+        margin: 0.15rem 0 0.35rem;
+    }
+
+    .setup-plan_item>div {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .setup-plan_detail {
+        font-size: 0.9rem;
+        line-height: 1.55;
+        color: var(--bs-body-color);
+
+        p {
+            margin: 0 0 0.5rem;
+        }
+
+        ol {
+            margin: 0 0 0.5rem;
+            padding-left: 1.2rem;
+        }
+    }
+}
+
+.scheme-guide_head {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+
+    .scheme-guide_title {
+        margin: 0;
+        padding: 0;
+        border: 0;
+        font-size: 1.4rem;
+    }
+}
+
+.scheme-guide_code {
+    position: relative;
+    margin: 0.25rem 0 0.6rem;
+
+    pre {
+        margin: 0;
+        padding: 0.75rem 6.5rem 0.75rem 1rem;
+        border: 1px solid var(--bs-border-color);
+        border-radius: 8px;
+        background: var(--bs-tertiary-bg);
+        font-size: 0.78rem;
+        line-height: 1.5;
+        overflow-x: auto;
+        white-space: pre;
+    }
+
+    code {
+        padding: 0;
+        background: none;
+        color: var(--bs-body-color);
+        font-size: inherit;
+    }
+
+    textarea {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+    }
+}
+
+.scheme-guide_copy {
+    position: absolute;
+    top: 0.45rem;
+    right: 0.45rem;
+    padding: 0.1rem 0.5rem;
+    font-size: 0.75rem;
+    background: var(--bs-body-bg);
+
+    .scheme-guide_copy-done {
+        display: none;
+        color: var(--bs-success);
+    }
+
+    &.is-copied {
+        .scheme-guide_copy-idle {
+            display: none;
+        }
+
+        .scheme-guide_copy-done {
+            display: inline;
+        }
+    }
 }

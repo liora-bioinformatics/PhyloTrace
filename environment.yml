@@ -63,14 +63,13 @@ dependencies:
   - r-rvest
   - r-sf
   - r-shiny
-  - r-shinyfiles
   - r-shinyjs
   - r-shinywidgets
+  - r-stringi
   - r-svglite
   - r-terra
   - r-testthat
   - r-tibble
-  - r-tidygeocoder
   - r-tidyr
   - r-viridislite
   - r-visnetwork=2.1.4=r43_0

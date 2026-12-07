@@ -1,0 +1,30 @@
+{
+  "user_agent": "PhyloTrace scheme index (+https://github.com/liora-bioinformatics/PhyloTrace; info@liora-bioinformatics.com)",
+  "delay_seconds": 2,
+  "sources": {
+    "cgmlst_org": {
+      "enabled": true,
+      "url": "https://www.cgmlst.org/ncs/",
+      "reason": "The scheme list page /ncs/ is open to automated access (robots.txt blocks only /ncs/schema/ and /ncs/strain/)."
+    },
+    "chewie_ns": {
+      "enabled": true,
+      "api": "https://chewbbaca.online/api/NS/api",
+      "reason": "The Chewie-NS API invites programmatic use, asking for a pause between requests."
+    },
+    "pubmlst": {
+      "enabled": true,
+      "api": "https://rest.pubmlst.org/db",
+      "page": "https://pubmlst.org/bigsdb?db={db}",
+      "delay_seconds": 0,
+      "robots_permission": "Written permission from PubMLST (Keith Jolley, University of Oxford), 2026-11-19: robots.txt targets crawler bots, not scripted API use; sequential requests from one process, no pause needed.",
+      "reason": "Metadata listing allowed in writing by PubMLST on 2026-11-19 (see providers.json)."
+    },
+    "pasteur": {
+      "enabled": true,
+      "api": "https://bigsdb.pasteur.fr/api/db",
+      "page": "https://bigsdb.pasteur.fr/cgi-bin/bigsdb/bigsdb.pl?db={db}",
+      "reason": "Metadata listing confirmed as compliant by Institut Pasteur on 2026-11-19 for sequential requests with pauses and a contact address (see providers.json)."
+    }
+  }
+}

@@ -22,7 +22,8 @@ box::use(
     removeNotification,
     selectInput,
     uiOutput,
-    renderUI
+    renderUI,
+    HTML
   ],
   bslib[
     page_sidebar,
@@ -35,20 +36,18 @@ box::use(
     nav_item,
     nav_select,
     nav_insert,
-    nav_remove,
     nav_hide,
-    nav_show,
     as_fill_carrier,
-    toggle_dark_mode
+    toggle_dark_mode,
+    tooltip
   ],
   shinyjs[runjs],
-  htmltools[tagQuery],
   waiter[useWaiter, waiterShowOnLoad, Waiter, spin_flower],
   htmltools[attachDependencies, findDependencies],
 )
 box::use(
   app / logic / app_meta[APP_VERSION],
-  app / logic / database_functions[migrate_species_name, sync_metadata_table],
+  app / logic / database_functions[sync_metadata_table],
   app / logic / db_compat[check_db_loadable],
   app / logic / db_events[bump_all, new_bus],
   app / logic / db_guard[db_failed, guard_db, report_db_failure],
@@ -57,9 +56,19 @@ box::use(
   app / logic / logging[log_event, start_session_log],
   app / logic / paths[stat_json, app_local_share_path],
   app / logic / pymlst[hash_database, hashes_pending],
+  app /
+    logic /
+    session_restart[
+      begin_session,
+      end_session,
+      restart_session,
+      take_start_tab,
+      theme_restore_script
+    ],
+  app / view / about,
   app / view / landing_page,
-  app / view / scheme_browser,
   app / view / database,
+  app / view / db_wizard,
   app / view / typing,
   app / view / analysis_dashboard,
   app / view / visualization,
@@ -70,15 +79,21 @@ fillable_panel <- function(...) {
   as_fill_carrier(nav_panel(...))
 }
 
-# shinyFiles asset stripping logic
-strip_shinyfiles_assets <- function(ui) {
-  tagQuery(ui)$find("script")$filter(function(node, i) {
-    src <- node$attribs$src
-    !is.null(src) && grepl("^sF/", src)
-  })$remove()$resetSelected()$find("link")$filter(function(node, i) {
-    href <- node$attribs$href
-    !is.null(href) && grepl("^sF/", href)
-  })$remove()$allTags()
+# The modal a restarted session opens with after a database failed to load.
+load_failed_modal <- function(title, reason) {
+  div(
+    class = "start-modal",
+    modalDialog(
+      title = tagList(icon("triangle-exclamation"), " ", title),
+      tags$p(reason),
+      tags$p(
+        class = "text-muted mb-0",
+        "Select another database or create a new one to continue."
+      ),
+      easyClose = TRUE,
+      footer = modalButton("OK")
+    )
+  )
 }
 
 #' @export
@@ -86,6 +101,8 @@ ui <- function(id) {
   ns <- NS(id)
 
   main_layout <- tagList(
+    tags$script(HTML(theme_restore_script())),
+    tags$link(rel = "stylesheet", href = "static/fonts/fonts.css"),
     useWaiter(),
     waiterShowOnLoad(
       html = div(
@@ -109,39 +126,51 @@ ui <- function(id) {
       ),
       window_title = "PhyloTrace",
       # Baseline Bootstrap 5 theme; the navbar button toggles its light/dark mode.
-      theme = bs_theme(version = 5, preset = "shiny"),
+      # The preset's fonts would be imported from Google Fonts; the app serves
+      # them itself (static/fonts), so it starts the same offline.
+      theme = bs_theme(version = 5, preset = "shiny", "web-font-path" = FALSE),
       navbar_options = navbar_options(underline = TRUE),
-      nav_panel(
+      fillable_panel(
         title = "Load Database",
         value = "landing_page_panel",
         landing_page$ui(ns("landing_page"))
       ),
       nav_panel(
-        title = "Scheme Browser",
-        value = "scheme_browser_panel",
-        scheme_browser$ui(ns("scheme_browser"))
+        title = "Create Database",
+        value = "db_wizard_panel",
+        db_wizard$ui(ns("db_wizard"))
       ),
       nav_spacer(),
       # Empty (renders nothing) whenever no typing run is active - see
       # output$typing_indicator. Always present in the navbar so it is
       # recognisable from any tab, not just Add Isolates.
       nav_item(uiOutput(ns("typing_indicator"), inline = TRUE)),
-      nav_item(paste0("v", APP_VERSION)),
-      issue_report$ui(ns("issue_report")),
+      # One cluster rather than an item each, so the collapsed menu shows them
+      # as a single row under the tabs instead of a column of loose icons.
       nav_item(
-        actionButton(
-          inputId = ns("toggle_dark"),
-          label = NULL,
-          icon = icon("moon"),
-          title = "Toggle Light/Dark Mode"
-        )
-      ),
-      nav_item(
-        actionButton(
-          inputId = ns("quit"),
-          label = NULL,
-          icon = icon("power-off"),
-          title = "Turn Off"
+        div(
+          class = "navbar-utilities",
+          tags$span(
+            class = "navbar-version",
+            title = "PhyloTrace version",
+            paste0("v", APP_VERSION)
+          ),
+          about$ui(ns("about")),
+          issue_report$ui(ns("issue_report")),
+          actionButton(
+            inputId = ns("toggle_dark"),
+            label = NULL,
+            icon = icon("moon"),
+            title = "Toggle Light/Dark Mode",
+            `aria-label` = "Toggle light/dark mode"
+          ),
+          actionButton(
+            inputId = ns("quit"),
+            label = NULL,
+            icon = icon("power-off"),
+            title = "Turn Off",
+            `aria-label` = "Turn off PhyloTrace"
+          )
         )
       )
     )
@@ -165,55 +194,21 @@ server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
-    # ========================================================================
-    # [A/B TEST — TEMPORARY, REVERT AFTER CONFIRMING] The real fix (the
-    # RAM-scaled heap cap) is DISABLED via `if (FALSE)` below so the runaway can
-    # be reproduced. A single high safety ceiling (14 GB) is left active so the
-    # balloon throws `cannot allocate vector` near the top instead of hard-OOMing
-    # the machine (which crashes Positron). Expect: RAM climbs from ~130 MB
-    # toward 14 GB and the DataTable goes blank on reload-after-typing — that is
-    # the bug returning.
-    # TO RESTORE THE FIX: delete the mem.maxVSize(14000) line and change
-    # `if (FALSE)` to `if (TRUE)`.
-    # mem.maxVSize(14000) # [A/B TEST] safety ceiling ONLY — not the fix
-    # ========================================================================
-
-    # Bound R's vector heap so its garbage-collection trigger cannot balloon.
-    # R amortises GC by letting the heap grow before collecting; left unbounded
-    # on this app the trigger grew into the tens of GB, so *reclaimable* garbage
-    # (the live working set is only ~130 MB) piled up to ~19 GB between
-    # collections. A reload's reset cascade on a memory-tight machine then tipped
-    # it into swap — RAM spiked and the freshly shown Database Browser rendered
-    # its DataTable blank. Capping the heap forces R to collect before it
-    # balloons; the cap is far above any real working set so it never limits
-    # actual work. Scaled to physical RAM (Linux /proc/meminfo) so it adapts
-    # across machines, with an 8 GB fallback when that can't be read.
-    if (FALSE) {
-      local({
-        mem_total_mb <- tryCatch(
-          {
-            line <- grep(
-              "^MemTotal",
-              readLines("/proc/meminfo"),
-              value = TRUE
-            )[1]
-            as.numeric(gsub("\\D", "", line)) / 1024
-          },
-          error = function(e) NA_real_
-        )
-        cap <- if (is.finite(mem_total_mb)) {
-          max(4096, floor(mem_total_mb * 0.5))
-        } else {
-          8192
-        }
-        suppressWarnings(try(mem.maxVSize(cap), silent = TRUE))
-      })
+    # Closing the window stops the app; a restart (see return_to_start()) hands
+    # over to the session the reloaded page opens instead.
+    restart_notice <- begin_session()
+    session$onSessionEnded(function() end_session())
+    if (!is.null(restart_notice)) {
+      showModal(restart_notice)
+    }
+    # A restart can ask to open on a tab other than the landing page (starting
+    # a new database setup reopens the setup itself).
+    start_tab <- take_start_tab()
+    if (!is.null(start_tab)) {
+      nav_select(id = "tabs", selected = start_tab)
     }
 
-    # Kill server on session end
-    session$onSessionEnded(function() {
-      stopApp()
-    })
+    about$server("about")
 
     # Light/dark mode toggle
     observeEvent(input$toggle_dark, {
@@ -248,16 +243,13 @@ server <- function(id) {
       later::later(stopApp, delay = 0.5)
     })
 
-    # Shared reset signal: incremented only when the user returns to the
-    # landing screen (input$reset). Landing Page and Scheme Browser are the
-    # only listeners - Landing Page nulls its load_trigger on this signal so
-    # a stale remembered db_path isn't picked up before the user explicitly
-    # loads one again.
-    session_reset <- reactiveVal(0L)
-
-    # Bumped whenever every other module should tear down / re-query its
-    # state: on a full session_reset AND on "Reload Database" (input$reload_db).
-    # Deliberately NOT observed by Landing Page/Scheme Browser - if it were,
+    # Bumped by "Reload Database" (input$reload_db): the same database stays
+    # open and its panels stay mounted, but every module drops its transient
+    # state and re-queries. Passed to the modules as their `session_reset`
+    # argument. Returning to the start screen does not use it - that restarts
+    # the session (see return_to_start()).
+    #
+    # Deliberately NOT given to Landing Page/Create Database - if it were,
     # "Reload Database" would null out Landing Page's load_trigger (hence
     # db_path) without ever re-firing it, since that lightweight reload never
     # sends the user back to the landing screen to press Load again.
@@ -294,22 +286,20 @@ server <- function(id) {
     # staleness marker rather than a cue to reload over the user's work.
     db_rev <- new_bus()
 
-    SCHEME_BROWSER_vals <- scheme_browser$server(
-      "scheme_browser",
-      session_reset = session_reset
-    )
+    DB_WIZARD_vals <- db_wizard$server("db_wizard")
 
-    scheme_browser_db <- reactive({
-      SCHEME_BROWSER_vals$load_db()
-      isolate(SCHEME_BROWSER_vals$db_location())
+    # The database the setup just created, handed over when its "Load
+    # Database" button is clicked.
+    created_db <- reactive({
+      DB_WIZARD_vals$load_db()
+      isolate(DB_WIZARD_vals$db_location())
     })
 
     issue_report$server("issue_report")
 
     LANDING_PAGE_vals <- landing_page$server(
       "landing_page",
-      external_db = scheme_browser_db,
-      session_reset = session_reset
+      external_db = created_db
     )
 
     # TRUE once the loaded database file has been found missing (see the watcher
@@ -319,14 +309,11 @@ server <- function(id) {
     # The database path every module actually reads - deliberately not Landing
     # Page's raw one.
     #
-    # When the file disappears mid-session the teardown that follows bumps
-    # db_rev and data_reset, which makes every module re-run its queries. Those
-    # re-runs would still carry the dead path: connect() then *recreates* it as
-    # an empty file and the query dies with "no such table: mlst", inside a
-    # reactive, which ends the session - exactly the crash the teardown was
-    # meant to avoid. Landing Page does null its own path on session_reset, but
-    # that is an observer, so it may or may not have run by the time those reads
-    # do.
+    # When the file disappears mid-session the session is restarted, but until
+    # the page has reloaded the old modules are still live, and any read they
+    # run would still carry the dead path: connect() then *recreates* it as an
+    # empty file and the query dies with "no such table: mlst", inside a
+    # reactive, which ends the session before the restart can take over.
     #
     # Gating here makes it deterministic instead: db_gone is a dependency of
     # this reactive, so the instant it flips, every reader in the same flush
@@ -379,7 +366,8 @@ server <- function(id) {
       show_browse = show_browse,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
-      store = store
+      store = store,
+      typing_active = TYPING_vals$typing_active
     )
 
     # The database changed underneath the open session, so offer a reload —
@@ -457,21 +445,14 @@ server <- function(id) {
       db_rev = db_rev,
       store = store
     )
-    visualization$server(
+    # No data_reset here, the one module without it: "Reload Database" leaves
+    # every panel in place, and tearing the plot tabs down behind nav markup
+    # that stayed on screen left blank tabs that could not be used or closed.
+    # Everything Visualization would re-read on a reload it re-reads through
+    # db_rev, which reload_data() bumps.
+    VISUALIZATION_vals <- visualization$server(
       "visualization",
       db_path = db_path,
-      # The true session_reset, NOT data_reset — the one module wired this way.
-      #
-      # Visualization tears its plot tabs down on this signal, and does so
-      # without removing their nav markup, because the only caller that raises
-      # it (input$reset) has already removed the whole Visualization panel.
-      # data_reset does not: "Reload Database" leaves every panel in place, so
-      # feeding it here destroyed each tab's server behind nav markup that
-      # stayed on screen — a blank plot tab that could not be used or closed.
-      #
-      # It no longer needs data_reset either. Everything it would have re-read
-      # on a reload it now re-reads through db_rev, which reload_data() bumps.
-      session_reset = session_reset,
       # Dashboard -> Visualization: "Add Plot" for an Analysis and "open a saved
       # plot" both route here and preselect / restore in the Save panel.
       launch_ctx = ANALYSIS_DASHBOARD_vals$request_add_plot,
@@ -489,15 +470,15 @@ server <- function(id) {
     })
 
     observeEvent(LANDING_PAGE_vals$create_scheme(), {
-      nav_select(id = "tabs", selected = "scheme_browser_panel")
+      nav_select(id = "tabs", selected = "db_wizard_panel")
     })
 
     # Clear the two navbar items the load handler inserts (the reset button and
     # the db-path display), by their known element ids.
     #
-    # Called from both ends — before inserting and on reset — because the two
-    # nav_insert() calls are the only writers of the `app-reset` element id and
-    # nothing else keeps count of them. Sweeping first makes the insertion
+    # Called before inserting, because the two nav_insert() calls are the only
+    # writers of the `app-reset` element id and nothing else keeps count of
+    # them. Sweeping first makes the insertion
     # idempotent: however many times load_database() fires (the landing page
     # fires it from the Load button *and* from its external-db observer), the
     # navbar ends up with exactly one of each rather than a second element
@@ -582,20 +563,12 @@ server <- function(id) {
       db_check <- check_db_loadable(db_path)
       if (!isTRUE(db_check$ok)) {
         log_event("DB", "Load aborted", db_check$reason)
-        if (!is.null(db_load_waiter)) db_load_waiter$hide()
-        showModal(modalDialog(
-          title = tagList(icon("triangle-exclamation"), " Database unavailable"),
-          tags$p(db_check$reason),
-          tags$p(
-            class = "text-muted mb-0",
-            "Select another database or create a new one to continue."
-          ),
-          easyClose = TRUE,
-          footer = modalButton("OK")
+        # Restart rather than stay: the modules have already started reading
+        # the path, and the next load should not open next to what they kept.
+        return_to_start(load_failed_modal(
+          "Database unavailable",
+          db_check$reason
         ))
-        # Send the session back to its pre-load state so nothing downstream
-        # queries the missing file.
-        return_to_start()
         return()
       }
 
@@ -619,9 +592,7 @@ server <- function(id) {
       # supplies the reactive context bump_all()/ui_mounted() need.
       later::later(function() {
         shiny::withReactiveDomain(session, shiny::isolate({
-          # Bring the scheme species up to the current spelling before
-          # anything reads the database, then fill in any missing allele
-          # hashes, then sync the metadata table - creating it and
+          # Fill in any missing allele hashes, then sync the metadata table - creating it and
           # backfilling a row for every isolate `mlst` already has (this is
           # only a no-op past the first load; a database opened before ever
           # having a metadata table gets one here).
@@ -635,18 +606,12 @@ server <- function(id) {
           # The overlay title is updated ahead of each step so a long wait
           # reads as visible progress instead of one static message.
           #
-          # All three write, so a lock held by another writer (another
+          # Both write, so a lock held by another writer (another
           # PhyloTrace session on the same file, or a typing run's pyMLST
           # subprocess) past BUSY_TIMEOUT_MS fails them. The load is then
           # abandoned and the session sent back to the start screen, where
           # loading can simply be retried.
           synced <- guard_db("Loading the database", {
-            w$update(html = loading_stage_html(
-              "Checking scheme compatibility ...",
-              db_path
-            ))
-            migrate_species_name(db_path)
-
             w$update(html = loading_stage_html(
               "Computing allele hashes ...",
               db_path
@@ -660,14 +625,16 @@ server <- function(id) {
             sync_metadata_table(db_path)
           })
           if (db_failed(synced)) {
-            w$hide()
-            return_to_start()
+            return_to_start(load_failed_modal(
+              "Loading the database failed",
+              synced$reason
+            ))
             return()
           }
 
           w$update(html = loading_stage_html("Preparing workspace ...", db_path))
 
-          # All three of the above write. Readers keyed on db_path() invalidate
+          # Both of the above write. Readers keyed on db_path() invalidate
           # anyway when it changes, but a reload of the *same* path (the landing
           # page can re-fire load for the database already open) leaves db_path()
           # untouched, so the revisions are what makes those reads re-run.
@@ -677,29 +644,27 @@ server <- function(id) {
             fillable_panel(
               "Database Browser",
               value = "database_panel",
-              strip_shinyfiles_assets(database$ui(ns("database")))
+              database$ui(ns("database"))
             ),
             fillable_panel(
               "Analysis Dashboard",
               value = "analysis_dashboard_panel",
-              strip_shinyfiles_assets(analysis_dashboard$ui(ns(
-                "analysis_dashboard"
-              )))
+              analysis_dashboard$ui(ns("analysis_dashboard"))
             ),
             fillable_panel(
               "Visualization",
               value = "visualization_panel",
-              strip_shinyfiles_assets(visualization$ui(ns("visualization")))
+              visualization$ui(ns("visualization"))
             ),
             fillable_panel(
               "Add Isolates",
               value = "typing_panel",
-              strip_shinyfiles_assets(typing$ui(ns("typing")))
+              typing$ui(ns("typing"))
             )
           )
 
           targets <- c(
-            "scheme_browser_panel",
+            "db_wizard_panel",
             "database_panel",
             "analysis_dashboard_panel",
             "visualization_panel",
@@ -723,11 +688,15 @@ server <- function(id) {
           nav_insert(
             id = "tabs",
             nav = nav_item(
-              actionButton(
-                inputId = ns("reset"),
-                label = NULL,
-                icon = icon("arrow-rotate-left"),
-                title = "Return to the start screen"
+              tooltip(
+                actionButton(
+                  inputId = ns("reset"),
+                  label = NULL,
+                  icon = icon("arrow-rotate-left"),
+                  `aria-label` = "Close database"
+                ),
+                "Close the database and return to the start screen",
+                placement = "bottom"
               )
             ),
             target = "typing_panel",
@@ -737,7 +706,7 @@ server <- function(id) {
           nav_insert(
             id = "tabs",
             nav = nav_item(
-              style = "margin-left: auto;",
+              class = "navbar-db-item",
               if (length(db_path) && !is.na(db_path)) {
                 div(
                   id = "loaded-db-path",
@@ -751,7 +720,7 @@ server <- function(id) {
           )
 
           nav_hide(id = "tabs", target = "landing_page_panel")
-          nav_hide(id = "tabs", target = "scheme_browser_panel")
+          nav_hide(id = "tabs", target = "db_wizard_panel")
 
           if (!is.null(stat_json$last_db) && file.exists(stat_json$last_db)) {
             stat_json$last_db <- db_path
@@ -800,28 +769,11 @@ server <- function(id) {
     # tears down its own reactive state (files, results, processes), without
     # touching Landing Page's load_trigger / db_path.
     reload_data <- function() {
-      # Reclaim accumulated garbage and return it to the OS at the reset point,
-      # before the teardown/rebuild cascade runs. The vector-heap cap above keeps
-      # the session from ballooning; this full collection additionally hands the
-      # freed pages back to the OS promptly (Linux malloc_trim) so a reload on a
-      # memory-tight machine renders with headroom rather than in swap. Cheap on
-      # the app's small live set (~130 MB); synchronous so it finishes before
-      # data_reset() triggers the rebuild flush.
-      # gc(full = TRUE) # [A/B TEST — TEMPORARY] disabled; re-enable to restore fix
       data_reset(data_reset() + 1L)
       # "Reload Database" means every query is suspect, including the ones whose
       # module opted out of automatic refresh (the Browser's edit grid) - the
       # user asking for a reload is the explicit consent that opt-out waits for.
       bump_all(db_rev)
-    }
-
-    # Full reset: everything reload_data() does, plus the true session_reset
-    # signal that sends Landing Page/Scheme Browser back to their pre-load
-    # state (see session_reset's definition above for why they're excluded
-    # from data_reset).
-    reset_session <- function() {
-      reload_data()
-      session_reset(session_reset() + 1L)
     }
 
     hide_db_notification <- function() {
@@ -855,8 +807,7 @@ server <- function(id) {
     # file locking that network filesystems do not implement reliably, and a
     # typing run has two writers (this session and the pyMLST process), so such
     # a database risks corruption long before anyone notices a stall. The
-    # Scheme Browser's "Initiate New Database" card says so at the point the
-    # location is chosen.
+    # Create Database setup says so at the point the location is chosen.
     db_gone_handled <- reactiveVal(FALSE)
     observe({
       loaded <- LANDING_PAGE_vals$db_path()
@@ -872,37 +823,35 @@ server <- function(id) {
       db_gone_handled(TRUE)
       log_event("DB", "Database file vanished", loaded)
 
-      # Close the gate BEFORE tearing down. return_to_start() bumps db_rev and
-      # data_reset, which re-runs every module's queries in this same flush;
-      # with db_gone set they all read NULL and issue nothing, instead of
-      # querying a path whose connect() would recreate it as an empty file and
-      # then die on "no such table: mlst" inside a reactive - ending the very
-      # session the teardown is trying to save.
+      # Close the gate before restarting: until the page has reloaded the
+      # modules are still live, and with db_gone set any read they run sees
+      # NULL instead of a path whose connect() would recreate it as an empty
+      # file and then die on "no such table: mlst" inside a reactive.
       db_gone(TRUE)
-      return_to_start()
-
-      removeModal()
-      showModal(modalDialog(
-        title = tagList(
-          icon("triangle-exclamation"),
-          " Database connection lost"
-        ),
-        tags$p("The loaded database file is no longer accessible:"),
-        tags$pre(loaded),
-        tags$p(
-          "It may have been deleted, moved, or on a disconnected drive. ",
-          "PhyloTrace has returned to the start screen to avoid errors — ",
-          "re-select the database once it is available again."
-        ),
-        easyClose = FALSE,
-        footer = modalButton("Back to start")
+      return_to_start(div(
+        class = "start-modal",
+        modalDialog(
+          title = tagList(
+            icon("triangle-exclamation"),
+            " Database connection lost"
+          ),
+          tags$p("The loaded database file is no longer accessible:"),
+          tags$pre(loaded),
+          tags$p(
+            "It may have been deleted, moved, or on a disconnected drive. ",
+            "PhyloTrace has returned to the start screen to avoid errors — ",
+            "re-select the database once it is available again."
+          ),
+          easyClose = FALSE,
+          footer = modalButton("OK")
+        )
       ))
     })
 
     # Reload the database: reset all module-internal state (so every module
     # re-queries the updated DB) without removing panels or returning to the
     # landing screen, then navigate directly to the Database Browser. Uses
-    # reload_data() rather than reset_session() - db_path must stay intact so
+    # reload_data() rather than return_to_start() - db_path must stay intact so
     # Database Browser (and everything else) can actually re-query it.
     observeEvent(input$reload_db, {
       hide_db_notification()
@@ -1004,32 +953,84 @@ server <- function(id) {
       })
     })
 
-    # Return the whole session to the start screen: drop the loaded database's
-    # panels and navbar items, reveal the landing page again, then reset every
-    # module's state. Shared by the reset button and by the watcher above, which
-    # needs exactly the same teardown - anything less leaves the panels mounted,
-    # their outputs live, and their next read pointed at a database that is no
-    # longer there.
-    return_to_start <- function() {
-      hide_db_notification()
-      nav_show(id = "tabs", target = "landing_page_panel", select = TRUE)
-      nav_show(id = "tabs", target = "scheme_browser_panel")
-
-      for (panel in c(
-        "database_panel",
-        "analysis_dashboard_panel",
-        "visualization_panel",
-        "typing_panel"
-      )) {
-        nav_remove(id = "tabs", target = panel)
-      }
-
-      remove_navbar_items()
-
-      reset_session()
+    # Return to the start screen by restarting the session: the page reloads
+    # into a new session that has never seen this database, with every module,
+    # output and cache in its initial state (app/logic/session_restart.R says
+    # why a reset signal could not get there). `notice` is a modal for the new
+    # session, explaining a return the user did not ask for.
+    return_to_start <- function(notice = NULL) {
+      restart_session(notice)
     }
 
+    # What closing the database would discard, as one line per item - empty
+    # when nothing unsaved would be lost.
+    unsaved_work <- function() {
+      n_plots <- VISUALIZATION_vals$unsaved_plots()
+      c(
+        if (isTRUE(DATABASE_vals$pending())) {
+          "Unsaved edits in Browse Entries"
+        },
+        if (isTRUE(DATABASE_vals$custom_pending())) {
+          "Unsaved edits in Custom Variables"
+        },
+        if (n_plots > 0L) {
+          sprintf(
+            "%d plot%s not saved to an Analysis",
+            n_plots,
+            if (n_plots == 1L) "" else "s"
+          )
+        },
+        if (isTRUE(TYPING_vals$typing_active())) {
+          "A typing run in progress, which will be cancelled"
+        },
+        if (isTRUE(DB_WIZARD_vals$building())) {
+          "A database being created, which will be cancelled"
+        }
+      )
+    }
+
+    # Ask before closing the database: everything not written to it is gone
+    # once the session restarts, with no undo.
     observeEvent(input$reset, {
+      lost <- unsaved_work()
+      path <- LANDING_PAGE_vals$db_path()
+      showModal(div(
+        class = "start-modal",
+        modalDialog(
+          title = "Close database",
+          tags$p(
+            "Close ",
+            tags$strong(if (length(path) && !is.na(path)) basename(path)),
+            " and return to the start screen?"
+          ),
+          tags$p(
+            class = "text-muted small",
+            "PhyloTrace starts over: open plots, filters and selections are ",
+            "discarded. Everything saved to the database is kept."
+          ),
+          if (length(lost)) {
+            div(
+              class = "alert alert-warning p-2 mb-0 small",
+              icon("triangle-exclamation"),
+              tags$strong(" This will be lost:"),
+              tags$ul(class = "mb-0", lapply(lost, tags$li))
+            )
+          },
+          easyClose = TRUE,
+          footer = tagList(
+            modalButton("Cancel"),
+            actionButton(
+              ns("conf_reset"),
+              "Close database",
+              class = if (length(lost)) "btn-danger"
+            )
+          )
+        )
+      ))
+    })
+
+    observeEvent(input$conf_reset, {
+      removeModal()
       log_event("APP", "Session reset")
       return_to_start()
     })
