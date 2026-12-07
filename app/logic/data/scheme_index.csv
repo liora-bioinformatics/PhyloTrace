@@ -61,7 +61,7 @@
 "Haemophilus influenzae","cgMLST","pubmlst","Haemophilus spp H. influenzae cgMLST v1","1037","https://pubmlst.org/bigsdb?db=pubmlst_hinfluenzae_seqdef","","pubmlst_hinfluenzae_seqdef/56"
 "Haemophilus parainfluenzae","cgMLST","pubmlst","Haemophilus spp H. parainfluenzae cgMLST v1","1062","https://pubmlst.org/bigsdb?db=pubmlst_hinfluenzae_seqdef","","pubmlst_hinfluenzae_seqdef/59"
 "Klebsiella oxytoca","cgMLST","chewie_ns","Klebsiella oxytoca cgMLST","4201","https://chewbbaca.online/stats","On the Schemas page, open Schema details for Klebsiella oxytoca.","11/1"
-"Klebsiella oxytoca","cgMLST","pubmlst","Klebsiella oxytoca cgMLST","1058","https://pubmlst.org/bigsdb?db=pubmlst_koxytoca_seqdef","","pubmlst_koxytoca_seqdef/2"
+"Klebsiella oxytoca","cgMLST","pubmlst","Klebsiella oxytoca cgMLST","1273","https://pubmlst.org/bigsdb?db=pubmlst_koxytoca_seqdef","","pubmlst_koxytoca_seqdef/2"
 "Klebsiella oxytoca/grimontii/michiganensis/pasteurii","cgMLST","cgmlst_org","Klebsiella oxytoca/grimontii/michiganensis/pasteurii cgMLST","2536","https://www.cgmlst.org/ncs/schema/Koxytoca_complex/","","Koxytoca_complex"
 "Klebsiella pneumoniae/variicola/quasipneumoniae","cgMLST","cgmlst_org","Klebsiella pneumoniae/variicola/quasipneumoniae cgMLST","2358","https://www.cgmlst.org/ncs/schema/Kpneumoniae_complex/","","Kpneumoniae_complex"
 "Klebsiella pneumoniae/variicola/quasipneumoniae","cgMLST","pasteur","Klebsiella Kpn_cgMLST","2752","https://bigsdb.pasteur.fr/cgi-bin/bigsdb/bigsdb.pl?db=pubmlst_klebsiella_seqdef","","pubmlst_klebsiella_seqdef/19"
