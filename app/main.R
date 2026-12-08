@@ -72,6 +72,7 @@ box::use(
   app / view / typing,
   app / view / analysis_dashboard,
   app / view / visualization,
+  app / view / issue_report,
 )
 
 fillable_panel <- function(...) {
@@ -155,6 +156,7 @@ ui <- function(id) {
             paste0("v", APP_VERSION)
           ),
           about$ui(ns("about")),
+          issue_report$ui(ns("issue_report")),
           actionButton(
             inputId = ns("toggle_dark"),
             label = NULL,
@@ -292,6 +294,8 @@ server <- function(id) {
       DB_WIZARD_vals$load_db()
       isolate(DB_WIZARD_vals$db_location())
     })
+
+    issue_report$server("issue_report")
 
     LANDING_PAGE_vals <- landing_page$server(
       "landing_page",
