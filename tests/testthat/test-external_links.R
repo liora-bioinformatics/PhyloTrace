@@ -61,6 +61,7 @@ SKIP_FILE <- paste(
   "^static/js/app\\.min\\.js$",
   "^static/css/app\\.min\\.css$",
   "^static/js/html2canvas\\.min\\.js$",
+  "^static/js/modern-screenshot\\.min\\.js$",
   "^logic/data/assembly_summary\\.txt$",
   "^logic/data/.*_log\\.txt$",
   "^logic/urls\\.R$",

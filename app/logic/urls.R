@@ -14,6 +14,10 @@ box::use(
 #' @export
 WEBSITE <- "https://liora-bioinformatics.com/phylotrace"
 
+#' Privacy Policy of Liora Bioinformatics
+#' @export
+PRIVACY <- "https://liora-bioinformatics.com/privacy"
+
 #' Source Code Repository
 #' @export
 GITHUB <- "https://github.com/liora-bioinformatics/PhyloTrace"
@@ -27,7 +31,7 @@ DOI <- "https://doi.org/10.5281/zenodo.10996423"
 #' @description POST target of app/logic/issue_report.R (overridable via
 #'   `PHYLOTRACE_REPORT_URL`).
 #' @export
-REPORT_ENDPOINT <- "https://liora-bioinformatics.com/api/phylotrace-report"
+REPORT_ENDPOINT <- "https://reports.liora-bioinformatics.com/api/phylotrace-report"
 
 #' Licence Text of PhyloTrace (GPL v3)
 #' @export

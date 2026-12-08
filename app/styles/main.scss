@@ -5631,8 +5631,10 @@ html.fb-open {
     align-content: center;
 }
 
+// Auto side margins do the horizontal centring: justify-items above only
+// reaches block children in Chromium; Firefox ignores it in block layout.
 .modal-dialog {
-    margin: 0;
+    margin: 0 auto;
     width: 100%;
 }
 
