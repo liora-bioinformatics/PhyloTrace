@@ -1,7 +1,16 @@
 # tests/testthat/test-geocoder.R
 
 box::use(
-  testthat[expect_equal, expect_identical, expect_match, expect_true, test_that],
+  testthat[
+    expect_equal,
+    expect_false,
+    expect_identical,
+    expect_length,
+    expect_match,
+    expect_true,
+    test_that,
+  ],
+  withr[local_envvar],
 )
 box::use(
   app / logic / geocoder,
@@ -101,8 +110,101 @@ test_that("an unreachable host is classified as a network failure, quickly", {
 })
 
 test_that("each stop reason has an explanation for the user", {
-  for (reason in c("offline", "connection_lost", "rate_limited", "blocked", "unavailable")) {
-    expect_match(geocoder$geocode_stop_text(reason), "Nominatim")
+  reasons <- c("offline", "connection_lost", "rate_limited", "blocked", "unavailable", "declined")
+  for (reason in reasons) {
+    expect_match(geocoder$geocode_stop_text(reason, "nominatim.example.org"), "Nominatim")
   }
+  expect_match(geocoder$geocode_stop_text("disabled"), "switched off")
+  expect_match(geocoder$geocode_stop_text("offline", "geo.lab.example"), "geo.lab.example")
   expect_identical(geocoder$geocode_stop_text(""), "")
+})
+
+# --- online lookup settings --------------------------------------------------
+
+# A config.yml reader answering from a list.
+config_from <- function(values) {
+  function(key) values[[key]]
+}
+
+# A fetch recording each URL it is asked for, answering with one hit.
+recording_fetch <- function() {
+  urls <- character(0)
+  fn <- function(url, handle) {
+    urls <<- c(urls, url)
+    list(status_code = 200L, headers = raw(0), content = charToRaw('[{"lat":"1","lon":"2"}]'))
+  }
+  list(fn = fn, urls = function() urls)
+}
+
+test_that("the lookup is on, against OpenStreetMap's server, unless config.yml says otherwise", {
+  s <- geocoder$geocoder_settings(config_from(list()))
+  expect_true(s$online)
+  expect_identical(s$url, "https://nominatim.openstreetmap.org")
+  expect_identical(s$host, "nominatim.openstreetmap.org")
+  expect_false(s$custom)
+
+  for (off in list(FALSE, "false", "no", "off", "0")) {
+    expect_false(geocoder$geocoder_settings(config_from(list(geocoder_online = off)))$online)
+  }
+  failing <- function(key) stop("no config.yml")
+  expect_true(geocoder$geocoder_settings(failing)$online)
+})
+
+test_that("a custom Nominatim server is read without its trailing path", {
+  lab <- config_from(list(nominatim_url = "https://geo.lab.example/search/"))
+  s <- geocoder$geocoder_settings(lab)
+  expect_identical(s$url, "https://geo.lab.example")
+  expect_identical(s$host, "geo.lab.example")
+  expect_true(s$custom)
+  # Not a web address: OpenStreetMap's server is kept.
+  s <- geocoder$geocoder_settings(config_from(list(nominatim_url = "geo.lab.example")))
+  expect_false(s$custom)
+})
+
+test_that("config.yml's environment variables reach the settings", {
+  local_envvar(
+    PHYLOTRACE_GEOCODER_ONLINE = "false",
+    PHYLOTRACE_NOMINATIM_URL = "https://geo.lab.example"
+  )
+  s <- geocoder$geocoder_settings()
+  expect_false(s$online)
+  expect_identical(s$url, "https://geo.lab.example")
+})
+
+test_that("with the lookup switched off no request is made", {
+  fetch <- recording_fetch()
+  off <- geocoder$geocoder_settings(config_from(list(geocoder_online = "false")))
+  res <- geocoder$nominatim_lookup("Berlin, Germany", settings = off, fetch = fetch$fn)
+  expect_identical(res$outcome, "disabled")
+  expect_length(fetch$urls(), 0L)
+
+  # A run stops at the first place, without a retry.
+  calls <- 0L
+  lookup <- function(place) {
+    calls <<- calls + 1L
+    geocoder$nominatim_lookup(place, settings = off, fetch = fetch$fn)
+  }
+  res <- geocoder$geocode_places(c("a", "b"), lookup = lookup, wait = no_wait)
+  expect_identical(calls, 1L)
+  expect_identical(res$stopped, "disabled")
+  expect_length(fetch$urls(), 0L)
+})
+
+test_that("requests go to the configured server", {
+  fetch <- recording_fetch()
+  lab <- geocoder$geocoder_settings(config_from(list(nominatim_url = "https://geo.lab.example")))
+  res <- geocoder$nominatim_lookup("Berlin, Germany", settings = lab, fetch = fetch$fn)
+  expect_identical(res$outcome, "found")
+  expect_identical(
+    fetch$urls(),
+    "https://geo.lab.example/search?format=jsonv2&limit=1&q=Berlin%2C%20Germany"
+  )
+})
+
+test_that("the configured server is asked end to end", {
+  stub <- nominatim_stub()
+  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  res <- geocoder$nominatim_lookup("Berlin, Germany")
+  expect_identical(res$outcome, "found")
+  expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Berlin%2C%20Germany")
 })

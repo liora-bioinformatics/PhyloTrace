@@ -3,16 +3,19 @@
 # Looks up place names with OpenStreetMap's Nominatim service at most once per second, as its
 # usage policy demands, and gives up early when the service cannot be reached, refuses requests
 # or answers with something other than results, so a missing or dropped connection never stalls
-# the map's Generate for long.
+# the map's Generate for long. config.yml can switch the online lookup off, in which case no
+# request is ever made, or point it at another Nominatim server, e.g. a lab's own.
 
 box::use(
+  config,
   curl[curl_fetch_memory, handle_setheaders, handle_setopt, new_handle, parse_headers_list],
   jsonlite[fromJSON],
+  rlang[`%||%`],
 )
 
 box::use(
   app / logic / app_meta[APP_VERSION],
-  app / logic / urls[WEBSITE, nominatim_search_url],
+  app / logic / urls[NOMINATIM_URL, WEBSITE, nominatim_search_url],
 )
 
 # Longest a single request may take, in seconds, and the part of it allowed for opening the
@@ -33,8 +36,42 @@ MAX_RETRY_AFTER_S <- 30
 # Nominatim blocks generic library User-Agents; it asks clients to name the application.
 USER_AGENT <- sprintf("PhyloTrace/%s (+%s)", APP_VERSION, WEBSITE)
 
+# Values of `geocoder_online` in config.yml that switch the online lookup off.
+OFF_VALUES <- c("false", "no", "off", "0")
+
+#' Online Place Lookup Settings
+#'
+#' @description Reads `geocoder_online` and `nominatim_url` from config.yml (each overridable
+#'   through its environment variable there). Unreadable or missing settings leave the lookup on
+#'   with OpenStreetMap's public server, which still asks the user before its first request.
+#'
+#' @param get Function reading one config.yml value by name.
+#' @return List with `online` (`FALSE` when no request may be made at all), `url` (root of the
+#'   Nominatim server, no trailing slash), `host` (its host name) and `custom` (`TRUE` unless it
+#'   is OpenStreetMap's public server).
+#' @export
+geocoder_settings <- function(get = config$get) {
+  read <- function(key) {
+    value <- tryCatch(get(key), error = function(e) NULL, warning = function(w) NULL)
+    value <- trimws(as.character(value %||% "")[1])
+    if (is.na(value)) "" else value
+  }
+  online <- !tolower(read("geocoder_online")) %in% OFF_VALUES
+  url <- sub("/+$", "", sub("/search/?$", "", read("nominatim_url")))
+  if (!grepl("^https?://[^/]+", url)) {
+    url <- NOMINATIM_URL
+  }
+  list(
+    online = online,
+    url = url,
+    host = sub("^https?://([^/:]+).*$", "\\1", url),
+    custom = !identical(url, NOMINATIM_URL)
+  )
+}
+
 # One lookup's result: `outcome` is "found", "not_found" or a failure ("network",
-# "rate_limited", "blocked", "unavailable"), with the failure's `message`.
+# "rate_limited", "blocked", "unavailable", or "disabled" when config.yml switches the lookup
+# off), with the failure's `message`.
 lookup_result <- function(outcome, latitude = NA_real_, longitude = NA_real_, message = "",
                           retry_after = NA_real_) {
   list(
@@ -50,17 +87,26 @@ lookup_result <- function(outcome, latitude = NA_real_, longitude = NA_real_, me
 #'
 #' @description Sends one search request and classifies the answer. A 200 response that is not
 #'   Nominatim's JSON (a captive portal's login page, a proxy's error page) counts as
-#'   `"unavailable"`, never as a place that does not exist.
+#'   `"unavailable"`, never as a place that does not exist. With the online lookup switched off
+#'   in config.yml no request is made at all and the outcome is `"disabled"`.
 #'
 #' @param place Character string, the place to look up.
 #' @param timeout_s Longest the request may take, in seconds.
-#' @param url Request URL; the Nominatim search for `place` unless given.
+#' @param settings Lookup settings as [geocoder_settings()] returns them.
+#' @param url Request URL; the search for `place` on the configured server unless given.
+#' @param fetch Function sending the request, as `curl::curl_fetch_memory()`.
 #' @return List with `outcome` (`"found"`, `"not_found"`, `"network"`, `"rate_limited"`,
-#'   `"blocked"` or `"unavailable"`), `latitude`, `longitude` (`NA` unless found), `message`
-#'   (the failure, empty otherwise) and `retry_after` (seconds Nominatim asked to wait, or `NA`).
+#'   `"blocked"`, `"unavailable"` or `"disabled"`), `latitude`, `longitude` (`NA` unless found),
+#'   `message` (the failure, empty otherwise) and `retry_after` (seconds Nominatim asked to wait,
+#'   or `NA`).
 #' @export
 nominatim_lookup <- function(place, timeout_s = REQUEST_TIMEOUT_S,
-                             url = nominatim_search_url(place)) {
+                             settings = geocoder_settings(),
+                             url = nominatim_search_url(place, settings$url),
+                             fetch = curl_fetch_memory) {
+  if (!isTRUE(settings$online)) {
+    return(lookup_result("disabled", message = "online place lookup is switched off"))
+  }
   handle <- new_handle()
   handle_setopt(
     handle,
@@ -71,7 +117,7 @@ nominatim_lookup <- function(place, timeout_s = REQUEST_TIMEOUT_S,
   )
   handle_setheaders(handle, Accept = "application/json")
   res <- tryCatch(
-    curl_fetch_memory(url, handle),
+    fetch(url, handle),
     error = function(e) e
   )
   if (inherits(res, "error")) {
@@ -127,7 +173,7 @@ nominatim_lookup <- function(place, timeout_s = REQUEST_TIMEOUT_S,
 #' @param wait Function pausing for a number of seconds.
 #' @return List with `latitude` and `longitude` (one per place, `NA` where unresolved), `stopped`
 #'   (why the run ended early: `""`, `"offline"`, `"connection_lost"`, `"rate_limited"`,
-#'   `"blocked"` or `"unavailable"`) and `message` (the last failure's detail).
+#'   `"blocked"`, `"unavailable"` or `"disabled"`) and `message` (the last failure's detail).
 #' @export
 geocode_places <- function(places, progress = NULL, lookup = nominatim_lookup,
                            wait = Sys.sleep) {
@@ -160,7 +206,7 @@ geocode_places <- function(places, progress = NULL, lookup = nominatim_lookup,
     for (attempt in 1:2) {
       pace()
       res <- lookup(places[i])
-      if (res$outcome %in% c("found", "not_found", "blocked") || attempt == 2L) {
+      if (res$outcome %in% c("found", "not_found", "blocked", "disabled") || attempt == 2L) {
         break
       }
       pause <- if (identical(res$outcome, "rate_limited")) res$retry_after else RETRY_PAUSE_S
@@ -195,17 +241,28 @@ geocode_places <- function(places, progress = NULL, lookup = nominatim_lookup,
 
 #' Why Geocoding Stopped Early
 #'
-#' @description One sentence for the user on a [geocode_places()] stop reason.
+#' @description One sentence for the user on a [geocode_places()] stop reason, or on why no
+#'   lookup was made: `"declined"` (the user chose not to send places this time) or
+#'   `"disabled"` (switched off in config.yml).
 #'
-#' @param stopped Stop reason as returned by [geocode_places()].
+#' @param stopped Stop reason as returned by [geocode_places()], or `"declined"`.
+#' @param host Host name of the Nominatim server asked.
 #' @return Character string; empty for `""`.
 #' @export
-geocode_stop_text <- function(stopped) {
+geocode_stop_text <- function(stopped, host = geocoder_settings()$host) {
   switch(
     stopped,
-    offline = paste(
-      "Nominatim (nominatim.openstreetmap.org) could not be reached. Check the internet",
-      "connection, or a proxy or firewall in the way."
+    offline = paste0(
+      "Nominatim (", host, ") could not be reached. Check the internet connection, or a ",
+      "proxy or firewall in the way."
+    ),
+    declined = paste(
+      "Places not looked up before were not sent to Nominatim, as you chose \"Not now\".",
+      "Generate again to be asked once more."
+    ),
+    disabled = paste(
+      "Online place lookup is switched off (geocoder_online in config.yml), so places not",
+      "looked up before have no position. Add coordinates to place these isolates."
     ),
     connection_lost = "The connection to Nominatim was lost during geocoding.",
     rate_limited = "Nominatim asked PhyloTrace to slow down and kept refusing requests.",

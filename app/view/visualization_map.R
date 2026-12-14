@@ -7,7 +7,9 @@
 # reactives — the same contract the MST and Tree engines use. Isolates are
 # placed by geo_loc_coordinates where readable (app/logic/geo.R), otherwise by
 # their postcode + city + state/province + country, geocoded once per distinct
-# place via OSM/Nominatim on Generate. Countries resolve locally against the
+# place via OSM/Nominatim on Generate, after the user agreed to send them (see
+# geocode_consent_dialog()) and unless config.yml switches the online lookup
+# off (app/logic/geocoder.R). Countries resolve locally against the
 # Natural Earth vocabulary, so the country choropleth needs no geocoding at all;
 # the state/province choropleth counts each isolate in the bundled Natural Earth
 # admin-1 region its point falls in (dev/build_admin1.R), assigned on Generate.
@@ -66,8 +68,16 @@ box::use(
     ],
   app / logic / functions[render_info],
   app / logic / geo[country_code, format_coordinates, parse_coordinates],
-  app / logic / geocode_cache[clear_geocodes, read_geocodes, write_geocodes],
-  app / logic / geocoder[geocode_places, geocode_stop_text],
+  app /
+    logic /
+    geocode_cache[
+      clear_geocodes,
+      read_geocode_consent,
+      read_geocodes,
+      write_geocode_consent,
+      write_geocodes,
+    ],
+  app / logic / geocoder[geocode_places, geocode_stop_text, geocoder_settings],
   app /
     logic /
     mapping_engine[
@@ -79,7 +89,15 @@ box::use(
       rebalance_layers,
       set_layer_granularity,
     ],
-  app / logic / urls[MAP_BASEMAPS, MAP_LABEL_TILES],
+  app /
+    logic /
+    urls[
+      MAP_BASEMAPS,
+      MAP_LABEL_TILES,
+      NOMINATIM_USAGE_POLICY,
+      OSMF_PRIVACY_POLICY,
+      OSM_COPYRIGHT,
+    ],
   app / logic / viz_helpers,
   app /
     logic /
@@ -123,6 +141,21 @@ mode_tile_defaults <- c(
 # It is not in leaflet.providers, hence a URL rather than a provider name.
 choropleth_labels_url <- MAP_LABEL_TILES
 choropleth_labels_attribution <- "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
+
+# Attribution of the standard OpenStreetMap basemap, in the wording the OSM
+# Foundation asks for (leaflet's own default for addTiles() omits
+# "contributors").
+osm_attribution <- sprintf(
+  '&copy; <a href="%s">OpenStreetMap</a> contributors',
+  OSM_COPYRIGHT
+)
+
+# Where the basemap tiles come from, shown under the map status in the setup
+# sidebar: the browser fetches them, so their servers see the viewer.
+tiles_privacy_note <- paste(
+  "Background maps load from OpenStreetMap or Esri servers. They receive your",
+  "IP address and the map area you view, but no isolate data."
+)
 
 # --- Variable mapping and control defaults -----------------------------------
 
@@ -671,8 +704,12 @@ country_fit <- function(lat, lon, code) {
 # failure leaves its places unresolved instead of aborting, so isolates with
 # explicit coordinates and cached places still reach the map.
 # `progress`, when given, is called before each lookup with the number done,
-# the number to do and the seconds spent so far.
-geocode_places_cached <- function(place_vec, db_path = NULL, progress = NULL) {
+# the number to do and the seconds spent so far. `skip_lookup` names why
+# nothing may be sent this time ("declined" by the user, or "disabled" in
+# config.yml): places then come from the cache only, and it is returned as
+# `stopped` when any place was left unresolved for that reason.
+geocode_places_cached <- function(place_vec, db_path = NULL, progress = NULL,
+                                  skip_lookup = "") {
   places <- unique(place_vec[!is.na(place_vec) & nzchar(place_vec)])
   # rep() rather than a scalar NA: with no places (every isolate carries its
   # own coordinates) a scalar makes data.frame() fail on 0 vs 1 rows.
@@ -702,7 +739,9 @@ geocode_places_cached <- function(place_vec, db_path = NULL, progress = NULL) {
   n_new <- 0L
   stopped <- ""
   error <- ""
-  if (length(todo)) {
+  if (length(todo) && nzchar(skip_lookup)) {
+    stopped <- skip_lookup
+  } else if (length(todo)) {
     looked_up <- geocode_places(todo, progress)
     fresh <- data.frame(
       place = todo,
@@ -809,6 +848,66 @@ geocode_waiter_html <- function(n_places, done = 0L, elapsed = 0, label = "Geoco
   )
 }
 
+# Asked on Generate before the first place leaves the computer (see the
+# Generate observer): what is sent, to whom, and what is not. `n_places` is
+# geocode_pending_count(), the distinct places not cached yet; `settings` are
+# geocoder_settings(), so a lab's own Nominatim server is named instead of
+# OpenStreetMap's; `can_store` offers "Don't ask again" only when a database
+# is loaded to keep the answer in.
+geocode_consent_dialog <- function(ns, n_places, settings, can_store = TRUE) {
+  places <- sprintf("%d distinct place%s", n_places, if (n_places == 1L) "" else "s")
+  recipient <- if (isTRUE(settings$custom)) {
+    sprintf("the Nominatim server at %s, set in config.yml", settings$host)
+  } else {
+    paste(
+      "the OpenStreetMap Nominatim service (nominatim.openstreetmap.org, operated",
+      "by the OpenStreetMap Foundation)"
+    )
+  }
+  policies <- if (!isTRUE(settings$custom)) {
+    shiny$p(
+      class = "small",
+      shiny$a(
+        "OSM Nominatim usage policy",
+        href = NOMINATIM_USAGE_POLICY,
+        target = "_blank",
+        rel = "noopener noreferrer"
+      ),
+      " · ",
+      shiny$a(
+        "OSMF privacy policy",
+        href = OSMF_PRIVACY_POLICY,
+        target = "_blank",
+        rel = "noopener noreferrer"
+      )
+    )
+  }
+  shiny$modalDialog(
+    title = "Look up isolate locations online?",
+    easyClose = FALSE,
+    shiny$p(paste0(
+      "To place isolates on the map, PhyloTrace sends the location fields of ",
+      places, " (postcode, city, state/province, country) to ", recipient, ". ",
+      "Your IP address is visible to that service. No isolate IDs, sequences or ",
+      "other metadata are sent. Isolates with coordinates, and places looked up ",
+      "before, are not sent. A place not found with its postcode is sent once ",
+      "more without it. Results are stored in this database."
+    )),
+    policies,
+    if (can_store) {
+      shiny$checkboxInput(ns("geocode_consent_remember"), "Don't ask again for this database")
+    },
+    footer = shiny$tagList(
+      shiny$actionButton(ns("geocode_consent_no"), "Not now"),
+      shiny$actionButton(
+        ns("geocode_consent_yes"),
+        sprintf("Look up %d place%s", n_places, if (n_places == 1L) "" else "s"),
+        class = "btn-primary"
+      )
+    )
+  )
+}
+
 # Build a geocoded coordinate table from the isolate metadata. Postcode, city,
 # state and country are joined into one place string (most specific first) so
 # Nominatim resolves to the finest available point; the distinct places are
@@ -827,7 +926,10 @@ geocode_waiter_html <- function(n_places, done = 0L, elapsed = 0, label = "Geoco
 # and `status` (see empty_geocode_status()'s fields). `db_path` is the database
 # whose geocode cache is read and extended; NULL looks everything up.
 # `progress(label, done, total, seconds)` is called before each fresh lookup.
-build_map_coords <- function(meta, db_path = NULL, progress = NULL) {
+# `skip_lookup` ("declined" or "disabled", see geocode_places_cached()) keeps
+# every place off the network: the map then shows explicit coordinates,
+# cached places and, in Choropleth mode, countries.
+build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup = "") {
   status <- empty_geocode_status()
   if (is.null(meta) || !nrow(meta)) {
     return(list(coords = NULL, regions = NULL, status = status))
@@ -900,7 +1002,8 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL) {
   geo <- geocode_places_cached(
     df$place[need],
     db_path,
-    if (is.function(progress)) function(...) progress("Geocoding", ...)
+    if (is.function(progress)) function(...) progress("Geocoding", ...),
+    skip_lookup
   )
   hit <- match(df$place, geo$located$place)
   fill <- need & !is.na(hit)
@@ -914,13 +1017,15 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL) {
   # A postcode Nominatim does not know sinks the whole query, so places that
   # failed with one are retried without it, which places them at city level.
   # Skipped once the geocoder has stopped: the network or service is the
-  # problem then, not the postcode.
+  # problem then, not the postcode. Without a lookup the coarser place may
+  # still be cached.
   retry <- need & is.na(df$latitude) & nzchar(fallback) & fallback != df$place
-  if (any(retry) && !nzchar(stopped)) {
+  if (any(retry) && (!nzchar(stopped) || identical(stopped, skip_lookup))) {
     geo2 <- geocode_places_cached(
       fallback[retry],
       db_path,
-      if (is.function(progress)) function(...) progress("Retrying without postcode", ...)
+      if (is.function(progress)) function(...) progress("Retrying without postcode", ...),
+      skip_lookup
     )
     hit2 <- match(fallback, geo2$located$place)
     got <- retry & !is.na(hit2) & !is.na(geo2$located$latitude[hit2])
@@ -946,6 +1051,9 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL) {
   }
 
   mapped <- !is.na(df$longitude) & !is.na(df$latitude)
+  if (nzchar(skip_lookup)) {
+    stopped <- if (any(need & !mapped)) skip_lookup else ""
+  }
   failed_places <- unique(df$place[need & !mapped])
   status$problems <- rbind(
     status$problems,
@@ -2145,7 +2253,7 @@ build_map <- function(
     m <- leaflet$addMapPane(m, "choroplethLabels", zIndex = 450)
   } else {
     m <- if (identical(o$tiles, "OpenStreetMap")) {
-      leaflet$addTiles(m)
+      leaflet$addTiles(m, attribution = osm_attribution)
     } else {
       leaflet$addProviderTiles(m, o$tiles)
     }
@@ -3524,6 +3632,37 @@ server <- function(
     # status.
     # Bumped when the geocode cache is cleared, so the status re-reads its size.
     cache_rev <- shiny$reactiveVal(0L)
+    # Bumped when consent to online lookups is given or revoked.
+    consent_rev <- shiny$reactiveVal(0L)
+
+    # Whether places are looked up online, and the background maps' servers,
+    # under the map status: what leaves the computer while mapping.
+    privacy_ui <- function() {
+      consent_rev()
+      settings <- geocoder_settings()
+      lookup <- if (!settings$online) {
+        shiny$div(
+          class = "small text-muted mt-2",
+          shiny$icon("ban"),
+          " Online place lookup is switched off (geocoder_online in config.yml)."
+        )
+      } else if (read_geocode_consent(db_path())) {
+        shiny$div(
+          class = "small text-muted mt-2",
+          sprintf(
+            "Places are looked up online (%s) without asking for this database. ",
+            settings$host
+          ),
+          shiny$actionLink(session$ns("map_revoke_consent"), "Revoke consent")
+        )
+      } else {
+        shiny$div(
+          class = "small text-muted mt-2",
+          sprintf("PhyloTrace asks before looking up places online (%s).", settings$host)
+        )
+      }
+      shiny$tagList(lookup, shiny$div(class = "small text-muted mt-1", tiles_privacy_note))
+    }
 
     output$map_geocode_status_ui <- shiny$renderUI({
       cache_rev()
@@ -3542,7 +3681,8 @@ server <- function(
           shiny$div(class = "text-muted small", "No isolates mapped"),
           shiny$div(class = "text-muted small mb-2", "No location geocoded"),
           advisories,
-          clear_link
+          clear_link,
+          privacy_ui()
         ))
       }
       # Distinct places resolved (each backs one or more of the mapped isolates)
@@ -3576,7 +3716,10 @@ server <- function(
         )
       } else {
         stopped <- s$geocode_stop %||% ""
-        why <- if (nzchar(stopped)) {
+        not_sent <- stopped %in% c("declined", "disabled")
+        why <- if (not_sent) {
+          paste(geocode_stop_text(stopped), "Not mapped:")
+        } else if (nzchar(stopped)) {
           paste(
             geocode_stop_text(stopped),
             if (nzchar(s$geocode_error %||% "")) sprintf("(%s)", s$geocode_error),
@@ -3597,13 +3740,25 @@ server <- function(
               " %d of %d isolates mapped%s",
               s$n_mapped,
               s$n_isolates,
-              if (nzchar(stopped)) " (geocoding stopped)" else ""
+              if (identical(stopped, "declined")) {
+                " (not looked up)"
+              } else if (identical(stopped, "disabled")) {
+                " (online lookup off)"
+              } else if (nzchar(stopped)) {
+                " (geocoding stopped)"
+              } else {
+                ""
+              }
             )
           ),
           paste(why, s$failed_preview)
         )
       }
-      shiny$tagList(headline, locations_line, advisories, clear_link)
+      # Places left out on purpose are said outright, not only in the tooltip.
+      missing_note <- if (isTRUE(s$geocode_stop %in% c("declined", "disabled"))) {
+        shiny$div(class = "small text-muted mb-2", geocode_stop_text(s$geocode_stop))
+      }
+      shiny$tagList(headline, missing_note, locations_line, advisories, clear_link, privacy_ui())
     })
 
     # Ask before clearing the geocode cache: refilling it costs about a second
@@ -3633,6 +3788,20 @@ server <- function(
           )
         )
       ))
+    })
+
+    # Revoking consent makes the next Generate that needs a lookup ask again.
+    shiny$observeEvent(input$map_revoke_consent, {
+      ok <- write_geocode_consent(db_path(), FALSE)
+      consent_rev(consent_rev() + 1L)
+      shiny$showNotification(
+        if (ok) {
+          "Consent revoked. PhyloTrace will ask before looking up places online again."
+        } else {
+          "Consent could not be revoked: this database cannot be written."
+        },
+        type = if (ok) "message" else "error"
+      )
     })
 
     # Delete the cache once confirmed and refresh the count shown.
@@ -4720,7 +4889,11 @@ server <- function(
 
     # Geocode + populate the metadata-backed selects and the date slider, only
     # when Map is the active engine and Generate is clicked (mirrors the MST/Tree
-    # guard). The heavy geocoding is covered by the waiter spinner.
+    # guard). The heavy geocoding is covered by the waiter spinner. Before any
+    # place is sent online the user is asked (geocode_consent_dialog()), unless
+    # the database records their consent; the metadata waits in
+    # `consent_pending` meanwhile.
+    consent_pending <- shiny$reactiveVal(NULL)
 
     shiny$observeEvent(generate(), {
       if (!identical(plot_type(), "Map")) {
@@ -4731,15 +4904,68 @@ server <- function(
 
       populate_metadata_selects(force_default = FALSE)
 
+      settings <- geocoder_settings()
+      if (!settings$online) {
+        draw_generated(meta, "disabled")
+        return()
+      }
+      pending <- geocode_pending_count(meta, db_path())
+      if (pending > 0L && !read_geocode_consent(db_path())) {
+        consent_pending(meta)
+        shiny$showModal(geocode_consent_dialog(
+          session$ns,
+          pending,
+          settings,
+          can_store = !is.null(db_path())
+        ))
+        return()
+      }
+      draw_generated(meta)
+    })
+
+    # The consent dialog's answers. "Look up" sends the pending places (and,
+    # with "Don't ask again", records consent in the database); "Not now"
+    # draws what is known without sending anything.
+    shiny$observeEvent(input$geocode_consent_yes, {
+      meta <- consent_pending()
+      consent_pending(NULL)
+      shiny$removeModal()
+      shiny$req(meta)
+      if (isTRUE(input$geocode_consent_remember)) {
+        if (write_geocode_consent(db_path(), TRUE)) {
+          consent_rev(consent_rev() + 1L)
+        } else {
+          shiny$showNotification(
+            "Your choice could not be saved in this database; PhyloTrace will ask again.",
+            type = "warning"
+          )
+        }
+      }
+      draw_generated(meta)
+    })
+
+    shiny$observeEvent(input$geocode_consent_no, {
+      meta <- consent_pending()
+      consent_pending(NULL)
+      shiny$removeModal()
+      shiny$req(meta)
+      draw_generated(meta, "declined")
+    })
+
+    # Geocodes `meta` (cache-first; nothing is sent when `skip_lookup` names
+    # why not, see build_map_coords()) and draws the map from it.
+    draw_generated <- function(meta, skip_lookup = "") {
       # Label the spinner with how many distinct locations are about to be
       # fetched from Nominatim — the UNCACHED ones (see geocode_pending_count()),
       # which is the actual work and what the live remaining-time countdown is
       # seeded from. Computed here, before the blocking geocode call. When every
-      # location is already cached the count is 0 and the waiter drops the
-      # countdown (see geocode_waiter_html()).
+      # location is already cached, or none may be looked up, the count is 0
+      # and the waiter drops the countdown (see geocode_waiter_html()).
       waiter$show()
       on.exit(waiter$hide(), add = TRUE)
-      waiter$update(html = geocode_waiter_html(geocode_pending_count(meta, db_path())))
+      waiter$update(html = geocode_waiter_html(
+        if (nzchar(skip_lookup)) 0L else geocode_pending_count(meta, db_path())
+      ))
 
       # Re-sent before every lookup: the count done and an estimate from the
       # pace measured so far, so a slow geocoder lengthens it as it goes.
@@ -4747,7 +4973,7 @@ server <- function(
         waiter$update(html = geocode_waiter_html(total, done, elapsed, label))
       }
       built <- tryCatch(
-        build_map_coords(meta, db_path(), progress),
+        build_map_coords(meta, db_path(), progress, skip_lookup),
         error = function(e) {
           shiny$showNotification(
             paste("Could not geocode isolate locations:", conditionMessage(e)),
@@ -4786,11 +5012,14 @@ server <- function(
         )
       } else {
         # A partial map would otherwise hide that the run was cut short: the
-        # sidebar's tooltip is easy to miss.
-        if (nzchar(built$status$geocode_stop)) {
+        # sidebar's tooltip is easy to miss. A lookup the user declined or
+        # config.yml switched off was not cut short; the sidebar says why
+        # places are missing.
+        stopped <- built$status$geocode_stop
+        if (nzchar(stopped) && !identical(stopped, skip_lookup)) {
           shiny$showNotification(
             paste(
-              geocode_stop_text(built$status$geocode_stop),
+              geocode_stop_text(stopped),
               "The map shows the isolates placed so far; Generate again to",
               "look up the rest."
             ),
@@ -4812,7 +5041,7 @@ server <- function(
       # The setup sidebar collapses on Generate (parent), changing the map's
       # width — recompute the Leaflet size once the markers are drawn.
       nudge_resize(350)
-    })
+    }
 
     # Hide the prompt overlay (and reveal the map) once a map has been
     # generated; mirrors the MST/Tree engines' prompt handling, extended to

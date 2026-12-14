@@ -55,6 +55,12 @@ MAP_BASEMAPS <- c(
   "Esri Gray Canvas" = "Esri.WorldGrayCanvas"
 )
 
+#' Copyright and Licence Page of OpenStreetMap
+#'
+#' @description Linked from the attribution of the standard OpenStreetMap basemap.
+#' @export
+OSM_COPYRIGHT <- "https://www.openstreetmap.org/copyright"
+
 #' Label Tiles over the Choropleth
 #'
 #' @description Esri's labels-only reference layer for its gray canvas. It is not in
@@ -66,17 +72,35 @@ MAP_LABEL_TILES <- paste0(
   "World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
 )
 
+#' OpenStreetMap's Public Nominatim Server
+#'
+#' @description The geocoder the Map asks unless config.yml names another server
+#'   (`nominatim_url`, see app/logic/geocoder.R).
+#' @export
+NOMINATIM_URL <- "https://nominatim.openstreetmap.org"
+
+#' Usage Policy of OpenStreetMap's Public Nominatim Server
+#' @export
+NOMINATIM_USAGE_POLICY <- "https://operations.osmfoundation.org/policies/nominatim/"
+
+#' Privacy Policy of the OpenStreetMap Foundation
+#' @export
+OSMF_PRIVACY_POLICY <- "https://osmfoundation.org/wiki/Privacy_Policy"
+
 #' Nominatim Search Request for a Place
 #'
-#' @description OpenStreetMap's Nominatim geocoder, asked for the single best match of a
-#'   free-text place as JSON.
+#' @description A Nominatim geocoder, asked for the single best match of a free-text place as
+#'   JSON.
 #'
 #' @param place Character string, e.g. `"Berlin, Germany"`.
+#' @param base Root of the Nominatim server, without a trailing slash; OpenStreetMap's public
+#'   one unless given.
 #' @return URL of the search request.
 #' @export
-nominatim_search_url <- function(place) {
+nominatim_search_url <- function(place, base = NOMINATIM_URL) {
   paste0(
-    "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=",
+    base,
+    "/search?format=jsonv2&limit=1&q=",
     curl_escape(place)
   )
 }

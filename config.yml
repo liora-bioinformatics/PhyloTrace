@@ -1,3 +1,9 @@
 default:
   rhino_log_level: !expr Sys.getenv("RHINO_LOG_LEVEL", "INFO")
   rhino_log_file: !expr Sys.getenv("RHINO_LOG_FILE", NA)
+  # Online place lookup for the Map. Places without coordinates are sent to a Nominatim
+  # geocoder, after the user agrees, unless this is false: then no request is ever made and
+  # only coordinates and places cached in the database are mapped.
+  geocoder_online: !expr Sys.getenv("PHYLOTRACE_GEOCODER_ONLINE", "true")
+  # Nominatim server to ask, e.g. a lab's own instance (its root, without /search).
+  nominatim_url: !expr Sys.getenv("PHYLOTRACE_NOMINATIM_URL", "https://nominatim.openstreetmap.org")

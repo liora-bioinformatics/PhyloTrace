@@ -297,9 +297,10 @@ plot_types <- names(.ENGINES)
     tagline = "Isolates placed on an interactive world map",
     image = "static/images/tiles/tile_map.png",
     about = paste(
-      "Isolates plotted at the locations named in their metadata. City, state",
-      "and country fields are geocoded once per distinct place on Generate, and",
-      "the results are cached for reuse."
+      "Isolates plotted at the locations named in their metadata. Postcode, city,",
+      "state and country fields are looked up online with OpenStreetMap",
+      "Nominatim once per distinct place on Generate, only after you confirm,",
+      "and the results are cached in the database for reuse."
     ),
     badges = list(
       c("location-dot", "Geocoded locations"),

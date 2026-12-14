@@ -14,10 +14,11 @@ box::use(
     expect_true,
     test_that
   ],
-  withr[local_tempdir],
+  withr[local_envvar, local_tempdir],
 )
 box::use(
-  app / logic / geocode_cache[write_geocodes],
+  app / logic / geocode_cache[read_geocode_consent, write_geocode_consent, write_geocodes],
+  app / logic / geocoder[geocoder_settings],
   app / logic / viz_helpers[PLOT_SETTLE_MS, control_ids],
   app / view / visualization_map,
 )
@@ -1164,4 +1165,215 @@ test_that("Play updates each drawn chart in place, by the id it was drawn with",
   expect_identical(tl$kind, "charts")
   expect_length(tl$charts, 3L)
   expect_setequal(chart_ids(tl$charts[[1]][[1]]), drawn_ids)
+})
+
+# --- consent to online place lookups -----------------------------------------
+
+# Metadata with one isolate carrying coordinates, one whose place is cached and
+# one whose place is not (Paris), which only an online lookup can place.
+consent_meta <- function(db) {
+  write_geocodes(db, data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4))
+  data.frame(
+    isolate = c("A", "B", "C"),
+    sample_collection_date = c("2026-01-14", "2026-02-18", "2026-03-03"),
+    geo_loc_name_city = c(NA, "Berlin", "Paris"),
+    geo_loc_name_country = c("Germany", "Germany", "France"),
+    geo_loc_coordinates = c("48.1, 11.6", NA, NA),
+    stringsAsFactors = FALSE
+  )
+}
+
+test_that("a declined lookup sends nothing and maps what is known offline", {
+  stub <- nominatim_stub()
+  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  db <- file.path(local_tempdir(), "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  meta <- consent_meta(db)
+
+  built <- impl$build_map_coords(meta, db, skip_lookup = "declined")
+  expect_length(stub$requests(), 0L)
+  expect_identical(built$coords$isolate[!is.na(built$coords$latitude)], c("A", "B"))
+  expect_identical(built$status$geocode_stop, "declined")
+  # Countries still reach the choropleth.
+  expect_identical(built$regions$isolate, c("A", "B", "C"))
+
+  # Allowed, only the uncached place is sent, and only its location fields.
+  built <- impl$build_map_coords(meta, db)
+  expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Paris%2C%20France")
+  expect_identical(built$status$geocode_stop, "")
+})
+
+test_that("with the lookup switched off in config.yml nothing is sent", {
+  stub <- nominatim_stub()
+  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "false")
+  db <- file.path(local_tempdir(), "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  meta <- consent_meta(db)
+  # Even a caller forgetting to skip the lookup makes no request.
+  built <- impl$build_map_coords(meta, db)
+  expect_length(stub$requests(), 0L)
+  expect_identical(built$status$geocode_stop, "disabled")
+})
+
+test_that("the consent dialog says what is sent, to whom, and what is not", {
+  osm <- geocoder_settings(function(k) NULL)
+  html <- as.character(impl$geocode_consent_dialog(NS("x"), 3L, osm))
+  expect_match(html, "Look up isolate locations online?", fixed = TRUE)
+  expect_match(html, "location fields of 3 distinct places", fixed = TRUE)
+  expect_match(html, "(postcode, city, state/province, country)", fixed = TRUE)
+  expect_match(html, "operated by the OpenStreetMap Foundation", fixed = TRUE)
+  expect_match(html, "No isolate IDs, sequences or other metadata are sent.", fixed = TRUE)
+  expect_match(html, "https://operations.osmfoundation.org/policies/nominatim/", fixed = TRUE)
+  expect_match(html, "https://osmfoundation.org/wiki/Privacy_Policy", fixed = TRUE)
+  expect_match(html, "Look up 3 places", fixed = TRUE)
+  expect_match(html, "Not now", fixed = TRUE)
+  expect_match(html, "Don't ask again for this database", fixed = TRUE)
+
+  lab <- geocoder_settings(function(k) if (k == "nominatim_url") "https://geo.lab.example")
+  html <- as.character(impl$geocode_consent_dialog(NS("x"), 1L, lab, can_store = FALSE))
+  expect_match(html, "1 distinct place (", fixed = TRUE)
+  expect_match(html, "Nominatim server at geo.lab.example", fixed = TRUE)
+  expect_match(html, "Look up 1 place<", fixed = TRUE)
+  expect_false(grepl("osmfoundation", html, fixed = TRUE))
+  expect_false(grepl("ask again", html, fixed = TRUE))
+})
+
+test_that("Generate asks before the first lookup and remembers consent per database", {
+  stub <- nominatim_stub()
+  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  dir <- local_tempdir()
+  db <- file.path(dir, "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  meta <- consent_meta(db)
+  generate <- reactiveVal(NULL)
+
+  testServer(
+    visualization_map$server,
+    args = list(
+      db_path = reactive(db),
+      viz_metadata = reactive(meta),
+      generate = generate,
+      plot_type = reactive("Map")
+    ),
+    {
+      # Asked first; nothing is sent or drawn while the question is open.
+      generate(1L)
+      session$flushReact()
+      expect_identical(consent_pending(), meta)
+      expect_length(stub$requests(), 0L)
+      expect_false(isTRUE(generated()))
+
+      # "Not now" draws the offline map without a request.
+      session$setInputs(geocode_consent_no = 1)
+      expect_null(consent_pending())
+      expect_true(isTRUE(generated()))
+      expect_length(stub$requests(), 0L)
+      expect_identical(map_geocode_status()$geocode_stop, "declined")
+      expect_identical(map_geocode_status()$n_mapped, 2L)
+
+      # Asked again on the next Generate; agreeing sends the one new place
+      # and "Don't ask again" stores the consent in this database.
+      generate(2L)
+      session$flushReact()
+      expect_identical(consent_pending(), meta)
+      session$setInputs(geocode_consent_remember = TRUE, geocode_consent_yes = 1)
+      expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Paris%2C%20France")
+      expect_true(read_geocode_consent(db))
+      expect_identical(map_geocode_status()$n_mapped, 3L)
+    }
+  )
+})
+
+test_that("stored consent skips the question, and revoking it brings it back", {
+  stub <- nominatim_stub()
+  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  db <- file.path(local_tempdir(), "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  meta <- consent_meta(db)
+  write_geocode_consent(db, TRUE)
+  other <- file.path(local_tempdir(), "other.db")
+  build_db(other, default_local(), metadata = meta_df(c("A", "B", "C")))
+  path <- reactiveVal(db)
+  generate <- reactiveVal(NULL)
+
+  testServer(
+    visualization_map$server,
+    args = list(
+      db_path = path,
+      viz_metadata = reactive(meta),
+      generate = generate,
+      plot_type = reactive("Map")
+    ),
+    {
+      generate(1L)
+      session$flushReact()
+      expect_null(consent_pending())
+      expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Paris%2C%20France")
+
+      # Another database has its own answer: it asks.
+      path(other)
+      write_geocodes(other, data.frame(
+        place = "Berlin, Germany", latitude = 52.52, longitude = 13.4
+      ))
+      generate(2L)
+      session$flushReact()
+      expect_identical(consent_pending(), meta)
+      session$setInputs(geocode_consent_no = 1)
+      expect_length(stub$requests(), 1L)
+
+      # Revoked in the sidebar, the first database asks again.
+      path(db)
+      session$setInputs(map_revoke_consent = 1)
+      expect_false(read_geocode_consent(db))
+      write_geocodes(db, data.frame(place = "Lyon, France", latitude = 1, longitude = 1))
+      generate(3L)
+      session$flushReact()
+      # Every place is cached now, so nothing would be sent: no question.
+      expect_null(consent_pending())
+    }
+  )
+})
+
+test_that("with the lookup switched off Generate neither asks nor sends", {
+  stub <- nominatim_stub()
+  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "false")
+  db <- file.path(local_tempdir(), "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  meta <- consent_meta(db)
+  generate <- reactiveVal(NULL)
+
+  testServer(
+    visualization_map$server,
+    args = list(
+      db_path = reactive(db),
+      viz_metadata = reactive(meta),
+      generate = generate,
+      plot_type = reactive("Map")
+    ),
+    {
+      generate(1L)
+      session$flushReact()
+      expect_null(consent_pending())
+      expect_length(stub$requests(), 0L)
+      expect_identical(map_geocode_status()$geocode_stop, "disabled")
+      html <- as.character(output$map_geocode_status_ui$html)
+      expect_match(html, "Online place lookup is switched off", fixed = TRUE)
+      expect_match(html, "Background maps load from OpenStreetMap or Esri servers", fixed = TRUE)
+    }
+  )
+})
+
+test_that("the OpenStreetMap basemap credits its contributors", {
+  o <- list(
+    mode = "Markers",
+    tiles = "OpenStreetMap",
+    scalebar = FALSE,
+    minimap = FALSE,
+    graticule = FALSE,
+    show_controls = FALSE,
+    show_time_label = FALSE
+  )
+  m <- impl$build_map(NULL, o)
+  expect_match(widget_text(m), "OpenStreetMap</a> contributors", fixed = TRUE)
+  expect_false(identical(m$x$options$attributionControl, FALSE))
 })
