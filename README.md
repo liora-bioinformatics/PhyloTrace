@@ -104,11 +104,12 @@ snapshotting the current database state makes analyses reproducible and shareabl
 
 ## Installation
 
-PhyloTrace runs on Linux and Windows. On Windows, install it inside the Windows Subsystem
-for Linux (WSL): open PowerShell as administrator, run `wsl --install` to set up Ubuntu, then
-run the commands below in the Ubuntu terminal.
+PhyloTrace runs on Linux and Windows.
 
-Clone the repository and run the installer:
+**Windows:** download the Windows binaries from
+[liora-bioinformatics.com/phylotrace](https://liora-bioinformatics.com/phylotrace) and install them.
+
+**Linux:** clone the repository and run the installer:
 
 ```bash
 git clone https://github.com/liora-bioinformatics/PhyloTrace
