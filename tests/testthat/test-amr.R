@@ -27,6 +27,10 @@ test_that("amr_species reads every species a cgMLST scheme covers", {
   )
 })
 
+test_that("amr_species maps Vibrio vulnificus to abritamr's spelling", {
+  expect_identical(amr_species("Vibrio vulnificus"), "Vibrio_vulfinicus")
+})
+
 test_that("amr_species falls back to a genus-level token", {
   expect_identical(amr_species("Escherichia coli"), "Escherichia")
   expect_identical(amr_species("Salmonella enterica"), "Salmonella")
@@ -111,6 +115,11 @@ test_that("db_amr_organism reads the organism chosen at setup, nothing else", {
   expect_identical(db_amr_organism(db), NA_character_)
   set_organism("Testus_organismus")
   expect_identical(db_amr_organism(db), NA_character_)
+  # The correct spelling of V. vulnificus is read as abritamr's own token.
+  set_organism("Vibrio_vulnificus")
+  expect_identical(db_amr_organism(db), "Vibrio_vulfinicus")
+  set_organism("Vibrio_vulfinicus")
+  expect_identical(db_amr_organism(db), "Vibrio_vulfinicus")
   dbDisconnect(con)
 
   # No setting at all is acquired genes only, not a guess from the species.

@@ -67,6 +67,21 @@ SUPPORTED_AMR_SPECIES <- c(
   "Vibrio_parahaemolyticus"
 )
 
+# Spellings that name a supported organism but differ from abritamr's token.
+# abritamr spells V. vulnificus "Vibrio_vulfinicus", while scheme names and
+# databases set up with AMRFinderPlus directly use the correct spelling.
+AMR_SPECIES_ALIASES <- c(
+  "Vibrio_vulnificus" = "Vibrio_vulfinicus"
+)
+
+# Maps known alternative spellings to their abritamr `--species` token and
+# leaves every other value as it is.
+abritamr_token <- function(x) {
+  alias <- x %in% names(AMR_SPECIES_ALIASES)
+  x[alias] <- AMR_SPECIES_ALIASES[x[alias]]
+  unname(x)
+}
+
 #' AMR Results Table
 #'
 #' @description Definition of the per-isolate AMRFinderPlus hits table; shared
@@ -139,6 +154,7 @@ amr_species <- function(db_species) {
     paste(words[1], trimws(epithets), sep = "_"),
     words[1]
   )
+  candidates <- abritamr_token(candidates)
   hit <- candidates[candidates %in% SUPPORTED_AMR_SPECIES]
   if (length(hit)) hit[1] else NA_character_
 }
@@ -162,7 +178,8 @@ amr_organisms <- function() {
 #'
 #' @description The organism AMRFinderPlus screens point mutations for, as
 #'   chosen when the database was set up. An empty value, or one abritamr does
-#'   not support, means acquired genes only.
+#'   not support, means acquired genes only. A known alternative spelling
+#'   (`Vibrio_vulnificus`) is read as abritamr's token.
 #'
 #' @param db_path Character path to the database.
 #'
@@ -181,8 +198,9 @@ db_amr_organism <- function(db_path) {
     },
     error = function(e) character(0)
   )
-  if (length(stored) && !is.na(stored[1]) && stored[1] %in% SUPPORTED_AMR_SPECIES) {
-    stored[1]
+  stored <- if (length(stored)) abritamr_token(stored[1]) else stored
+  if (length(stored) && !is.na(stored) && stored %in% SUPPORTED_AMR_SPECIES) {
+    stored
   } else {
     NA_character_
   }
