@@ -6,6 +6,7 @@
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-659DA3)](https://www.gnu.org/licenses/gpl-3.0)
 [![Release](https://img.shields.io/github/v/release/liora-bioinformatics/PhyloTrace?label=Release&color=659DA3)](https://github.com/liora-bioinformatics/PhyloTrace/releases)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black)
+![Windows](https://img.shields.io/badge/Windows-0078D4?style=flat&logo=windows&logoColor=white)
 
 PhyloTrace is the next-generation platform for decentralized bacterial pathogen monitoring and
 epidemiological surveillance. It is an open-source desktop application with a graphical interface
@@ -102,6 +103,10 @@ snapshotting the current database state makes analyses reproducible and shareabl
 <br>
 
 ## Installation
+
+PhyloTrace runs on Linux and Windows. On Windows, install it inside the Windows Subsystem
+for Linux (WSL): open PowerShell as administrator, run `wsl --install` to set up Ubuntu, then
+run the commands below in the Ubuntu terminal.
 
 Clone the repository and run the installer:
 
