@@ -148,3 +148,33 @@ test_that("the dialog names the provider's terms and links its page", {
   )))
   expect_match(pubmlst, "need <code>curl</code>", fixed = TRUE)
 })
+
+test_that("commands come in one tab per operating system, the host's open first", {
+  expect_identical(impl$os_tab("Linux"), "linux")
+  expect_identical(impl$os_tab("Windows"), "windows")
+  html <- as.character(impl$os_commands("echo linux", "Write-Output windows", selected = "windows"))
+  expect_match(html, 'data-value="linux"', fixed = TRUE)
+  expect_false(grepl("macos", html, fixed = TRUE))
+  expect_match(html, 'class="tab-pane active[^"]*" data-value="windows"')
+  expect_match(html, "Write-Output windows", fixed = TRUE)
+})
+
+test_that("Windows gets PowerShell commands that call curl.exe, not its alias", {
+  for (row in list(
+    index_row(provider = "pubmlst", source_id = "pubmlst_borrelia_seqdef/3"),
+    index_row(provider = "pubmlst", type = "MLST", source_id = "pubmlst_salmonella_seqdef/2"),
+    index_row(provider = "chewie_ns", source_id = "18/1"),
+    index_row(
+      provider = "enterobase",
+      type = "MLST",
+      source_id = "enterobase:senterica:Achtman_MLST"
+    )
+  )) {
+    html <- steps_html(row)
+    expect_match(html, "curl.exe -fsS|curl.exe -fL")
+    expect_false(grepl("(^|\n)curl ", gsub(".*data-value=\"windows\"", "", html)))
+  }
+  # PowerShell reads `$Url?` as a variable named "Url?".
+  chewie <- steps_html(index_row(provider = "chewie_ns", source_id = "18/1"))
+  expect_match(chewie, '"${Url}?request_type=download"', fixed = TRUE)
+})

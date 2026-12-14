@@ -8118,6 +8118,25 @@ table.dataTable.overview-table thead>tr>th,
     }
 }
 
+// One tab of commands per operating system (os_commands()).
+.scheme-guide .bslib-card {
+    margin: 0.25rem 0 0.6rem;
+
+    .card-body {
+        gap: 0.5rem;
+    }
+
+    .scheme-guide_code {
+        margin: 0;
+    }
+}
+
+.scheme-guide_os-hint {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+}
+
 .scheme-guide_copy {
     position: absolute;
     top: 0.45rem;
