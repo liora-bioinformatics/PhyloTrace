@@ -33,11 +33,12 @@ University of Graz (MUG). Featured on ShinyConf 2024 and R/Medicine 2024.</sup><
 
 ### Core-Genome Multilocus Sequence Typing (cgMLST and MLST)
 
-High-resolution strain typing using standardized cgMLST and classical MLST schemes. Bring the
-scheme files you downloaded from your provider (cgMLST.org, PubMLST, Institut Pasteur BIGSdb,
-Chewie-NS or your own scheme): PhyloTrace validates them and stores the scheme inside the
-database. It never downloads schemes itself, so each provider's terms of use apply to the files
-you import.
+High-resolution strain typing using standardized cgMLST and classical MLST schemes. PhyloTrace's
+built-in index lists over 300 published schemes for about 200 species and species groups from five
+providers (cgMLST.org, PubMLST, Institut Pasteur BIGSdb, EnteroBase and Chewie-NS), each with a
+link to the provider and a download guide. Bring the scheme files you downloaded from your provider,
+or your own scheme: PhyloTrace validates them and stores the scheme inside the database. It never
+downloads schemes itself, so each provider's terms of use apply to the files you import.
 
 <img src="docs/readme/typing-run.png" width="100%"/>
 
