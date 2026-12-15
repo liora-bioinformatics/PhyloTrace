@@ -183,7 +183,7 @@ row_button <- function(input, i, title, icon, label, class = "btn-outline-second
 #' Published Schemes List
 #'
 #' @description Rows of the scheme index as cards: scheme, provider, locus
-#'   count, a link to the provider's download page and, when `guide_input` or
+#'   count, a link to the scheme's page at its provider and, when `guide_input` or
 #'   `use_input` is given, a button reporting the row's number to that Shiny
 #'   input so the caller can show how to download the scheme or fill in its
 #'   details.
@@ -229,9 +229,9 @@ scheme_links <- function(rows, use_input = NULL, scroll = FALSE, guide_input = N
               target = "_blank",
               rel = "noopener",
               class = "btn btn-sm btn-outline-secondary",
-              title = "Open the provider's download page in your browser",
+              title = "Open the scheme's page at its provider in your browser",
               shiny$icon("arrow-up-right-from-square"),
-              " Download page"
+              " Scheme page"
             )
           },
           if (!is.null(guide_input)) {

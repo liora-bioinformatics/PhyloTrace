@@ -7,6 +7,7 @@
 # contacts a provider.
 
 box::use(
+  bslib[nav_panel, navset_card_tab],
   rlang[`%||%`],
   shiny,
 )
@@ -79,6 +80,12 @@ code_tag <- function(text) shiny$tags$code(text, .noWS = "outside")
 # Emphasised name of a control or menu entry.
 em_tag <- function(text) shiny$em(text, .noWS = "outside")
 
+# The scheme's page at its provider as an inline link, or the plain label when
+# the index has no usable address for it.
+scheme_link <- function(row, label) {
+  if (safe_url(row$url)) external_link(row$url, label) else shiny$span(label, .noWS = "outside")
+}
+
 # Shell commands with a copy button.
 command_block <- function(lines) {
   shiny$div(
@@ -91,6 +98,55 @@ command_block <- function(lines) {
       onclick = COPY_JS,
       shiny$span(class = "scheme-guide_copy-idle", shiny$icon("copy"), " Copy"),
       shiny$span(class = "scheme-guide_copy-done", shiny$icon("check"), " Copied")
+    )
+  )
+}
+
+#' Operating System Tab of the Download Commands
+#'
+#' @description Which tab of the download commands to open first: the system
+#'   PhyloTrace runs on, which is where its file dialog reads the downloads.
+#'   Under WSL that is Linux, and the WSL terminal is the natural place to run
+#'   the commands.
+#'
+#' @param sysname Operating system name as `Sys.info()` gives it.
+#'
+#' @return `"windows"` on Windows, `"linux"` otherwise.
+#' @export
+os_tab <- function(sysname = Sys.info()[["sysname"]]) {
+  if (identical(sysname, "Windows")) "windows" else "linux"
+}
+
+# The same download as commands for Linux and for Windows, one tab each, with
+# the given tab open. The Linux commands need only curl and the GNU tools that
+# Debian/Ubuntu and Fedora/RHEL both install (on Ubuntu, awk is mawk; on Fedora,
+# gawk; both run them). Windows gets PowerShell, which ships curl.exe from
+# Windows 10 on; it is named in full because PowerShell 5 maps `curl` to
+# Invoke-WebRequest.
+os_commands <- function(linux, windows, selected = os_tab()) {
+  navset_card_tab(
+    selected = selected,
+    nav_panel(
+      "Linux",
+      value = "linux",
+      shiny$p(
+        class = "scheme-guide_os-hint",
+        "Run in a terminal. Without curl, install it first: ",
+        code_tag("sudo apt install curl"), " (Ubuntu, Debian) or ",
+        code_tag("sudo dnf install curl"), " (Fedora, Red Hat)."
+      ),
+      command_block(linux)
+    ),
+    nav_panel(
+      "Windows",
+      value = "windows",
+      shiny$p(
+        class = "scheme-guide_os-hint",
+        "Run in PowerShell (Windows 10 or later). If PhyloTrace runs in WSL, it finds ",
+        "files saved here under ", code_tag("/mnt/c/Users/<name>"),
+        "; the Linux commands in the WSL terminal save them in its home folder instead."
+      ),
+      command_block(windows)
     )
   )
 }
@@ -170,6 +226,11 @@ pick_folder <- function(dir) {
 # first allele of each locus (the reference PhyloTrace keeps), so the commands
 # fetch that alone into one FASTA file instead of every allele - minutes and a
 # few megabytes instead of hours and gigabytes.
+#
+# A refused request (403: data submitted after 2024) or a failed one stops the
+# download at once instead of repeating the error for every locus; the last
+# line then compares the loci saved with the scheme's, so a partial download
+# cannot pass for a complete one.
 pubmlst_steps <- function(row) {
   ids <- bigsdb_ids(row$source_id)
   if (is.null(ids)) {
@@ -177,9 +238,47 @@ pubmlst_steps <- function(row) {
   }
   api <- paste0(PUBMLST_API, "/", ids$db)
   dir <- folder_name(row$scheme)
-  loci_list <- c(
-    sprintf('curl -fsS "$API/schemes/%s/loci" | grep -o "$API/loci/[^\\"]*" \\', ids$scheme)
+  loci_list <- sprintf(
+    'LOCI=$(curl -fsS "$API/schemes/%s/loci" | grep -o "$API/loci/[^\\"]*")',
+    ids$scheme
   )
+  ps_loci <- sprintf(
+    '$Loci = @((curl.exe -fsS "$Api/schemes/%s/loci" | Out-String | ConvertFrom-Json).loci | Where-Object { $_ })',
+    ids$scheme
+  )
+  # Last line: all loci saved, or how many are missing. $SAVED / $Saved is set
+  # by the lines before it.
+  summary_sh <- function(where) {
+    c(
+      'TOTAL=$(echo $LOCI | wc -w)',
+      'if [ "$TOTAL" -gt 0 ] && [ "$SAVED" -eq "$TOTAL" ]; then',
+      sprintf('  echo "All $TOTAL loci saved in %s"', where),
+      'else',
+      '  echo "INCOMPLETE: $SAVED of $TOTAL loci saved. See the note below the commands."',
+      'fi'
+    )
+  }
+  summary_ps <- function(where) {
+    c(
+      'if ($Loci.Count -gt 0 -and $Saved -eq $Loci.Count) {',
+      sprintf('  "All $($Loci.Count) loci saved in %s"', where),
+      '} else {',
+      '  "INCOMPLETE: $Saved of $($Loci.Count) loci saved. See the note below the commands."',
+      '}'
+    )
+  }
+  stopped_note <- function(what) {
+    shiny$p(
+      class = "help-note",
+      "Without logging in, PubMLST serves only ", what, " submitted up to the end of ",
+      "2024 and refuses newer ones (", code_tag("error: 403"), "); the commands then ",
+      "stop and the last line starts with ", em_tag("INCOMPLETE"), ". ",
+      "Logged-in users get the rest on the ", scheme_link(row, "PubMLST website"),
+      ", where data submitted from 2025 on is for non-commercial research and ",
+      "public-health surveillance only, unless licensed. Any other error is usually ",
+      "the network: run the commands again."
+    )
+  }
 
   if (identical(row$type, "MLST")) {
     commands <- c(
@@ -188,8 +287,26 @@ pubmlst_steps <- function(row) {
       'mkdir -p "$DIR" && cd "$DIR"',
       sprintf('curl -fsS -o profiles.tsv "$API/schemes/%s/profiles_csv"', ids$scheme),
       loci_list,
-      '  | while read -r url; do curl -fsS -o "${url##*/}.fasta" "$url/alleles_fasta"; done',
-      'echo "Done: files are in $PWD"'
+      'SAVED=0',
+      'for url in $LOCI; do',
+      '  curl -fsS --retry 3 -o "${url##*/}.fasta" "$url/alleles_fasta" || break',
+      '  SAVED=$((SAVED + 1))',
+      'done',
+      summary_sh("$PWD")
+    )
+    ps_commands <- c(
+      sprintf('$Dir = "%s"', dir),
+      sprintf('$Api = "%s"', api),
+      "New-Item -ItemType Directory -Force $Dir | Out-Null; Set-Location $Dir",
+      sprintf('curl.exe -fsS -o profiles.tsv "$Api/schemes/%s/profiles_csv"', ids$scheme),
+      ps_loci,
+      "$Saved = 0",
+      "foreach ($Url in $Loci) {",
+      '  curl.exe -fsS --retry 3 -o "$($Url.Split(\'/\')[-1]).fasta" "$Url/alleles_fasta"',
+      "  if ($LASTEXITCODE) { break }",
+      "  $Saved++",
+      "}",
+      summary_ps("$PWD")
     )
     return(list(
       list(
@@ -199,13 +316,8 @@ pubmlst_steps <- function(row) {
             "Paste these commands into a terminal. They save the profile table and one",
             " FASTA file per locus in a new folder ", code_tag(dir), "."
           ),
-          command_block(commands),
-          shiny$p(
-            class = "help-note",
-            "Without logging in, PubMLST serves the sequence types and alleles",
-            " submitted up to the end of 2024. Newer ones are available to logged-in",
-            " users on the PubMLST website (", em_tag("Download page"), ")."
-          )
+          os_commands(commands, ps_commands),
+          stopped_note("the sequence types and alleles")
         )
       ),
       import_step("MLST", list(
@@ -220,12 +332,34 @@ pubmlst_steps <- function(row) {
     sprintf('API="%s"', api),
     sprintf('FILE="%s"', file),
     loci_list,
-    "  | sed 's|$|/alleles/1|' | xargs curl -fsS --retry 3 -w '\\n' \\",
+    'for url in $LOCI; do echo "$url/alleles/1"; done \\',
+    "  | xargs -r curl -fsS --fail-early --retry 3 -w '\\n' \\",
     "  | awk '/\"sequence\"/ {",
     "      match($0, /\\/loci\\/[^\"]+/); print \">\" substr($0, RSTART + 6, RLENGTH - 6)",
     "      match($0, /\"sequence\":\"[A-Z]+/); print substr($0, RSTART + 12, RLENGTH - 12)",
     "    }' > \"$FILE\"",
-    'echo "$(grep -c ">" "$FILE") loci saved in $PWD/$FILE"'
+    'SAVED=$(grep -c ">" "$FILE")',
+    summary_sh("$PWD/$FILE")
+  )
+  # The same in PowerShell: one curl.exe for all loci, fed the URLs as a config
+  # on standard input, and the FASTA written with Unix line ends. Bash's xargs
+  # can split the URLs over several curl runs; --fail-early ends each at its
+  # first error.
+  ps_commands <- c(
+    sprintf('$Api = "%s"', api),
+    sprintf('$File = Join-Path $PWD "%s"', file),
+    ps_loci,
+    '$Fasta = $Loci | ForEach-Object { "url = $_/alleles/1" } |',
+    '  curl.exe -fsS --fail-early --retry 3 -w "\\n" -K - |',
+    "  ForEach-Object {",
+    "    if ($_ -match '\"sequence\":\"([A-Z]+)') {",
+    "      $Seq = $Matches[1]",
+    "      if ($_ -match '/loci/([^\"]+)') { \">$($Matches[1])\"; $Seq }",
+    "    }",
+    "  }",
+    '[IO.File]::WriteAllText($File, (@($Fasta) -join "`n") + "`n")',
+    "$Saved = @($Fasta -like '>*').Count",
+    summary_ps("$File")
   )
   list(
     list(
@@ -236,13 +370,8 @@ pubmlst_steps <- function(row) {
           " Paste these commands into a terminal; they save those alleles in one file, ",
           code_tag(file), ".", duration_hint(row$loci, 0.25), " No account is needed."
         ),
-        command_block(commands),
-        shiny$p(
-          class = "help-note",
-          "The last line reports how many loci were saved. Far fewer than the scheme's ",
-          "loci means the scheme is newer than 2024: PubMLST then offers its alleles to ",
-          "logged-in users on its website."
-        )
+        os_commands(commands, ps_commands),
+        stopped_note("alleles")
       )
     ),
     import_step(row$type, list(
@@ -341,11 +470,18 @@ chewie_steps <- function(row) {
           "Paste these commands into a terminal. They save the compressed schema as ",
           code_tag(file), ". No account is needed."
         ),
-        command_block(c(
-          sprintf('FILE="%s"', file),
-          sprintf('URL="%s"', url),
-          'curl -fL --retry 3 -o "$FILE" "$URL?request_type=download"'
-        )),
+        os_commands(
+          c(
+            sprintf('FILE="%s"', file),
+            sprintf('URL="%s"', url),
+            'curl -fL --retry 3 -o "$FILE" "$URL?request_type=download"'
+          ),
+          c(
+            sprintf('$File = "%s"', file),
+            sprintf('$Url = "%s"', url),
+            'curl.exe -fL --retry 3 -o $File "${Url}?request_type=download"'
+          )
+        ),
         shiny$p(
           class = "help-note",
           "In the browser, the same file is offered on the Chewie-NS ",
@@ -382,7 +518,7 @@ enterobase_steps <- function(row) {
       list(
         title = "Open the scheme download page",
         detail = shiny$tagList(
-          "Open the database page with ", em_tag("Download page"), ". In the ",
+          "Open the ", scheme_link(row, "database page"), ". In the ",
           em_tag("Tasks"), " menu on the left, choose ", em_tag("Download Schemes"),
           " and select ", em_tag(row$scheme), ". Log in or register if asked."
         )
@@ -422,6 +558,27 @@ enterobase_steps <- function(row) {
     "  | sed \"s|^|$URL/|\" | xargs curl -fsS --retry 3 --remote-name-all",
     'echo "Done: $(ls *.fasta.gz | wc -l) loci saved in $PWD"'
   )
+  # PowerShell has no gunzip; .NET unpacks the profile table. .NET resolves a
+  # relative path against the process, not the PowerShell location.
+  ps_commands <- c(
+    sprintf('$Dir = "%s"', dir),
+    sprintf('$Url = "%s%s"', ENTEROBASE_SCHEMES, folder),
+    "New-Item -ItemType Directory -Force $Dir | Out-Null; Set-Location $Dir",
+    if (mlst) {
+      c(
+        'curl.exe -fsS -o profiles.list.gz "$Url/profiles.list.gz"',
+        "$In = [IO.File]::OpenRead((Join-Path $PWD profiles.list.gz))",
+        "$Mode = [IO.Compression.CompressionMode]::Decompress",
+        "$Gz = New-Object IO.Compression.GZipStream($In, $Mode)",
+        "$Out = [IO.File]::Create((Join-Path $PWD profiles.tsv)); $Gz.CopyTo($Out)",
+        "$Out.Close(); $Gz.Close(); Remove-Item profiles.list.gz"
+      )
+    },
+    "[regex]::Matches((curl.exe -fsS \"$Url/\" | Out-String), 'href=\"([^\"/]*\\.fasta\\.gz)\"') |",
+    '  ForEach-Object { "url = $Url/$($_.Groups[1].Value)" } |',
+    "  curl.exe -fsS --retry 3 --remote-name-all -K -",
+    '"Done: $(@(Get-ChildItem *.fasta.gz).Count) loci saved in $PWD"'
+  )
   list(
     list(
       title = if (mlst) "Download the scheme" else "Download the allele files",
@@ -434,7 +591,7 @@ enterobase_steps <- function(row) {
           " in a new folder ", code_tag(dir), ".",
           " A large scheme takes a few minutes. No account is needed."
         ),
-        command_block(commands),
+        os_commands(commands, ps_commands),
         shiny$p(
           class = "help-note",
           "In the browser, the same files are offered on the database page under ",
@@ -457,7 +614,7 @@ cgmlst_org_steps <- function(row) {
     list(
       title = "Download the allele files",
       detail = shiny$tagList(
-        "Open the scheme page with ", em_tag("Download page"), ". In its download ",
+        "Open the ", scheme_link(row, "scheme page"), ". In its download ",
         "section, download the allele files: one ZIP archive with a FASTA file per ",
         "locus. No account is needed."
       )
@@ -482,7 +639,7 @@ generic_steps <- function(row) {
     list(
       title = "Download the scheme files",
       detail = shiny$tagList(
-        "Open the provider's page with ", em_tag("Download page"), " and download ",
+        "Open the ", scheme_link(row, "provider's page"), " and download ",
         if (identical(row$type, "MLST")) {
           "the profile table and one FASTA file per locus."
         } else {
@@ -534,11 +691,6 @@ guide_modal <- function(row) {
   src <- scheme_source(row$provider)
   provider <- if (is.null(src)) row$provider else src$label
   steps <- guide_steps(row)
-  scripted <- any(vapply(
-    steps,
-    function(st) grepl("scheme-guide_code", as.character(st$detail), fixed = TRUE),
-    logical(1)
-  ))
   meta <- paste(c(
     provider,
     if (!is.na(row$loci)) sprintf("%s loci", format(row$loci, big.mark = ","))
@@ -557,18 +709,6 @@ guide_modal <- function(row) {
           shiny$tags$h2(class = "scheme-guide_title", row$scheme)
         ),
         shiny$p(class = "help-lead", meta),
-        shiny$p(
-          "PhyloTrace imports a scheme from files you download yourself. These steps ",
-          "show the usual way to get them",
-          if (scripted) {
-            shiny$tagList(
-              "; the commands run in a terminal on this computer and need ",
-              code_tag("curl"), "."
-            )
-          } else {
-            "."
-          }
-        ),
         if (!is.null(src) && !is.na(src$commercial_use)) {
           setup_note(shiny$tagList(
             src$commercial_use, " ",
@@ -585,7 +725,7 @@ guide_modal <- function(row) {
             rel = "noopener noreferrer",
             class = "btn btn-outline-secondary",
             shiny$icon("arrow-up-right-from-square"),
-            " Download page"
+            " Scheme page"
           )
         },
         shiny$modalButton("Close")

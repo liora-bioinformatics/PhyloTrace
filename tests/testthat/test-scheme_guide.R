@@ -43,11 +43,31 @@ test_that("a PubMLST cgMLST scheme fetches only the first allele of each locus, 
   ))
   expect_match(html, 'API="https://rest.pubmlst.org/db/pubmlst_borrelia_seqdef"', fixed = TRUE)
   expect_match(html, "$API/schemes/3/loci", fixed = TRUE)
-  expect_match(html, "/alleles/1|", fixed = TRUE)
+  expect_match(html, 'echo "$url/alleles/1"', fixed = TRUE)
   expect_match(html, "Borrelia_spp_cgMLST_references.fasta", fixed = TRUE)
   expect_false(grepl("alleles_fasta", html, fixed = TRUE))
   # An API key would unlock post-2024 data, which PubMLST's terms restrict for tools.
   expect_false(grepl("API-Key", html, fixed = TRUE))
+})
+
+test_that("PubMLST commands stop at the first refusal and report a partial download", {
+  cg <- steps_html(index_row(provider = "pubmlst", source_id = "pubmlst_borrelia_seqdef/3"))
+  # One curl run per batch of loci, ended by the first 403 instead of one per locus.
+  expect_match(cg, "xargs -r curl -fsS --fail-early", fixed = TRUE)
+  expect_match(cg, "curl.exe -fsS --fail-early", fixed = TRUE)
+  mlst <- steps_html(index_row(
+    provider = "pubmlst",
+    type = "MLST",
+    source_id = "pubmlst_salmonella_seqdef/2"
+  ))
+  expect_match(mlst, '"$url/alleles_fasta" || break', fixed = TRUE)
+  expect_match(mlst, "if ($LASTEXITCODE) { break }", fixed = TRUE)
+  for (html in c(cg, mlst)) {
+    # Bash and PowerShell each compare the loci saved with the scheme's.
+    expect_identical(lengths(regmatches(html, gregexpr("INCOMPLETE: ", html, fixed = TRUE))), 2L)
+    expect_match(html, "error: 403", fixed = TRUE)
+    expect_match(html, "non-commercial research", fixed = TRUE)
+  }
 })
 
 test_that("a PubMLST MLST scheme also fetches the profile table, without an API key", {
@@ -139,12 +159,54 @@ test_that("the dialog names the provider's terms and links its page", {
   expect_match(html, "scheme-guide-modal", fixed = TRUE)
   expect_match(html, "Institut Pasteur: academic, non-commercial use only", fixed = TRUE)
   expect_match(html, "https://bigsdb.pasteur.fr/policy/", fixed = TRUE)
-  expect_match(html, "Download page", fixed = TRUE)
+  expect_match(html, "Scheme page", fixed = TRUE)
   # Without commands, the dialog does not talk about a terminal.
   expect_false(grepl("terminal", html, fixed = TRUE))
   pubmlst <- as.character(scheme_guide$guide_modal(index_row(
     provider = "pubmlst",
     source_id = "pubmlst_borrelia_seqdef/3"
   )))
-  expect_match(pubmlst, "need <code>curl</code>", fixed = TRUE)
+  # The OS tabs say where the commands run and how to get curl.
+  expect_match(pubmlst, "sudo apt install curl", fixed = TRUE)
+  expect_match(pubmlst, "Run in PowerShell", fixed = TRUE)
+})
+
+test_that("commands come in one tab per operating system, the host's open first", {
+  expect_identical(impl$os_tab("Linux"), "linux")
+  expect_identical(impl$os_tab("Windows"), "windows")
+  html <- as.character(impl$os_commands("echo linux", "Write-Output windows", selected = "windows"))
+  expect_match(html, 'data-value="linux"', fixed = TRUE)
+  expect_false(grepl("macos", html, fixed = TRUE))
+  expect_match(html, 'class="tab-pane active[^"]*" data-value="windows"')
+  expect_match(html, "Write-Output windows", fixed = TRUE)
+})
+
+test_that("Windows gets PowerShell commands that call curl.exe, not its alias", {
+  for (row in list(
+    index_row(provider = "pubmlst", source_id = "pubmlst_borrelia_seqdef/3"),
+    index_row(provider = "pubmlst", type = "MLST", source_id = "pubmlst_salmonella_seqdef/2"),
+    index_row(provider = "chewie_ns", source_id = "18/1"),
+    index_row(
+      provider = "enterobase",
+      type = "MLST",
+      source_id = "enterobase:senterica:Achtman_MLST"
+    )
+  )) {
+    html <- steps_html(row)
+    expect_match(html, "curl.exe -fsS|curl.exe -fL")
+    expect_false(grepl("(^|\n)curl ", gsub(".*data-value=\"windows\"", "", html)))
+  }
+  # PowerShell reads `$Url?` as a variable named "Url?".
+  chewie <- steps_html(index_row(provider = "chewie_ns", source_id = "18/1"))
+  expect_match(chewie, '"${Url}?request_type=download"', fixed = TRUE)
+})
+
+test_that("browser-only steps link the scheme's page instead of naming a button", {
+  url <- "https://www.cgmlst.org/ncs/schema/Listeria6/"
+  html <- steps_html(index_row(provider = "cgmlst_org", url = url, source_id = NA_character_))
+  expect_match(html, sprintf('<a href="%s" target="_blank" rel="noopener noreferrer">scheme page</a>', url), fixed = TRUE)
+  expect_false(grepl("Download page", html, fixed = TRUE))
+  # Without a usable address the label stays plain text.
+  plain <- steps_html(index_row(provider = "cgmlst_org", url = NA_character_, source_id = NA_character_))
+  expect_match(plain, "Open the <span>scheme page</span>. In its", fixed = TRUE)
 })
