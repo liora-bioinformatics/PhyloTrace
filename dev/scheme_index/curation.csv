@@ -211,7 +211,7 @@ pubmlst,pubmlst_hparasuis_seqdef/1,include,yes,pubmlst,Glaesserella parasuis,MLS
 pubmlst,pubmlst_hsuis_seqdef/1,include,yes,pubmlst,Helicobacter suis,MLST,Helicobacter suis MLST,7,https://pubmlst.org/bigsdb?db=pubmlst_hsuis_seqdef,,2026-11-19
 pubmlst,pubmlst_kaerogenes_seqdef/1,include,yes,pubmlst,Klebsiella aerogenes,MLST,Klebsiella aerogenes MLST,7,https://pubmlst.org/bigsdb?db=pubmlst_kaerogenes_seqdef,,2026-11-19
 pubmlst,pubmlst_koxytoca_seqdef/1,include,yes,pubmlst,Klebsiella oxytoca,MLST,Klebsiella oxytoca MLST,7,https://pubmlst.org/bigsdb?db=pubmlst_koxytoca_seqdef,,2026-11-19
-pubmlst,pubmlst_koxytoca_seqdef/2,include,yes,pubmlst,Klebsiella oxytoca,cgMLST,Klebsiella oxytoca cgMLST,1058,https://pubmlst.org/bigsdb?db=pubmlst_koxytoca_seqdef,,2026-11-19
+pubmlst,pubmlst_koxytoca_seqdef/2,include,yes,pubmlst,Klebsiella oxytoca,cgMLST,Klebsiella oxytoca cgMLST,1273,https://pubmlst.org/bigsdb?db=pubmlst_koxytoca_seqdef,,2026-11-19
 pubmlst,pubmlst_kseptempunctata_seqdef/1,exclude,yes,pubmlst,Kudoa septempunctata,MLST,Kudoa septempunctata MLST,2,https://pubmlst.org/bigsdb?db=pubmlst_kseptempunctata_seqdef,Not a bacterial species; PhyloTrace's cgMLST checks assume the bacterial genetic code.,2026-11-19
 pubmlst,pubmlst_leptospira_seqdef/1,include,yes,pubmlst,Leptospira spp,MLST,Leptospira spp MLST (scheme 1),7,https://pubmlst.org/bigsdb?db=pubmlst_leptospira_seqdef,,2026-11-19
 pubmlst,pubmlst_leptospira_seqdef/2,include,yes,pubmlst,Leptospira spp,MLST,Leptospira spp MLST (scheme 2),7,https://pubmlst.org/bigsdb?db=pubmlst_leptospira_seqdef,,2026-11-19
