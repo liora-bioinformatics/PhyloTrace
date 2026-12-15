@@ -6,6 +6,7 @@
 [![License: GPLv3](https://img.shields.io/badge/License-GPLv3-659DA3)](https://www.gnu.org/licenses/gpl-3.0)
 [![Release](https://img.shields.io/github/v/release/liora-bioinformatics/PhyloTrace?label=Release&color=659DA3)](https://github.com/liora-bioinformatics/PhyloTrace/releases)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?style=flat&logo=linux&logoColor=black)
+![Windows](https://img.shields.io/badge/Windows-0078D4?style=flat&logo=windows&logoColor=white)
 
 PhyloTrace is the next-generation platform for decentralized bacterial pathogen monitoring and
 epidemiological surveillance. It is an open-source desktop application with a graphical interface
@@ -32,11 +33,12 @@ University of Graz (MUG). Featured on ShinyConf 2024 and R/Medicine 2024.</sup><
 
 ### Core-Genome Multilocus Sequence Typing (cgMLST and MLST)
 
-High-resolution strain typing using standardized cgMLST and classical MLST schemes. Bring the
-scheme files you downloaded from your provider (cgMLST.org, PubMLST, Institut Pasteur BIGSdb,
-Chewie-NS or your own scheme): PhyloTrace validates them and stores the scheme inside the
-database. It never downloads schemes itself, so each provider's terms of use apply to the files
-you import.
+High-resolution strain typing using standardized cgMLST and classical MLST schemes. PhyloTrace's
+built-in index lists over 300 published schemes for about 200 species and species groups from five
+providers (cgMLST.org, PubMLST, Institut Pasteur BIGSdb, EnteroBase and Chewie-NS), each with a
+link to the provider and a download guide. Bring the scheme files you downloaded from your provider,
+or your own scheme: PhyloTrace validates them and stores the scheme inside the database. It never
+downloads schemes itself, so each provider's terms of use apply to the files you import.
 
 <img src="docs/readme/typing-run.png" width="100%"/>
 
@@ -103,7 +105,12 @@ snapshotting the current database state makes analyses reproducible and shareabl
 
 ## Installation
 
-Clone the repository and run the installer:
+PhyloTrace runs on Linux and Windows.
+
+**Windows:** download the Windows binaries from
+[liora-bioinformatics.com/phylotrace](https://liora-bioinformatics.com/phylotrace) and install them.
+
+**Linux:** clone the repository and run the installer:
 
 ```bash
 git clone https://github.com/liora-bioinformatics/PhyloTrace

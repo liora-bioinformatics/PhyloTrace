@@ -12,6 +12,8 @@
 # checked: the scheme pages of cgMLST.org (/ncs/schema/) and PubMLST (/bigsdb), whose addresses
 # the weekly scheme index run (dev/scheme_index) reads from the providers' listings instead.
 # The geocoder and NCBI E-utilities are APIs, called under their own usage policies.
+# Constants of urls.R that are reachable only from a particular client (the issue report
+# endpoint) are listed in NOT_OPENED and not opened either.
 
 box::use(
   curl[handle_data, has_internet, multi_add, multi_run, new_handle, new_pool],
@@ -39,6 +41,12 @@ URL_BUILDERS <- list(
 
 # Constants of urls.R that are tile templates rather than pages.
 TILE_TEMPLATES <- "MAP_LABEL_TILES"
+
+# Constants of urls.R the online check does not open, each with the reason. They are only listed
+# in the log. One that disappears from urls.R fails the offline test.
+NOT_OPENED <- c(
+  REPORT_ENDPOINT = "only accepts uploads from the app's report sender (HTTP 403 otherwise)"
+)
 
 # Scripts that may hold URL literals themselves: the central module, and the scheme providers'
 # registry, which keeps each address next to its terms and citation.
@@ -527,9 +535,20 @@ test_that("robots.txt rules are applied as RFC 9309 describes", {
   expect_true(!robots_allows(NULL, "https://x.org/a"))
 })
 
+test_that("every URL constant the online check leaves out exists in urls.R", {
+  missing <- setdiff(names(NOT_OPENED), names(url_constants()))
+  expect(!length(missing), paste("Not in urls.R, drop from NOT_OPENED:", toString(missing)))
+})
+
 test_that("every URL of urls.R works", {
   skip_unless_online()
   constants <- url_constants()
+  message(sprintf(
+    "Not checked, see NOT_OPENED (%d):\n%s",
+    length(NOT_OPENED),
+    paste0("  urls$", names(NOT_OPENED), ": ", NOT_OPENED, collapse = "\n")
+  ))
+  constants <- constants[!names(constants) %in% names(NOT_OPENED)]
   plain <- constants[!names(constants) %in% TILE_TEMPLATES]
   tiles <- constants[names(constants) %in% TILE_TEMPLATES]
   expect_urls_work(rbind(
