@@ -940,6 +940,24 @@ plot_loading_overlay <- function() {
   )
 }
 
+#' Start a Plot Stage's Loading State
+#'
+#' Puts up the stage's loading overlay and the UI hold from the server. The
+#' Generate click does this in the browser (see `data-pt-stage` in
+#' app/js/plot-reveal.js) except for an engine that may first ask the user
+#' something, which starts it once they have answered.
+#'
+#' @param session The engine's session; its `plot_stage` is the stage started.
+#' @return Invisible `NULL`.
+#' @export
+start_plot_loading <- function(session = shiny$getDefaultReactiveDomain()) {
+  runjs(sprintf(
+    "if (window.__ptPlotLoading) window.__ptPlotLoading('%s', true);",
+    session$ns("plot_stage")
+  ))
+  invisible(NULL)
+}
+
 #' End a Plot Stage's Loading State
 #'
 #' Drops the stage's loading overlay together with the UI hold Generate took

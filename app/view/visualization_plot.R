@@ -524,7 +524,8 @@ ui <- function(id, plot_type) {
           width = 340,
           # `data-pt-stage` names the engine's plot stage: clicking Generate
           # puts up that stage's loading overlay and holds the UI until the
-          # plot has painted (app/js/plot-reveal.js).
+          # plot has painted (app/js/plot-reveal.js). The Map may have to ask
+          # about its online lookup first, so it starts that state itself.
           tagAppendAttributes(
             actionButton(
               ns("generate"),
@@ -533,7 +534,9 @@ ui <- function(id, plot_type) {
               class = "btn-primary",
               width = "100%"
             ),
-            `data-pt-stage` = NS(ns("engine"), "plot_stage")
+            `data-pt-stage` = if (!identical(plot_type, "Map")) {
+              NS(ns("engine"), "plot_stage")
+            }
           ),
           accordion(
             id = ns("setup_accordion"),
@@ -877,6 +880,10 @@ server <- function(
     applied_metadata <- reactiveVal(NULL)
     applied_metadata_all <- reactiveVal(NULL)
 
+    # The press of Generate last applied, which is what the engines draw on.
+    # Set by apply_generate(), after everything above.
+    applied_generate <- reactiveVal(NULL)
+
     viz_metadata_selected <- reactive({
       applied_metadata() %||%
         .subset_meta(viz_metadata(), applied_selection())
@@ -960,8 +967,12 @@ server <- function(
     # nothing should invite a redraw the user did not ask for. Choosing isolates
     # is what arms it — including re-confirming "all", which after a typing run
     # means a different set than it did at the last Generate.
+    #
+    # An engine can arm it too (`needs_generate`): the Map does while places
+    # are left to look up.
     pending_changes <- reactive({
       !isTRUE(generated_once()) ||
+        (is.function(eng$needs_generate) && isTRUE(eng$needs_generate())) ||
         !identical(selected_isolates(), applied_selection()) ||
         isTRUE(selection_touched())
     })
@@ -1482,7 +1493,8 @@ server <- function(
         # but read only by the two that compute a distance matrix.
         selected_isolates = gate(engine_isolates),
         na_handling = gate(reactive(input$na_handling %||% "ignore_na")),
-        generate = gate(reactive(input$generate)),
+        # Not the button itself: ticks once a press has taken effect.
+        generate = gate(applied_generate),
         plot_type = gate(reactive(plot_type)),
         field_profiles = gate(viz_field_profiles)
       )
@@ -1793,35 +1805,44 @@ server <- function(
     # what is stored) rather than leaving a freshly reopened plot dirty.
     restore_pending <- reactiveVal(FALSE)
 
-    # Apply what the left sidebar is holding. `priority` is load-bearing: the
-    # engine's own Generate observer was created before this one, so at equal
-    # priority it would run first and compute from the *previous* selection.
-    # Higher priority runs first, so the engine sees the applied selection in the
-    # same flush that told it to generate.
-    reg(observeEvent(
-      input$generate,
-      {
-        sel <- isolate(selected_isolates())
-        applied_selection(sel)
-        # Pin the metadata to the same instant the engine computes from, so the
-        # topology and the table describing it can never disagree afterwards.
-        applied_metadata(.subset_meta(isolate(viz_metadata()), sel))
-        applied_metadata_all(.subset_meta(isolate(viz_metadata_all()), sel))
-        generated_once(TRUE)
-        selection_touched(FALSE)
-      },
-      ignoreInit = TRUE,
-      priority = 100
-    ))
+    # Apply what the left sidebar is holding, then tell the engine to draw it.
+    # applied_generate() comes last: the engine computes from everything set
+    # before it.
+    apply_generate <- function(n) {
+      sel <- isolate(selected_isolates())
+      # A restored plot whose redraw was held back may have been given other
+      # isolates since; it is then no longer what is stored.
+      as_stored <- isolate(restore_pending()) &&
+        identical(sel, isolate(applied_selection()))
+      restore_pending(FALSE)
+      applied_selection(sel)
+      # Pin the metadata to the same instant the engine computes from, so the
+      # topology and the table describing it can never disagree afterwards.
+      applied_metadata(.subset_meta(isolate(viz_metadata()), sel))
+      applied_metadata_all(.subset_meta(isolate(viz_metadata_all()), sel))
+      generated_once(TRUE)
+      selection_touched(FALSE)
 
+      tick <- isolate(generated_tick()) + 1L
+      generated_tick(tick)
+      if (as_stored) {
+        saved_tick(tick)
+      }
+      applied_generate(n)
+    }
+
+    # An engine with a question to ask first (the Map's online lookup) gets the
+    # metadata about to be drawn and lets the Generate through, or does not, in
+    # which case nothing here changes.
     reg(observeEvent(
       input$generate,
       {
-        n <- isolate(generated_tick()) + 1L
-        generated_tick(n)
-        if (isTRUE(isolate(restore_pending()))) {
-          restore_pending(FALSE)
-          saved_tick(n)
+        n <- input$generate
+        meta <- .subset_meta(viz_metadata(), selected_isolates())
+        if (is.function(eng$before_generate) && !is.null(meta)) {
+          eng$before_generate(meta, function() apply_generate(n))
+        } else {
+          apply_generate(n)
         }
       },
       ignoreInit = TRUE

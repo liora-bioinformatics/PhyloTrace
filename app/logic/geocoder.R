@@ -242,7 +242,7 @@ geocode_places <- function(places, progress = NULL, lookup = nominatim_lookup,
 #' Why Geocoding Stopped Early
 #'
 #' @description One sentence for the user on a [geocode_places()] stop reason, or on why no
-#'   lookup was made: `"declined"` (the user chose not to send places this time) or
+#'   lookup was made: `"declined"` (the user chose to map without it) or
 #'   `"disabled"` (switched off in config.yml).
 #'
 #' @param stopped Stop reason as returned by [geocode_places()], or `"declined"`.
@@ -256,10 +256,7 @@ geocode_stop_text <- function(stopped, host = geocoder_settings()$host) {
       "Nominatim (", host, ") could not be reached. Check the internet connection, or a ",
       "proxy or firewall in the way."
     ),
-    declined = paste(
-      "Places not looked up before were not sent to Nominatim, as you chose \"Not now\".",
-      "Generate again to be asked once more."
-    ),
+    declined = "New places were not looked up. Press Generate again to look them up.",
     disabled = paste(
       "Online place lookup is switched off (geocoder_online in config.yml), so places not",
       "looked up before have no position. Add coordinates to place these isolates."

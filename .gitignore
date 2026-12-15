@@ -11,6 +11,7 @@ CLAUDE.md
 .RData
 .Ruserdata
 .Renviron
+/renv
 
 # --- Node / JS tooling ---
 node_modules/
