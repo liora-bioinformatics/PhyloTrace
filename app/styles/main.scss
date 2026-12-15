@@ -5500,6 +5500,14 @@ html.fb-open {
         flex: 1 1 auto;
         margin-bottom: 0;
     }
+
+    // Bootstrap pulls each tab 1px below the tab row to overlap the row's own
+    // border, which this header replaces with the inset shadow; the active
+    // tab then poked its side borders 1px into the card body. Ending flush
+    // with the header lets its body-coloured bottom border cover the shadow.
+    >.card-header-tabs .nav-link {
+        margin-bottom: 0;
+    }
 }
 
 .tab-pane[data-value="database_panel"] .bslib-sidebar-layout>.main {
@@ -8124,6 +8132,12 @@ table.dataTable.overview-table thead>tr>th,
 
     .card-body {
         gap: 0.5rem;
+    }
+
+    // .help-page gives every <li> a bottom margin for its bullet lists; on the
+    // tab items it lifted the tabs off the header's bottom edge.
+    .card-header-tabs>li {
+        margin-bottom: 0;
     }
 
     .scheme-guide_code {
