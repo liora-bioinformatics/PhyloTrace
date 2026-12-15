@@ -37,3 +37,25 @@ test_that("no database means an empty cache and no writes", {
   ))
   expect_false(geocode_cache$clear_geocodes(file.path(tempdir(), "missing.db")))
 })
+
+test_that("consent to online lookups is kept per database and can be revoked", {
+  dir <- local_tempdir()
+  db <- file.path(dir, "a.db")
+  other <- file.path(dir, "b.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B")))
+  build_db(other, default_local(), metadata = meta_df(c("A", "B")))
+  expect_false(geocode_cache$read_geocode_consent(db))
+
+  expect_true(geocode_cache$write_geocode_consent(db, TRUE))
+  expect_true(geocode_cache$read_geocode_consent(db))
+  expect_false(geocode_cache$read_geocode_consent(other))
+
+  expect_true(geocode_cache$write_geocode_consent(db, FALSE))
+  expect_false(geocode_cache$read_geocode_consent(db))
+})
+
+test_that("without a database there is no consent to keep", {
+  expect_false(geocode_cache$read_geocode_consent(NULL))
+  expect_false(geocode_cache$write_geocode_consent(NULL, TRUE))
+  expect_false(geocode_cache$write_geocode_consent(file.path(tempdir(), "missing.db"), TRUE))
+})

@@ -390,12 +390,44 @@ test_that("the engines are actually handed engine_isolates, not the raw selectio
 test_that("Generate names the engine stage it puts the loading overlay on", {
   # app/js/plot-reveal.js starts the overlay and the UI hold from a click on
   # whatever carries `data-pt-stage`, so the value has to be the id the
-  # engine's plot_area gives its stage: <tab>-engine-plot_stage.
+  # engine's plot_area gives its stage: <tab>-engine-plot_stage. The Map may
+  # ask about its online lookup first, so a click must not block the UI yet: its
+  # server starts the overlay instead (start_plot_loading()).
   for (type in visualization_plot$plot_types) {
     html <- as.character(visualization_plot$ui("tab_1", plot_type = type))
-    expect_true(
+    expect_identical(
       grepl('data-pt-stage="tab_1-engine-plot_stage"', html, fixed = TRUE),
+      !identical(type, "Map"),
       info = type
     )
   }
+})
+
+test_that("an engine that holds Generate back leaves the tab untouched until it lets go", {
+  with_tab(c("A", "B"), quote({
+    held <- NULL
+    needs <- reactiveVal(FALSE)
+    # Stands in for the Map, whose lookup question this is for.
+    session$env$eng <- c(eng, list(
+      before_generate = function(meta, proceed) held <<- list(meta = meta, proceed = proceed),
+      needs_generate = needs
+    ))
+    selected_isolates("A")
+
+    session$setInputs(generate = 1)
+    expect_identical(held$meta$isolate, "A")
+    expect_null(isolate(applied_metadata()))
+    expect_null(isolate(applied_generate()))
+    expect_true(isolate(pending_changes()))
+
+    held$proceed()
+    session$flushReact()
+    expect_identical(isolate(applied_metadata()$isolate), "A")
+    expect_identical(isolate(applied_generate()), 1)
+    expect_false(isolate(pending_changes()))
+
+    # The engine can offer Generate again with nothing changed in the sidebar.
+    needs(TRUE)
+    expect_true(isolate(pending_changes()))
+  }))
 })

@@ -59,8 +59,8 @@ browsing, editing and managing entries without reliance on external utilities.
 ### Collaborative Data Import and Export
 
 Exchange data seamlessly between partner labs. Choose exactly which data to share — including
-privacy-sensitive details. Because PhyloTrace runs locally without public servers, private data
-stays secure.
+privacy-sensitive details. PhyloTrace runs locally; your data leaves your computer only when you
+share it or use optional online features such as the map's place lookup.
 
 <img src="docs/readme/import.png" width="100%"/>
 
