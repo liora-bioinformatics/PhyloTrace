@@ -6,6 +6,7 @@
 
 box::use(
   fs[dir_ls, file_info, path_home],
+  processx[process],
   rlang[`%||%`],
 )
 
@@ -88,6 +89,68 @@ home_dir <- function() {
   if (!is.na(root)) root else as.character(path_home())
 }
 
+#' Windows Drive Letters, Probed in the Background
+#'
+#' @description `dir.exists("Z:/")` on a mapped network drive that is
+#'   disconnected waits for the network to time out - seconds - and R, which
+#'   serves the whole app, would freeze meanwhile. So the letters are probed by
+#'   a separate R process: [refresh_drives()] starts a probe, [drives_pending()]
+#'   collects it when it has finished, and [known_drives()] gives the letters
+#'   the last finished probe found (the system drive until there is one).
+#' @name windows_drives
+NULL
+
+drive_probe <- new.env()
+
+#' @rdname windows_drives
+#' @return `refresh_drives()`: invisible `NULL`; a no-op off Windows or while a
+#'   probe runs.
+#' @export
+refresh_drives <- function() {
+  if (!on_windows() || !is.null(drive_probe$proc)) {
+    return(invisible())
+  }
+  drive_probe$proc <- tryCatch(
+    process$new(
+      file.path(R.home("bin"), "Rscript.exe"),
+      c("--vanilla", "-e", "cat(LETTERS[dir.exists(paste0(LETTERS, ':/'))])"),
+      stdout = "|",
+      stderr = NULL,
+      cleanup = TRUE,
+      windows_hide_window = TRUE
+    ),
+    error = function(e) NULL
+  )
+  invisible()
+}
+
+#' @rdname windows_drives
+#' @return `drives_pending()`: `TRUE` while a probe is still running.
+#' @export
+drives_pending <- function() {
+  p <- drive_probe$proc
+  if (is.null(p)) {
+    return(FALSE)
+  }
+  if (p$is_alive()) {
+    return(TRUE)
+  }
+  out <- tryCatch(p$read_all_output(), error = function(e) "")
+  if (identical(p$get_exit_status(), 0L)) {
+    drive_probe$found <- paste0(regmatches(out, gregexpr("[A-Z]", out))[[1]], ":/")
+  }
+  drive_probe$proc <- NULL
+  FALSE
+}
+
+#' @rdname windows_drives
+#' @return `known_drives()`: character drive roots such as `"C:/"`.
+#' @export
+known_drives <- function() {
+  drives_pending()
+  drive_probe$found %||% paste0(Sys.getenv("SystemDrive", "C:"), "/")
+}
+
 #' Quick-Access Places
 #'
 #' @description The places a file dialog offers next to the folder listing: the
@@ -108,12 +171,14 @@ places <- function() {
     icon = c("house", "desktop", "file-lines", "download"),
     stringsAsFactors = FALSE
   )
+  # Only these are checked here: the groups below hold existing folders already,
+  # and checking a drive again would freeze the app if it has since disconnected.
+  rows <- rows[dir.exists(rows$path), , drop = FALSE]
 
   # A data frame of no drives cannot take the recycled icon column, so each
   # group is only added when it has entries.
   if (on_windows()) {
-    drives <- paste0(LETTERS, ":/")
-    drives <- drives[dir.exists(drives)]
+    drives <- known_drives()
     if (length(drives)) {
       rows <- rbind(rows, data.frame(
         label = paste0("Drive ", substr(drives, 1L, 2L)),
@@ -147,7 +212,6 @@ places <- function() {
       }
     )
   }
-  rows <- rows[dir.exists(rows$path), , drop = FALSE]
   rows[!duplicated(rows$path), , drop = FALSE]
 }
 

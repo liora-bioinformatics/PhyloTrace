@@ -148,6 +148,21 @@ server <- function(
     # Places in the sidebar, read when the dialog opens (drives can come and go).
     place_rows <- shiny$reactiveVal(NULL)
 
+    # Drive letters are probed in the background (file_browser$refresh_drives):
+    # started now so the first opening already has them, and again on every
+    # opening, after which the sidebar is re-read once the probe has finished.
+    file_browser$refresh_drives()
+    awaiting_drives <- shiny$reactiveVal(FALSE)
+    shiny$observe({
+      shiny$req(awaiting_drives())
+      if (file_browser$drives_pending()) {
+        shiny$invalidateLater(250)
+      } else {
+        awaiting_drives(FALSE)
+        place_rows(file_browser$places())
+      }
+    })
+
     # The overlay's markup: header, toolbar, listing, name field and buttons.
     dialog_ui <- function() {
       confirm_label <- switch(
@@ -305,7 +320,9 @@ server <- function(
       if (is.na(file_browser$normalize_dir(current()))) {
         current(file_browser$home_dir())
       }
+      file_browser$refresh_drives()
       place_rows(file_browser$places())
+      awaiting_drives(TRUE)
       ext(ext_of())
       if (!inserted) {
         shiny$insertUI("body", where = "beforeEnd", ui = dialog_ui(), immediate = TRUE)

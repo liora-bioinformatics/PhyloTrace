@@ -1,5 +1,5 @@
 box::use(
-  testthat[expect_error, expect_false, expect_identical, expect_true, test_that],
+  testthat[expect_error, expect_false, expect_identical, expect_true, skip_if_not, test_that],
   withr[local_envvar, local_options, local_tempdir],
 )
 box::use(
@@ -64,6 +64,33 @@ test_that("places always include an existing home folder", {
   rows <- file_browser$places()
   expect_identical(rows$label[1], "Home")
   expect_true(all(dir.exists(rows$path)))
+})
+
+test_that("Windows drive letters are probed in the background, never on the app's thread", {
+  skip_if_not(file_browser$on_windows())
+  system_drive <- paste0(Sys.getenv("SystemDrive", "C:"), "/")
+  # Before any probe has finished, the system drive stands in.
+  expect_true(system_drive %in% file_browser$known_drives())
+
+  file_browser$refresh_drives()
+  waited <- 0
+  while (file_browser$drives_pending() && waited < 60) {
+    Sys.sleep(0.1)
+    waited <- waited + 0.1
+  }
+  expect_false(file_browser$drives_pending())
+  expect_true(system_drive %in% file_browser$known_drives())
+  expect_true(system_drive %in% file_browser$places()$path)
+})
+
+test_that("a drive found earlier is listed without being checked again", {
+  skip_if_not(file_browser$on_windows())
+  probe <- environment(file_browser$places)$drive_probe
+  before <- probe$found
+  on.exit(probe$found <- before)
+  # A path that does not exist stands in for a drive that has disconnected.
+  probe$found <- "?:/"
+  expect_true("?:/" %in% file_browser$places()$path)
 })
 
 test_that("a configured root folder confines every dialog to it", {
