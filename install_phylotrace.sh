@@ -139,6 +139,57 @@ fi
 Rscript -e "shiny::runApp(launch.browser=TRUE)" > "$HOME/.local/share/phylotrace/logs/last_session.log" 2>&1
 EOF
 
+# Generate PhyloTrace uninstall script. Miniconda itself is left alone: it may
+# predate PhyloTrace or be used by other environments.
+cat > uninstall_phylotrace.sh << EOF
+#!/bin/bash
+SCRIPT_DIR=$SCRIPT_DIR
+CONDA_PATH=$CONDA_PATH
+EOF
+
+cat >> uninstall_phylotrace.sh << 'EOF'
+echo "PhyloTrace uninstaller"
+echo ""
+
+if [ -x "$CONDA_PATH" ]; then
+    eval "$("$CONDA_PATH" shell.bash hook)"
+    if conda env list | grep -qw "PhyloTrace"; then
+        echo "Removing conda environment PhyloTrace ..."
+        conda env remove -n PhyloTrace -y
+    else
+        echo "Conda environment PhyloTrace not found, skipping."
+    fi
+else
+    echo "Conda not found at $CONDA_PATH, skipping environment removal."
+fi
+
+echo "Removing desktop entry and icons ..."
+rm -f "$HOME/.local/share/applications/PhyloTrace.desktop"
+for size in 48x48 64x64 256x256 512x512 scalable; do
+    rm -f "$HOME/.local/share/icons/hicolor/$size/apps/PhyloTrace_flat.png"
+done
+gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor/" 2>/dev/null || true
+update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+
+# App state (state.json) and logs. The local database lives wherever it was
+# chosen in the app and is never touched here.
+if [ -d "$HOME/.local/share/phylotrace" ]; then
+    read -r -p "Also delete app settings and logs in $HOME/.local/share/phylotrace? [y/N] " answer
+    if [[ "$answer" =~ ^[Yy]$ ]]; then
+        rm -rf "$HOME/.local/share/phylotrace"
+        echo "Removed $HOME/.local/share/phylotrace"
+    else
+        echo "Kept $HOME/.local/share/phylotrace"
+    fi
+fi
+
+rm -f "$SCRIPT_DIR/run_phylotrace.sh" "$SCRIPT_DIR/uninstall_phylotrace.sh"
+
+echo ""
+echo "PhyloTrace uninstalled. The source folder $SCRIPT_DIR was not deleted;"
+echo "remove it manually if you no longer need it."
+EOF
+
 # Setting up the Desktop Icon
 mkdir -p "$HOME/.local/share/applications"
 mkdir -p "$HOME/.local/share/icons/hicolor"/{48x48,64x64,256x256,512x512,scalable}/apps
@@ -153,7 +204,7 @@ cp "$SCRIPT_DIR/app/static/images/PhyloTrace_flat_512.png" "$HOME/.local/share/i
 cp "$SCRIPT_DIR/app/static/images/PhyloTrace_flat_512.png" "$HOME/.local/share/icons/hicolor/scalable/apps/PhyloTrace_flat.png"
 # Update icon cache
 gtk-update-icon-cache -f "$HOME/.local/share/icons/hicolor/" 2>/dev/null || true
-chmod 700 "$SCRIPT_DIR/run_phylotrace.sh"
+chmod 700 "$SCRIPT_DIR/run_phylotrace.sh" "$SCRIPT_DIR/uninstall_phylotrace.sh"
 
 echo ""
 echo "PhyloTrace installed. Launch it from your applications menu, or run:"
