@@ -438,6 +438,20 @@ resolve_clamlst_call <- function(st, alleles, profiles = NULL) {
   list(st = NA_character_, status = status)
 }
 
+# SQLite errors that mean pyMLST's write of a strain did not (fully) land. They
+# can follow the DONE line, because pyMLST logs DONE before it commits.
+CG_SAVE_ERRORS <- c(
+  "disk I/O error",
+  "database is locked",
+  "database disk image is malformed",
+  "database or disk is full",
+  "attempt to write a readonly database"
+)
+
+cg_save_failed <- function(chunk) {
+  any(vapply(CG_SAVE_ERRORS, grepl, logical(1), x = chunk, fixed = TRUE))
+}
+
 #' Parse Typing Run Logs into Structured Table
 #'
 #' @description Parses raw output logs from `loop-pymlst.sh` into a structured
@@ -492,6 +506,7 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
       regexec(paste0(ts_pattern, "[ \t]*DONE"), chunk)
     )[[1]]
     done_ts <- if (length(done) > 1) to_posix(done[2]) else as.POSIXct(NA)
+    cg_exit <- num(chunk, "cgMLST exit:[ \t]*([0-9]+)")
     total_elapsed <- num(chunk, "Strain elapsed:[ \t]*([0-9]+)")
     total_finished <- strval(chunk, "Strain finished:[ \t]*([0-9:]+)")
     list(
@@ -501,7 +516,13 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
       } else {
         NA_real_
       },
-      cg_done = !is.na(done_ts)
+      cg_exit = cg_exit,
+      # Allele calling is only over once `wgMLST add` has exited: pyMLST prints
+      # DONE before it has committed the strain, so the DONE line alone says
+      # nothing about whether the save went through (PHYL-121).
+      cg_done = !is.na(done_ts) &&
+        identical(cg_exit, 0L) &&
+        !cg_save_failed(chunk)
     )
   }
 
@@ -572,6 +593,23 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
     }
     if (grepl("contains", chunk) && grepl("symbol", chunk)) {
       return(outcome("Error", "Invalid strain name (unsupported character)."))
+    }
+    # A non-zero exit or a database error after DONE means pyMLST did not save
+    # the strain (or saved it only in part), whatever it printed before.
+    if (!is.na(times$cg_exit) && times$cg_exit != 0L) {
+      return(outcome(
+        "Error",
+        sprintf(
+          "pyMLST exited with status %d before the strain was saved.",
+          times$cg_exit
+        )
+      ))
+    }
+    if (cg_save_failed(chunk)) {
+      return(outcome(
+        "Error",
+        "pyMLST could not save this strain to the database - see log."
+      ))
     }
     if (grepl("DONE", chunk) || !is.na(metrics$added)) {
       return(outcome("Added", ""))
@@ -645,10 +683,15 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
 #' @details
 #' A strain's log section only closes once the steps behind allele calling report
 #' in, so `status` still reads "Running" all through the classical MLST search
-#' and the AMR screen. Allele calling itself is over the moment pyMLST prints its
-#' DONE line, and only a successful run reaches it, so this can never pre-empt a
-#' failure verdict. It is what says whether the mother database has accepted the
-#' isolate - the condition for storing anything keyed to it.
+#' and the AMR screen. Allele calling itself is over once `wgMLST add` has
+#' exited cleanly: `loop-pymlst.sh` then prints `cgMLST exit: 0` after pyMLST's
+#' DONE line. DONE alone is not enough - pyMLST prints it before committing the
+#' strain, and a save that fails afterwards leaves it in the log (PHYL-121). A
+#' log without the exit line (older scripts) never reports early; its strains
+#' settle when their section closes. This can never pre-empt a failure verdict.
+#' It is what says whether the mother database has accepted the isolate - the
+#' precondition for storing anything keyed to it, which `strains_with_calls()`
+#' then confirms against the database.
 #'
 #' @param results Data frame from `parse_typing_log()`.
 #'
@@ -985,6 +1028,41 @@ existing_strains <- function(db_path) {
 
   souches <- dbGetQuery(con, "SELECT DISTINCT souche FROM mlst")$souche
   setdiff(souches, "ref")
+}
+
+#' Strains With Allele Calls in the Database
+#'
+#' @description Which of `strains` actually have allele rows in pyMLST's `mlst`
+#'   table. The typing log only says what pyMLST meant to do; this is what it
+#'   did, so nothing keyed to an isolate (genome hash, provenance, classical
+#'   MLST, AMR) is written for one whose calls never landed (PHYL-121).
+#'
+#' @param db_path Character string. Target SQLite database path.
+#' @param strains Character vector of isolate names to check.
+#'
+#' @return The subset of `strains` with at least one row in `mlst`. Errors
+#'   (database locked, unreadable) are not caught: the caller cannot tell
+#'   "absent" from "unknown" otherwise.
+#' @export
+strains_with_calls <- function(db_path, strains) {
+  strains <- unique(strains[!is.na(strains) & nzchar(strains)])
+  if (!length(strains)) {
+    return(character(0))
+  }
+  con <- connect(db_path, synchronous = NULL)
+  on.exit(dbDisconnect(con))
+  if (!"mlst" %in% dbListTables(con)) {
+    return(character(0))
+  }
+  found <- dbGetQuery(
+    con,
+    sprintf(
+      "SELECT DISTINCT souche FROM mlst WHERE souche IN (%s)",
+      paste(rep("?", length(strains)), collapse = ", ")
+    ),
+    params = as.list(strains)
+  )$souche
+  intersect(strains, found)
 }
 
 #' Get Total Scheme Locus Count

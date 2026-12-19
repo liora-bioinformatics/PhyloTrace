@@ -215,6 +215,85 @@ test_that("cg_outcome never pre-empts a failure verdict", {
   expect_identical(pymlst$cg_outcome(NULL), character(0))
 })
 
+# One strain's allele calling as pyMLST logs it, plus whatever follows.
+cg_log <- function(...) {
+  c(
+    "Processing Strain: s1",
+    "[INFO: 2026-12-18 19:03:30,000] found 2350 genes",
+    "[INFO: 2026-12-18 19:03:42,810] DONE",
+    ...
+  )
+}
+
+test_that("allele calling is only over once wgMLST add has exited (PHYL-121)", {
+  # pyMLST prints DONE before it commits the strain: until the exit line is
+  # out, nothing may be keyed to the isolate.
+  in_flight <- pymlst$parse_typing_log(cg_log(), "s1")
+  expect_false(in_flight$cg_done)
+  expect_identical(pymlst$cg_outcome(in_flight), "Running")
+
+  exited <- pymlst$parse_typing_log(cg_log("cgMLST exit: 0"), "s1")
+  expect_true(exited$cg_done)
+  expect_identical(pymlst$cg_outcome(exited), "Added")
+})
+
+test_that("a save that fails after DONE is an error, not an added isolate", {
+  # The 2026-12-18 run: DONE, then the commit dies on the shared file.
+  failed <- cg_log(
+    "sqlite3.OperationalError: disk I/O error",
+    "cgMLST exit: 1",
+    "Strain elapsed: 12",
+    "Strain finished: 19:03:43"
+  )
+  res <- pymlst$parse_typing_log(failed, "s1")
+  expect_identical(res$status, "Error")
+  expect_false(res$cg_done)
+  expect_true(grepl("status 1", res$detail, fixed = TRUE))
+
+  # Same verdict whichever signal arrives first: a database error while the
+  # strain is still running already rules out an early "Added" ...
+  live <- pymlst$parse_typing_log(
+    cg_log("sqlite3.OperationalError: disk I/O error", "cgMLST exit: 0"),
+    "s1"
+  )
+  expect_false(live$cg_done)
+  # ... and one pyMLST swallowed (exit 0) still fails the strain.
+  swallowed <- pymlst$parse_typing_log(
+    cg_log("database is locked", "cgMLST exit: 0", "Done!"),
+    "s1"
+  )
+  expect_identical(swallowed$status, "Error")
+
+  # A clean run is unaffected.
+  clean <- pymlst$parse_typing_log(cg_log("cgMLST exit: 0", "Done!"), "s1")
+  expect_identical(clean$status, "Added")
+})
+
+test_that("a killed run without an exit line is never called added early", {
+  # Killed between DONE and the end of pyMLST's commit: the strain stays
+  # "Running", so the stop handler retires it as Stopped, not Added.
+  res <- pymlst$parse_typing_log(cg_log(), c("s1", "s2"))
+  expect_identical(res$status, c("Running", "Pending"))
+  expect_identical(res$cg_done, c(FALSE, FALSE))
+})
+
+test_that("strains_with_calls reports only isolates with rows in mlst", {
+  db <- file.path(local_tempdir(), "x.db")
+  con <- dbConnect(SQLite(), db)
+  dbExecute(
+    con,
+    "CREATE TABLE mlst (id INTEGER PRIMARY KEY, souche TEXT, gene TEXT, seqid INTEGER)"
+  )
+  dbExecute(
+    con,
+    "INSERT INTO mlst (souche, gene, seqid) VALUES ('ref', 'g1', 1), ('A', 'g1', 1)"
+  )
+  dbDisconnect(con)
+
+  expect_identical(pymlst$strains_with_calls(db, c("A", "B")), "A")
+  expect_identical(pymlst$strains_with_calls(db, character(0)), character(0))
+})
+
 test_that("st_from_profile reads an absent locus as the scheme's zero allele", {
   # pstS is deleted in a large part of the E. faecium population, so the scheme
   # records those STs with pstS = 0 - and claMLST cannot call them at all.
@@ -493,6 +572,40 @@ test_that("the script builds the reference from the scheme folder it is given", 
   # details of its own - R records those from the stored scheme.
   expect_true(any(grepl("claMLST search", readLines(calls), fixed = TRUE)))
   expect_false(grepl("Classical MLST scheme:", out$stdout, fixed = TRUE))
+})
+
+test_that("the script reports wgMLST add's exit status after allele calling", {
+  dir <- local_tempdir()
+  genome <- file.path(dir, "g1.fna")
+  writeLines(c(">c1", "ACGT"), genome)
+  # pyMLST logs DONE, then fails to save the strain.
+  fake_conda <- file.path(dir, "conda")
+  writeLines(
+    c(
+      "#!/bin/bash",
+      "if [[ \"$4\" == wgMLST && \"$5\" == add ]]; then",
+      "  echo '[INFO: 2026-12-18 19:03:42,810] DONE'",
+      "  echo 'sqlite3.OperationalError: disk I/O error'",
+      "  exit 1",
+      "fi",
+      "exit 0"
+    ),
+    fake_conda
+  )
+  Sys.chmod(fake_conda, "0755")
+
+  out <- run(
+    pymlst$bash_exe(),
+    c(SCRIPT, impl$typing_args(file.path(dir, "x.db"), genome, 0.95, 0.9)),
+    wd = dir,
+    env = c("current", CONDA_EXE = fake_conda),
+    error_on_status = FALSE
+  )
+  lines <- strsplit(out$stdout, "\n", fixed = TRUE)[[1]]
+  expect_true("cgMLST exit: 1" %in% lines)
+  expect_true(which(lines == "cgMLST exit: 1") > grep("DONE", lines)[1])
+  res <- pymlst$parse_typing_log(lines, "g1")
+  expect_identical(res$status, "Error")
 })
 
 test_that("a scheme folder without allele files builds nothing", {

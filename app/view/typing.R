@@ -98,6 +98,7 @@ box::use(
       scheme_size,
       start_typing,
       store_clamlst_results,
+      strains_with_calls,
     ],
   app /
     logic /
@@ -868,6 +869,10 @@ server <- function(
       )
       persisted$tried <- steps
       persisted$done <- steps
+      # Strains whose allele rows were seen in `mlst`, and - settled by the
+      # closing sweep only - those the log called added but that have none.
+      persisted$calls <- character(0)
+      persisted$missing <- character(0)
     }
     reset_persisted()
 
@@ -943,6 +948,29 @@ server <- function(
         on.exit(options(previous), add = TRUE)
       }
       ready <- cg_outcome(results) == "Added"
+      # The log is only pyMLST's word for it. Before anything is keyed to an
+      # isolate, confirm its allele calls are actually in `mlst` - a save that
+      # failed after DONE used to leave hash and provenance rows for isolates
+      # the database never got (PHYL-121). A strain not seen yet is retried on
+      # the next poll; only the closing sweep, with pyMLST gone, may conclude
+      # that its calls are missing. A failed lookup decides nothing either way.
+      unconfirmed <- setdiff(results$strain[ready], persisted$calls)
+      if (length(unconfirmed)) {
+        found <- tryCatch(
+          strains_with_calls(db_path(), unconfirmed),
+          error = function(e) NULL
+        )
+        if (!is.null(found)) {
+          persisted$calls <- union(persisted$calls, found)
+          if (retry) {
+            persisted$missing <- union(
+              persisted$missing,
+              setdiff(unconfirmed, found)
+            )
+          }
+        }
+      }
+      ready <- ready & results$strain %in% persisted$calls
       if (!any(ready)) {
         return(invisible(NULL))
       }
@@ -2019,7 +2047,7 @@ server <- function(
     # The phases are read back off the same per-strain log state the results
     # table uses, most-advanced first:
     #   AMR screening   - the strain's "AMR: screening" sentinel is out
-    #   Classical MLST  - allele calling reached its DONE line (`cg_done`) but
+    #   Classical MLST  - `wgMLST add` exited cleanly (`cg_done`) but
     #                     the section has not been closed out yet
     #   Allele calling  - the section is open and cgMLST is still working
     output$status_line <- renderText({
@@ -3149,6 +3177,22 @@ server <- function(
       Typing$cla_alembic <- NULL
       live_cla_db <<- NULL
 
+      # A strain the log called added but whose allele calls never reached the
+      # database failed, whatever pyMLST printed: count it as such, so the run
+      # summary cannot report it as added (PHYL-121).
+      lost <- results$strain %in% persisted$missing
+      if (any(lost)) {
+        results$status[lost] <- "Error"
+        results$cg_done[lost] <- FALSE
+        results$detail[lost] <-
+          "pyMLST reported the strain as typed, but no allele calls were saved."
+        Typing$results <- results
+        log_typing(
+          "Allele calls missing",
+          paste(results$strain[lost], collapse = ", ")
+        )
+      }
+
       added <- sum(results$status == "Added")
       duplicate <- sum(results$status == "Duplicate")
       failed <- sum(results$status %in% c("Incompatible", "Error"))
@@ -3246,9 +3290,9 @@ server <- function(
         screening <- !is.na(results$amr_status) &
           results$amr_status == "screening"
         frozen <- results$status %in% c("Pending", "Running") | screening
-        # A genome killed after allele calling reached its DONE line was still
-        # added to the database, so it keeps that verdict; only the steps behind
-        # it are lost. Everything else never got a cgMLST result at all.
+        # A genome killed after `wgMLST add` exited cleanly was still added to
+        # the database, so it keeps that verdict; only the steps behind it are
+        # lost. Everything else never got a cgMLST result at all.
         results$status[frozen & results$cg_done] <- "Added"
         results$status[frozen & !results$cg_done] <- "Stopped"
         # The killed screen produced nothing, so drop its marker rather than let

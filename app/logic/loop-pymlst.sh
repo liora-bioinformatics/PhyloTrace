@@ -63,6 +63,13 @@ process_genome() {
         --strain "$strain_name" \
         --identity "$id" \
         --coverage "$cov"
+    local cg_rc=$?
+
+    # pyMLST logs DONE before it has finished committing the strain, and a save
+    # that fails after that point still leaves the DONE line behind. The exit
+    # sentinel is printed only once the process is gone, so it is what tells
+    # the app that allele calling is over and whether the save succeeded.
+    echo "cgMLST exit: $cg_rc"
 
     # --- Step 2: Classical MLST (Best-Effort) ---
     # Searched at its own thresholds, not the allele-calling pair: seven loci
