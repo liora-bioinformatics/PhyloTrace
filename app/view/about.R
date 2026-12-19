@@ -9,7 +9,7 @@ box::use(
 )
 
 box::use(
-  app / logic / app_meta[APP_VERSION],
+  app / logic / app_meta[APP_RELEASE_STAGE, APP_RELEASE_STAGE_NOTE, app_version_label],
   app / logic / species[image_credits],
   app / logic / urls[DOI, GITHUB, GPL_LICENSE, WEBSITE],
 )
@@ -100,7 +100,14 @@ about_page <- function() {
   )
 
   facts <- list(
-    list("Version", paste0("v", APP_VERSION)),
+    list(
+      "Version",
+      if (length(APP_RELEASE_STAGE)) {
+        shiny$tagList(app_version_label(), shiny$tags$br(), shiny$tags$small(APP_RELEASE_STAGE_NOTE))
+      } else {
+        app_version_label()
+      }
+    ),
     list("Licence", external_link(GPL_LICENSE, "GNU GPL v3.0")),
     list("Source code", external_link(GITHUB, "github.com/liora-bioinformatics/PhyloTrace")),
     list("Website", external_link(WEBSITE, "liora-bioinformatics.com/phylotrace")),
