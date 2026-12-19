@@ -3215,10 +3215,11 @@ table.dataTable thead>tr>th.sorting {
 // "Screening …" → "24 hits"), so every column to the right of them jumped on
 // each polling tick. The minimum is applied to the header cell, which in an
 // auto-layout table raises the whole column's width, and is sized to the widest
-// badge the column can hold ("Incompatible", "Partial", "Screening …").
+// badge the column can hold ("Incompatible", "Partial", "Screening …"); the
+// cgMLST column also fits the info icon of a badge that carries a reason.
 .typing-accordion table.dataTable thead th {
     &.pt-col-cgmlst {
-        min-width: 6rem;
+        min-width: 7.5rem;
     }
 
     // Duplicate Check: the outcome badge column, sized to its widest badge
