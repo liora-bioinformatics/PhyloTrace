@@ -175,6 +175,54 @@ test_that("vector and non-PNG raster formats are left untouched", {
   }
 })
 
+# A PNG's IHDR bit depth and colour type. Colour type 3 is a palette image,
+# which would mean the figure's colours had been quantised on the way out.
+png_header <- function(file) {
+  raw_bytes <- readBin(file, "raw", 33L)
+  list(bit_depth = as.integer(raw_bytes[25]), colour_type = as.integer(raw_bytes[26]))
+}
+
+# The Compression tag (259) of a TIFF's first image, read from the file's own
+# IFD: 1 = none, 5 = LZW (lossless), 7 = JPEG (lossy).
+tiff_compression <- function(file) {
+  raw_bytes <- readBin(file, "raw", file.size(file))
+  big <- identical(rawToChar(raw_bytes[1:2]), "MM")
+  uint <- function(at, n) {
+    b <- as.integer(raw_bytes[at:(at + n - 1L)])
+    if (!big) b <- rev(b)
+    sum(b * 256^((n - 1L):0))
+  }
+  ifd <- uint(5L, 4L) + 1L
+  for (k in seq_len(uint(ifd, 2L))) {
+    entry <- ifd + 2L + (k - 1L) * 12L
+    if (uint(entry, 2L) == 259) {
+      return(uint(entry + 8L, 2L))
+    }
+  }
+  NA_integer_
+}
+
+test_that("PNG and TIFF exports are compressed losslessly", {
+  png_file <- withr::local_tempfile(fileext = ".png")
+  viz_export$save_plot_export(fixture_plot(), png_file, "png", width_cm = 8, dpi = 150)
+  header <- png_header(png_file)
+  expect_identical(header$bit_depth, 8L)
+  expect_true(header$colour_type %in% c(2L, 6L)) # truecolour, not a palette
+
+  tiff_file <- withr::local_tempfile(fileext = ".tiff")
+  viz_export$save_plot_export(fixture_plot(), tiff_file, "tiff", width_cm = 8, dpi = 150)
+  expect_identical(tiff_compression(tiff_file), 5) # LZW
+})
+
+test_that("the hint says whether a raster format is lossless", {
+  expect_match(viz_export$export_hint("ggplot", "png", 10, 300), "lossless")
+  expect_match(viz_export$export_hint("ggplot", "tiff", 10, 300), "lossless")
+  expect_match(viz_export$export_hint("ggplot", "jpeg", 10, 300), "lossy")
+  expect_match(viz_export$export_hint("widget", "png", NA, 4000), "lossless")
+  expect_match(viz_export$export_hint("widget", "jpeg", NA, 4000), "lossy")
+  expect_false(grepl("loss", viz_export$export_hint("ggplot", "pdf", 10, 300)))
+})
+
 test_that("resolved_dpi caps a request that would not fit in memory", {
   # 60 cm at 1200 dpi is ~28000 px across; the DPI comes down to fit rather than
   # letting the device fail on allocation.
