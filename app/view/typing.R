@@ -235,7 +235,15 @@ log_typing <- function(event, detail = NULL) {
 # Bootstrap badge class per typing outcome. Bootstrap 5 (shipped with bslib)
 # provides these `text-bg-*` utilities, so no custom CSS is needed.
 status_badge <- function(status) {
-  cls <- switch(
+  sprintf(
+    '<span class="badge %s">%s</span>',
+    status_badge_class(status),
+    status
+  )
+}
+
+status_badge_class <- function(status) {
+  switch(
     status,
     Added = "text-bg-success",
     Duplicate = "text-bg-secondary",
@@ -250,7 +258,37 @@ status_badge <- function(status) {
     Skipped = "text-bg-warning",
     "text-bg-light"
   )
-  sprintf('<span class="badge %s">%s</span>', cls, status)
+}
+
+# Outcomes whose cgMLST badge carries the reason behind it. Pending, Running and
+# Stopped say everything in the badge itself; Added carries one only when the
+# run was terminated after the strain was saved (see the Terminate handling).
+cg_reason_statuses <- c("Error", "Incompatible", "Duplicate", "Added")
+
+# cgMLST badge of the results table. The reason (`detail`, from pymlst.R's
+# classify() or the run's post-processing) used to fill a column of its own;
+# it now rides on the badge as a tooltip, with an info icon so it is visible
+# that there is more to read. The text may hold pyMLST's own error output, so it
+# is HTML-escaped.
+cg_badge <- function(status, detail) {
+  if (
+    !status %in% cg_reason_statuses ||
+      is.null(detail) ||
+      is.na(detail) ||
+      !nzchar(trimws(detail))
+  ) {
+    return(status_badge(status))
+  }
+  sprintf(
+    paste0(
+      '<span class="badge %s pt-cg-reason" title="%s" ',
+      'data-bs-toggle="tooltip" data-bs-placement="top">%s %s</span>'
+    ),
+    status_badge_class(status),
+    htmlEscape(detail, attribute = TRUE),
+    status,
+    as.character(icon("circle-info"))
+  )
 }
 
 # Scheme-completeness (QC) badge: share of the scheme's loci called for a
@@ -294,7 +332,8 @@ results_columns <- list(
     class = "pt-col-cgmlst",
     tip = paste(
       "Allele calling against the loaded scheme.",
-      "Added, Duplicate, Incompatible (no core gene matched) or Error."
+      "Added, Duplicate, Incompatible (no core gene matched) or Error.",
+      "Hover a badge marked with an info icon for the cause."
     )
   ),
   list(
@@ -350,10 +389,6 @@ results_columns <- list(
   list(
     name = "Elapsed",
     tip = "Total time for this strain: cgMLST, classical MLST and AMR."
-  ),
-  list(
-    name = "Detail",
-    tip = "What the strain is doing, or why it was not added."
   )
 )
 
@@ -419,6 +454,26 @@ header_tooltips <- JS(
   "    .each(function() {",
   "      window.bootstrap.Tooltip.getOrCreateInstance(",
   "        this, { container: 'body', trigger: 'hover' });",
+  "    });",
+  "}"
+)
+
+# Attach a Bootstrap tooltip to every cgMLST badge that carries a reason (see
+# cg_badge). Unlike the header, the body is rebuilt by each replaceData, so this
+# runs on every draw: tooltips left behind by the rows just replaced are removed
+# first, since their trigger elements no longer exist. Falls back to the native
+# title tooltip if Bootstrap's JS is unavailable.
+cell_tooltips <- JS(
+  "function(settings) {",
+  "  if (!window.bootstrap || !window.bootstrap.Tooltip) return;",
+  "  $('body > .tooltip.pt-cell-tooltip').remove();",
+  "  $(this.api().table().body())",
+  "    .find('[data-bs-toggle=\"tooltip\"]')",
+  "    .each(function() {",
+  "      window.bootstrap.Tooltip.getOrCreateInstance(this, {",
+  "        container: 'body', trigger: 'hover',",
+  "        customClass: 'pt-cell-tooltip'",
+  "      });",
   "    });",
   "}"
 )
@@ -779,7 +834,8 @@ ui <- function(id) {
           icon = icon("table"),
           div(
             class = "typing-scrollpane",
-            DTOutput(ns("results_table"))
+            DTOutput(ns("results_table")),
+            uiOutput(ns("results_failures"))
           )
         ),
         accordion_panel(
@@ -2264,7 +2320,11 @@ server <- function(
       # which supplies the rendered header (labels, tooltips and width classes).
       data.frame(
         Strain = strain_column,
-        cgMLST = vapply(cg_status, status_badge, character(1)),
+        cgMLST = vapply(
+          seq_along(cg_status),
+          function(i) cg_badge(cg_status[i], results$detail[i]),
+          character(1)
+        ),
         `Loci found` = dash(results$found),
         `Alleles added` = dash(results$added),
         Partial = dash(results$partial),
@@ -2275,7 +2335,6 @@ server <- function(
         AMR = amr_column,
         Finished = dash(results$finished),
         Elapsed = vapply(results$elapsed, format_elapsed, character(1)),
-        Detail = results$detail,
         check.names = FALSE,
         stringsAsFactors = FALSE
       )
@@ -2327,7 +2386,36 @@ server <- function(
           dom = "t",
           paging = FALSE,
           ordering = FALSE,
-          initComplete = header_tooltips
+          initComplete = header_tooltips,
+          drawCallback = cell_tooltips
+        )
+      )
+    })
+
+    # One line under the results table once a run has ended with failed
+    # strains, so the cause is discoverable without hovering every row.
+    output$results_failures <- renderUI({
+      results <- Typing$results
+      if (
+        is.null(results) ||
+          !nrow(results) ||
+          !isTRUE(Typing$status %in% c("done", "terminated"))
+      ) {
+        return(NULL)
+      }
+      failed <- sum(results$status %in% c("Error", "Incompatible"))
+      if (failed == 0) {
+        return(NULL)
+      }
+      p(
+        class = "text-muted small mt-2 mb-0",
+        sprintf(
+          paste(
+            "%d strain%s failed. Hover the red badge for the cause,",
+            "or open the Process Log."
+          ),
+          failed,
+          if (failed == 1L) "" else "s"
         )
       )
     })
@@ -3317,7 +3405,11 @@ server <- function(
         # The killed screen produced nothing, so drop its marker rather than let
         # the AMR column keep advertising work in progress.
         results$amr_status[screening] <- NA_character_
-        results$detail[frozen] <- "Run terminated."
+        results$detail[frozen & results$cg_done] <- paste(
+          "Added to the database before the run was terminated;",
+          "classical MLST / AMR did not finish."
+        )
+        results$detail[frozen & !results$cg_done] <- "Run terminated."
         Typing$results <- results
       }
 
