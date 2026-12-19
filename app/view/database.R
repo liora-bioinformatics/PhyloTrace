@@ -98,6 +98,8 @@ server <- function(
   db_path = shiny::reactive(NULL),
   session_reset = shiny::reactive(0L),
   show_browse = shiny::reactive(0L),
+  # Advances to bring MLST Overview > Scheme Setup to the front.
+  show_scheme_setup = shiny::reactive(0L),
   ui_mounted = shiny::reactive(0L),
   db_rev = db_events$new_bus(),
   # TRUE while a typing run writes to the database; Import blocks merge and
@@ -116,13 +118,14 @@ server <- function(
 
     # Switch the visible sub-panel back to Browse Entries and move the sidebar
     # highlight along with it.
-    select_browse <- function() {
-      bslib::nav_select("pages", selected = "browse_entries")
+    select_page <- function(value) {
+      bslib::nav_select("pages", selected = value)
       for (item in db_menu) {
         removeClass(paste0("menu_", item$value), "active")
       }
-      addClass("menu_browse_entries", "active")
+      addClass(paste0("menu_", value), "active")
     }
+    select_browse <- function() select_page("browse_entries")
 
     # Reset module state when the user returns to the landing screen.
     observeEvent(session_reset(), select_browse(), ignoreInit = TRUE)
@@ -134,6 +137,14 @@ server <- function(
     # has already been hidden again, and the user has been staring at the panel
     # they started from (Import, say) for the whole reload.
     observeEvent(show_browse(), select_browse(), ignoreInit = TRUE)
+
+    # The Typing sidebar's "Set one up" link: MLST Overview here, and its
+    # Scheme Setup tab inside (forwarded to that module as `show_setup`).
+    observeEvent(
+      show_scheme_setup(),
+      select_page("mlst_overview"),
+      ignoreInit = TRUE
+    )
 
     # Start each interface module's server under its own namespace and forward
     # session_reset so each sub-module can reset its own state.
@@ -161,6 +172,7 @@ server <- function(
         # type needs), so both need to know when their markup was rebuilt.
         import = list(ui_mounted = ui_mounted, typing_active = typing_active),
         export = list(ui_mounted = ui_mounted, store = store),
+        mlst_overview = list(show_setup = show_scheme_setup),
         list()
       )
       result <- do.call(

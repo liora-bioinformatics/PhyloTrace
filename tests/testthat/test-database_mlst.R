@@ -77,3 +77,31 @@ test_that("Reload Database closes a scheme replacement left open", {
     }
   )
 })
+
+test_that("the Typing sidebar's link brings Scheme Setup to the front", {
+  path <- file.path(local_tempdir(), "db.db")
+  build_db(path, default_local())
+  show_setup <- reactiveVal(0L)
+
+  testServer(
+    database_mlst$server,
+    args = list(db_path = reactive(path), show_setup = show_setup),
+    {
+      sent <- list()
+      # The module's session is a proxy; its messages reach the root one.
+      root <- session$rootScope()
+      root$sendInputMessage <- function(inputId, message) {
+        if (grepl("(^|-)tabs$", inputId)) {
+          sent[[length(sent) + 1L]] <<- message
+        }
+        invisible()
+      }
+      session$flushReact()
+      expect_true(length(sent) == 0L)
+
+      show_setup(1L)
+      session$flushReact()
+      expect_true(identical(sent, list(list(value = "Scheme Setup"))))
+    }
+  )
+})
