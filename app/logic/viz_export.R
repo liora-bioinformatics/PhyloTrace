@@ -143,14 +143,22 @@ export_qualities <- c(
 export_hold_ms <- 120000L
 
 # Starts the export hold; see `export_hold_ms`.
+# Under its own key (app/logic/ui_hold.R), so an overlapping hold - a plot
+# still being revealed, a typing check - neither ends it nor is ended by it.
+export_hold_key <- "viz-export"
+
 hold_js <- sprintf(
-  "if (window.__ptHoldShield) window.__ptHoldShield(%d);",
-  export_hold_ms
+  "if (window.__ptHoldShield) window.__ptHoldShield(%d, '%s');",
+  export_hold_ms,
+  export_hold_key
 )
 
 #' JavaScript that ends the export hold.
 #' @export
-export_release_js <- "if (window.__ptReleaseShieldHold) window.__ptReleaseShieldHold();"
+export_release_js <- sprintf(
+  "if (window.__ptReleaseShieldHold) window.__ptReleaseShieldHold('%s');",
+  export_hold_key
+)
 
 
 # --- UI ----------------------------------------------------------------------
@@ -350,7 +358,11 @@ export_hint <- function(kind, format, width_cm, quality, aspect = 0.62) {
   }
   if (identical(kind, "widget")) {
     px <- round(as.numeric(quality))
-    return(sprintf("%s px wide.", prettyNum(px, big.mark = ",")))
+    return(sprintf(
+      "%s px wide \u00b7 %s",
+      prettyNum(px, big.mark = ","),
+      raster_compression(format)
+    ))
   }
   # A vector file is the same drawing at any size, so what it is described by
   # is the size it is *drawn* at — the figure width a journal asks for — and
@@ -368,11 +380,25 @@ export_hint <- function(kind, format, width_cm, quality, aspect = 0.62) {
   # the width control restated, and the dpi says how the two relate.
   dpi <- resolved_dpi(width_cm, aspect, quality)
   sprintf(
-    "%d \u00d7 %d px \u00b7 %d dpi",
+    "%d \u00d7 %d px \u00b7 %d dpi \u00b7 %s",
     as.integer(round(width_cm / 2.54 * dpi)),
     as.integer(round(width_cm * aspect / 2.54 * dpi)),
-    as.integer(dpi)
+    as.integer(dpi),
+    raster_compression(format)
   )
+}
+
+#' Whether a raster format keeps every pixel as drawn.
+#'
+#' PNG (deflate) and TIFF (LZW) are lossless: the exported pixels are identical
+#' to the uncompressed render. JPEG is lossy at any quality, so the hint says
+#' so and the user can pick PNG or TIFF when exact pixels matter.
+#'
+#' @param format Character. Raster file format.
+#' @return "lossless" or "lossy".
+#' @export
+raster_compression <- function(format) {
+  if (identical(format, "jpeg")) "lossy" else "lossless"
 }
 
 # --- Server-side rendering ---------------------------------------------------

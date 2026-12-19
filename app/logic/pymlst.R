@@ -562,7 +562,7 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
     }
 
     if (!complete) {
-      return(outcome("Running", "Typing in progress ..."))
+      return(outcome("Running", ""))
     }
     if (grepl("already present in the base", chunk)) {
       return(outcome("Duplicate", "Strain already present in the database."))
@@ -634,7 +634,7 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
         finished = NA_character_,
         elapsed = NA_real_,
         cg_done = FALSE,
-        detail = "Waiting in queue ...",
+        detail = "",
         st = NA_character_,
         alleles = NA_character_,
         cla_status = NA_character_,

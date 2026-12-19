@@ -25,6 +25,7 @@ box::use(
     tagList,
     icon,
     actionButton,
+    actionLink,
     numericInput,
     checkboxInput,
     showNotification,
@@ -41,6 +42,7 @@ box::use(
     accordion,
     accordion_panel,
     accordion_panel_close,
+    accordion_panel_open,
     as_fill_item,
   ],
   shinyWidgets[progressBar, updateProgressBar],
@@ -74,6 +76,7 @@ box::use(
   app / logic / functions[render_info],
   app / logic / logging[typing_log_file, log_event],
   app / logic / provenance[scheme_provenance, store_provenance],
+  app / logic / ui_hold[hold_on_click, hold_ui, release_ui],
   app /
     logic /
     mlst_scheme[
@@ -141,6 +144,12 @@ check_parallel_min <- 24L
 # selection was already typed, which is worth a confirmation click; below the
 # threshold the inline warning is legible enough on its own.
 name_conflict_gate_min <- 5L
+
+# UI hold keys (app/logic/ui_hold.R). The start click holds under its own key
+# until its handler returns; the genome check then holds under another, so the
+# hand-over between them never leaves a gap and neither can end the other.
+start_hold_key <- "typing-start"
+check_hold_key <- "typing-check"
 
 # Two independent questions decide what a run does with a selected file, and
 # they are answered at different points because they cost different amounts:
@@ -228,7 +237,15 @@ log_typing <- function(event, detail = NULL) {
 # Bootstrap badge class per typing outcome. Bootstrap 5 (shipped with bslib)
 # provides these `text-bg-*` utilities, so no custom CSS is needed.
 status_badge <- function(status) {
-  cls <- switch(
+  sprintf(
+    '<span class="badge %s">%s</span>',
+    status_badge_class(status),
+    status
+  )
+}
+
+status_badge_class <- function(status) {
+  switch(
     status,
     Added = "text-bg-success",
     Duplicate = "text-bg-secondary",
@@ -243,7 +260,37 @@ status_badge <- function(status) {
     Skipped = "text-bg-warning",
     "text-bg-light"
   )
-  sprintf('<span class="badge %s">%s</span>', cls, status)
+}
+
+# Outcomes whose cgMLST badge carries the reason behind it. Pending, Running and
+# Stopped say everything in the badge itself; Added carries one only when the
+# run was terminated after the strain was saved (see the Terminate handling).
+cg_reason_statuses <- c("Error", "Incompatible", "Duplicate", "Added")
+
+# cgMLST badge of the results table. The reason (`detail`, from pymlst.R's
+# classify() or the run's post-processing) used to fill a column of its own;
+# it now rides on the badge as a tooltip, with an info icon so it is visible
+# that there is more to read. The text may hold pyMLST's own error output, so it
+# is HTML-escaped.
+cg_badge <- function(status, detail) {
+  if (
+    !status %in% cg_reason_statuses ||
+      is.null(detail) ||
+      is.na(detail) ||
+      !nzchar(trimws(detail))
+  ) {
+    return(status_badge(status))
+  }
+  sprintf(
+    paste0(
+      '<span class="badge %s pt-cg-reason" title="%s" ',
+      'data-bs-toggle="tooltip" data-bs-placement="top">%s %s</span>'
+    ),
+    status_badge_class(status),
+    htmlEscape(detail, attribute = TRUE),
+    status,
+    as.character(icon("circle-info"))
+  )
 }
 
 # Scheme-completeness (QC) badge: share of the scheme's loci called for a
@@ -287,7 +334,8 @@ results_columns <- list(
     class = "pt-col-cgmlst",
     tip = paste(
       "Allele calling against the loaded scheme.",
-      "Added, Duplicate, Incompatible (no core gene matched) or Error."
+      "Added, Duplicate, Incompatible (no core gene matched) or Error.",
+      "Hover a badge marked with an info icon for the cause."
     )
   ),
   list(
@@ -343,10 +391,6 @@ results_columns <- list(
   list(
     name = "Elapsed",
     tip = "Total time for this strain: cgMLST, classical MLST and AMR."
-  ),
-  list(
-    name = "Detail",
-    tip = "What the strain is doing, or why it was not added."
   )
 )
 
@@ -412,6 +456,26 @@ header_tooltips <- JS(
   "    .each(function() {",
   "      window.bootstrap.Tooltip.getOrCreateInstance(",
   "        this, { container: 'body', trigger: 'hover' });",
+  "    });",
+  "}"
+)
+
+# Attach a Bootstrap tooltip to every cgMLST badge that carries a reason (see
+# cg_badge). Unlike the header, the body is rebuilt by each replaceData, so this
+# runs on every draw: tooltips left behind by the rows just replaced are removed
+# first, since their trigger elements no longer exist. Falls back to the native
+# title tooltip if Bootstrap's JS is unavailable.
+cell_tooltips <- JS(
+  "function(settings) {",
+  "  if (!window.bootstrap || !window.bootstrap.Tooltip) return;",
+  "  $('body > .tooltip.pt-cell-tooltip').remove();",
+  "  $(this.api().table().body())",
+  "    .find('[data-bs-toggle=\"tooltip\"]')",
+  "    .each(function() {",
+  "      window.bootstrap.Tooltip.getOrCreateInstance(this, {",
+  "        container: 'body', trigger: 'hover',",
+  "        customClass: 'pt-cell-tooltip'",
+  "      });",
   "    });",
   "}"
 )
@@ -545,8 +609,11 @@ ui <- function(id) {
       # the rest rather than sitting above the accordion as a control of its
       # own. All panels start open: with `multiple = TRUE` they don't compete
       # for space the way the results-table accordion's log/results/selection
-      # panels do, so there is no need to hide any of them by default.
+      # panels do. The one exception is Classical MLST on a database without a
+      # scheme, which the server collapses once the database is known (see
+      # cla_panel_state below) - its inputs do nothing there.
       accordion(
+        id = ns("steps"),
         class = "typing-steps",
         open = TRUE,
         multiple = TRUE,
@@ -658,18 +725,25 @@ ui <- function(id) {
         )
       ),
       step_info_click_script,
-      disabled(actionButton(
-        ns("start"),
-        "Start Typing",
-        icon = icon("play"),
-        # pt-no-lock: Start must not arm the global input shield
-        # (busy-shield.js). The checking phase keeps Shiny continuously busy
-        # (one genome per invalidateLater(0) tick), so a shield engaged by this
-        # click would never see an idle gap to release on and would stay up for
-        # the whole pass - covering Terminate. Nothing needs shielding here
-        # anyway: every other control is disabled while a run owns the queue.
-        class = "pt-no-lock"
-      )),
+      # The click holds the UI itself (hold_on_click): the start handler runs
+      # its name filtering and database reads before anything reaches the
+      # browser, and that gap must not take clicks. The handler releases the
+      # hold on every exit; the checking phase then holds under its own key.
+      hold_on_click(
+        disabled(actionButton(
+          ns("start"),
+          "Start Typing",
+          icon = icon("play"),
+          # pt-no-lock: Start must not arm the global input shield
+          # (busy-shield.js). The checking phase keeps Shiny continuously busy
+          # (one genome per invalidateLater(0) tick), so a shield engaged by
+          # this click would never see an idle gap to release on and would stay
+          # up for the whole pass - covering Terminate. The explicit click hold
+          # above covers the start handler instead.
+          class = "pt-no-lock"
+        )),
+        start_hold_key
+      ),
       disabled(actionButton(
         ns("terminate"),
         "Terminate",
@@ -765,7 +839,8 @@ ui <- function(id) {
           icon = icon("table"),
           div(
             class = "typing-scrollpane",
-            DTOutput(ns("results_table"))
+            DTOutput(ns("results_table")),
+            uiOutput(ns("results_failures"))
           )
         ),
         accordion_panel(
@@ -783,7 +858,9 @@ server <- function(
   id,
   db_path = reactive(NULL),
   session_reset = reactive(0L),
-  db_rev = db_events$new_bus()
+  db_rev = db_events$new_bus(),
+  # Advances once this module's UI is (back) in the page (main.R).
+  ui_mounted = reactive(0L)
 ) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -1423,7 +1500,7 @@ server <- function(
       guard_db_read("Loading the MLST scheme", mlst_scheme_info(db_path()))
     })
 
-    # Names the stored scheme, or says where one can be added.
+    # Names the stored scheme, or links to where one can be added.
     output$cla_scheme_status <- renderUI({
       info <- cla_scheme_stored()
       if (is.null(info)) {
@@ -1431,9 +1508,8 @@ server <- function(
           class = "typing-scheme-status is-missing",
           icon("circle-info"),
           span(
-            "This database has no classical MLST scheme, so sequence types are",
-            " not determined. Add one under Database > MLST Overview > Scheme",
-            " Setup."
+            "No classical MLST scheme in this database. ",
+            actionLink(ns("open_scheme_setup"), "Set one up")
           )
         ))
       }
@@ -1450,6 +1526,27 @@ server <- function(
           )
         )
       )
+    })
+
+    # Classical MLST starts collapsed on a database without a scheme: its
+    # thresholds do nothing there, and the panel's one line still says why and
+    # links to Scheme Setup. The user can open it again. Sent only when the
+    # database, its scheme state or the mounted sidebar changes, so an
+    # unrelated schema bump never undoes a toggle the user made. ui_mounted
+    # matters because the sidebar is re-inserted on every database load and
+    # arrives open (its static state); a message sent before then is lost.
+    cla_panel_state <- reactiveVal(NULL)
+    observe({
+      key <- list(db_path(), !is.null(cla_scheme_stored()), ui_mounted())
+      if (identical(key, isolate(cla_panel_state()))) {
+        return()
+      }
+      cla_panel_state(key)
+      if (key[[2]]) {
+        accordion_panel_open("steps", "Classical MLST")
+      } else {
+        accordion_panel_close("steps", "Classical MLST")
+      }
     })
 
     # Total loci in the loaded scheme (denominator of the completeness metric).
@@ -2250,7 +2347,11 @@ server <- function(
       # which supplies the rendered header (labels, tooltips and width classes).
       data.frame(
         Strain = strain_column,
-        cgMLST = vapply(cg_status, status_badge, character(1)),
+        cgMLST = vapply(
+          seq_along(cg_status),
+          function(i) cg_badge(cg_status[i], results$detail[i]),
+          character(1)
+        ),
         `Loci found` = dash(results$found),
         `Alleles added` = dash(results$added),
         Partial = dash(results$partial),
@@ -2261,7 +2362,6 @@ server <- function(
         AMR = amr_column,
         Finished = dash(results$finished),
         Elapsed = vapply(results$elapsed, format_elapsed, character(1)),
-        Detail = results$detail,
         check.names = FALSE,
         stringsAsFactors = FALSE
       )
@@ -2313,7 +2413,36 @@ server <- function(
           dom = "t",
           paging = FALSE,
           ordering = FALSE,
-          initComplete = header_tooltips
+          initComplete = header_tooltips,
+          drawCallback = cell_tooltips
+        )
+      )
+    })
+
+    # One line under the results table once a run has ended with failed
+    # strains, so the cause is discoverable without hovering every row.
+    output$results_failures <- renderUI({
+      results <- Typing$results
+      if (
+        is.null(results) ||
+          !nrow(results) ||
+          !isTRUE(Typing$status %in% c("done", "terminated"))
+      ) {
+        return(NULL)
+      }
+      failed <- sum(results$status %in% c("Error", "Incompatible"))
+      if (failed == 0) {
+        return(NULL)
+      }
+      p(
+        class = "text-muted small mt-2 mb-0",
+        sprintf(
+          paste(
+            "%d strain%s failed. Hover the red badge for the cause,",
+            "or open the Process Log."
+          ),
+          failed,
+          if (failed == 1L) "" else "s"
         )
       )
     })
@@ -2373,6 +2502,10 @@ server <- function(
 
     # Start typing
     observeEvent(input$start, {
+      # Ends the hold the click took out (hold_on_click), whichever way this
+      # handler exits: req() failing, an early return, the skip gate's modal,
+      # an error, or the hand-over to the checking phase's own hold.
+      on.exit(release_ui(start_hold_key), add = TRUE)
       req(valid_db(), length(Typing$strains) > 0)
       log_typing(
         "Start requested",
@@ -2503,10 +2636,13 @@ server <- function(
         ),
         footer = tagList(
           actionButton(ns("cancel_typing_gate"), "Cancel"),
-          actionButton(
-            ns("confirm_typing_gate"),
-            sprintf("Type the other %d", n_typeable),
-            class = "btn-warning"
+          hold_on_click(
+            actionButton(
+              ns("confirm_typing_gate"),
+              sprintf("Type the other %d", n_typeable),
+              class = "btn-warning"
+            ),
+            start_hold_key
           )
         )
       ))
@@ -2685,14 +2821,11 @@ server <- function(
     # Terminate, a failed start - releases the hold without having to remember
     # to, because they all have to leave "checking" to get anywhere.
     observe({
-      runjs(sprintf(
-        "if (window.%1$s) window.%1$s();",
-        if (identical(Typing$status, "checking")) {
-          "__ptHoldShield"
-        } else {
-          "__ptReleaseShieldHold"
-        }
-      ))
+      if (identical(Typing$status, "checking")) {
+        hold_ui(check_hold_key)
+      } else {
+        release_ui(check_hold_key)
+      }
     })
 
     # Shared reset back to idle once a run is abandoned after the progress bar
@@ -2762,6 +2895,7 @@ server <- function(
     })
 
     observeEvent(input$confirm_typing_gate, {
+      on.exit(release_ui(start_hold_key), add = TRUE)
       removeModal()
       log_typing("Skip gate confirmed - proceeding")
       start_checking_phase()
@@ -3298,7 +3432,11 @@ server <- function(
         # The killed screen produced nothing, so drop its marker rather than let
         # the AMR column keep advertising work in progress.
         results$amr_status[screening] <- NA_character_
-        results$detail[frozen] <- "Run terminated."
+        results$detail[frozen & results$cg_done] <- paste(
+          "Added to the database before the run was terminated;",
+          "classical MLST / AMR did not finish."
+        )
+        results$detail[frozen & !results$cg_done] <- "Run terminated."
         Typing$results <- results
       }
 
@@ -3345,6 +3483,14 @@ server <- function(
       Typing$status %in% c("checking", "running")
     )
 
-    list(db_updated = db_updated, typing_active = typing_active)
+    # Clicks on the "Set one up" link of the Classical MLST step; main.R takes
+    # the user to Database > MLST Overview > Scheme Setup.
+    open_scheme_setup <- reactive(input$open_scheme_setup)
+
+    list(
+      db_updated = db_updated,
+      typing_active = typing_active,
+      open_scheme_setup = open_scheme_setup
+    )
   })
 }

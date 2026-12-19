@@ -46,7 +46,11 @@ box::use(
   htmltools[attachDependencies, findDependencies],
 )
 box::use(
-  app / logic / app_meta[APP_VERSION],
+  app / logic / app_meta[
+    APP_RELEASE_STAGE_NOTE,
+    app_version_label,
+    release_stage_badge
+  ],
   app / logic / database_functions[sync_metadata_table],
   app / logic / db_compat[check_db_loadable],
   app / logic / db_events[bump_all, new_bus],
@@ -112,7 +116,8 @@ ui <- function(id) {
           width = "200px",
           height = "200px"
         ),
-        div(class = "waiter-splash-title", "PhyloTrace")
+        div(class = "waiter-splash-title", "PhyloTrace"),
+        release_stage_badge(class = "mt-3 fs-6")
       )
     ),
     page_navbar(
@@ -122,7 +127,8 @@ ui <- function(id) {
         tags$img(
           src = "static/images/PhyloTrace_flat_128.png",
         ),
-        div("PhyloTrace")
+        div("PhyloTrace"),
+        release_stage_badge(class = "align-self-center ms-2", style = "font-size: 0.6em;")
       ),
       window_title = "PhyloTrace",
       # Baseline Bootstrap 5 theme; the navbar button toggles its light/dark mode.
@@ -152,8 +158,8 @@ ui <- function(id) {
           class = "navbar-utilities",
           tags$span(
             class = "navbar-version",
-            title = "PhyloTrace version",
-            paste0("v", APP_VERSION)
+            title = paste("PhyloTrace version.", APP_RELEASE_STAGE_NOTE),
+            app_version_label()
           ),
           about$ui(ns("about")),
           issue_report$ui(ns("issue_report")),
@@ -333,7 +339,8 @@ server <- function(id) {
       "typing",
       db_path = db_path,
       session_reset = data_reset,
-      db_rev = db_rev
+      db_rev = db_rev,
+      ui_mounted = ui_mounted
     )
 
     # Navbar spinner: the one indicator of a typing run visible from every
@@ -359,11 +366,24 @@ server <- function(id) {
     # before it covers it with the reload overlay.
     show_browse <- reactiveVal(0L)
 
+    # Asks the Database module for MLST Overview > Scheme Setup, bumped by the
+    # Typing sidebar's "Set one up" link (no classical MLST scheme yet).
+    show_scheme_setup <- reactiveVal(0L)
+    observeEvent(
+      TYPING_vals$open_scheme_setup(),
+      {
+        nav_select(id = "tabs", selected = "database_panel")
+        show_scheme_setup(show_scheme_setup() + 1L)
+      },
+      ignoreInit = TRUE
+    )
+
     DATABASE_vals <- database$server(
       "database",
       db_path = db_path,
       session_reset = data_reset,
       show_browse = show_browse,
+      show_scheme_setup = show_scheme_setup,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
       store = store,

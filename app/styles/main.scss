@@ -63,12 +63,14 @@ html.pt-busy-visible .pt-shield {
 // same way but without the overlay: `pointer-events` reaches every descendant
 // of `body` whatever the stacking contexts in between, so the one control that
 // must stay live cannot end up trapped underneath a fixed element. The wait
-// cursor sits on the root, which is still hit-tested once `body` is inert, and
-// is immediate here - the operation is known to be long, so there is nothing to
-// debounce.
-html.pt-busy-hold {
+// cursor sits on the root, which is still hit-tested once `body` is inert. Like
+// the gesture shield's, it is delayed (busy-shield.js adds pt-busy-hold-visible
+// after 250 ms), so a short click-armed hold blocks without a cursor flash.
+html.pt-busy-hold-visible {
     cursor: wait;
+}
 
+html.pt-busy-hold {
     body {
         pointer-events: none;
     }
@@ -3213,10 +3215,11 @@ table.dataTable thead>tr>th.sorting {
 // "Screening …" → "24 hits"), so every column to the right of them jumped on
 // each polling tick. The minimum is applied to the header cell, which in an
 // auto-layout table raises the whole column's width, and is sized to the widest
-// badge the column can hold ("Incompatible", "Partial", "Screening …").
+// badge the column can hold ("Incompatible", "Partial", "Screening …"); the
+// cgMLST column also fits the info icon of a badge that carries a reason.
 .typing-accordion table.dataTable thead th {
     &.pt-col-cgmlst {
-        min-width: 6rem;
+        min-width: 7.5rem;
     }
 
     // Duplicate Check: the outcome badge column, sized to its widest badge
@@ -5172,6 +5175,23 @@ label {
 
 html.fb-open {
     overflow: hidden;
+}
+
+// Shiny's busy indicators (useBusyIndicators, on in the desktop build) give an
+// output a min-height of one spinner (32px) while it recalculates. On every
+// folder change the breadcrumbs (about 23px) and the empty status slot grew by
+// that for a moment and shrank back, so the dialog jumped (PHYL-126). The
+// dialog's outputs keep their own height, and only the listing dims while a
+// slow folder loads; the path, places and status do not fade.
+.modal.fb-overlay {
+    .shiny-html-output.recalculating {
+        min-height: 0;
+    }
+
+    :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating,
+    :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating > * {
+        opacity: 1;
+    }
 }
 
 .fb-modal .modal-body {
