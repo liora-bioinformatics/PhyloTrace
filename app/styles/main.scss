@@ -63,12 +63,14 @@ html.pt-busy-visible .pt-shield {
 // same way but without the overlay: `pointer-events` reaches every descendant
 // of `body` whatever the stacking contexts in between, so the one control that
 // must stay live cannot end up trapped underneath a fixed element. The wait
-// cursor sits on the root, which is still hit-tested once `body` is inert, and
-// is immediate here - the operation is known to be long, so there is nothing to
-// debounce.
-html.pt-busy-hold {
+// cursor sits on the root, which is still hit-tested once `body` is inert. Like
+// the gesture shield's, it is delayed (busy-shield.js adds pt-busy-hold-visible
+// after 250 ms), so a short click-armed hold blocks without a cursor flash.
+html.pt-busy-hold-visible {
     cursor: wait;
+}
 
+html.pt-busy-hold {
     body {
         pointer-events: none;
     }

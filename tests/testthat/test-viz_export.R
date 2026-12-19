@@ -340,7 +340,10 @@ test_that("Save holds the UI from the click itself, with a short failsafe", {
   # A hold sent from the server would only arrive after a synchronous export
   # had finished, so the button starts it in the browser.
   html <- as.character(viz_export$export_save_button(identity, "e"))
-  expect_true(grepl("__ptHoldShield(120000)", html, fixed = TRUE))
+  expect_true(grepl("__ptHoldShield(120000, ", html, fixed = TRUE))
+  # Under its own key, which the release names too.
+  expect_true(grepl("viz-export", html, fixed = TRUE))
+  expect_true(grepl("'viz-export'", viz_export$export_release_js, fixed = TRUE))
 })
 
 test_that("Save is disabled, with its reason on hover, only when blocked", {

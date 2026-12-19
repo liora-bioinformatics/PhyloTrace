@@ -10,7 +10,7 @@ box::use(
   rlang[`%||%`],
   shiny,
   shinyWidgets[virtualSelectInput],
-  shinyjs[hide, html, runjs, toggle, toggleState, useShinyjs],
+  shinyjs[hide, html, toggle, toggleState, useShinyjs],
   stats[setNames],
   waiter[Waiter, spin_flower],
 )
@@ -27,6 +27,7 @@ box::use(
   app / logic / setup_ui,
   app / logic / species,
   app / logic / urls[taxonomy_url],
+  app / logic / ui_hold[hold_ui, with_ui_hold],
   app / view / file_dialog,
   app / view / mlst_import,
   app / view / scheme_source,
@@ -64,6 +65,9 @@ SCHEMES_HINT <- paste(
   "Download the scheme files from the provider's page ('How to download' shows",
   "the steps); they are imported in the next steps."
 )
+
+# UI hold key for the scheme reads (run_held, app/logic/ui_hold.R).
+wizard_hold_key <- "db-wizard"
 
 # Display labels of the abritamr organism tokens ("Escherichia" covers a genus).
 organism_choices <- function() {
@@ -880,12 +884,13 @@ server <- function(id) {
     # The hold ends however `fun` ends; the browser drops it on its own after
     # ten minutes or a lost connection (busy-shield.js).
     run_held <- function(fun) {
-      runjs("window.__ptHoldShield && window.__ptHoldShield();")
+      hold_ui(wizard_hold_key, session = session)
       later(function() {
         shiny$withReactiveDomain(session, {
-          tryCatch(
+          with_ui_hold(
+            wizard_hold_key,
             shiny$isolate(fun()),
-            finally = runjs("window.__ptReleaseShieldHold && window.__ptReleaseShieldHold();")
+            session = session
           )
         })
       })

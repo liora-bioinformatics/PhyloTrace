@@ -14,6 +14,7 @@ var GESTURE_WINDOW_MS = 400;      // Max time window between user gesture and in
 var BUSY_PROBE_MS = 250;          // Grace period before displaying busy cursor and verifying server state
 var IDLE_GRACE_MS = 150;          // Bridges rapid back-to-back reactive updates
 var MAX_HOLD_MS = 10 * 60 * 1000; // Failsafe timeout to prevent permanent UI lockup
+var CLICK_HOLD_MS = 20 * 1000;    // Default failsafe for a click-armed hold (data-pt-hold)
 
 var engaged = false;
 var pointerDown = false;
@@ -23,6 +24,8 @@ var graceTimer = null;
 var failsafeTimer = null;
 // Active server-driven holds, by key: each maps to its own failsafe timer.
 var holds = {};
+// Shows the hold's wait cursor once a hold has lasted BUSY_PROBE_MS.
+var holdCursorTimer = null;
 var shieldEl = null;
 
 function isTypingSurface(el) {
@@ -142,6 +145,19 @@ function holdShield(maxMs, key) {
   if (holds[k]) clearTimeout(holds[k]);
   document.documentElement.classList.add("pt-busy-hold");
 
+  // Blocking is immediate, but the wait cursor waits like the gesture shield's
+  // does: most click-armed holds are released within a few hundred ms, and a
+  // cursor flashing on every click would be noise.
+  if (!holdCursorTimer &&
+      !document.documentElement.classList.contains("pt-busy-hold-visible")) {
+    holdCursorTimer = setTimeout(function () {
+      holdCursorTimer = null;
+      if (Object.keys(holds).length > 0) {
+        document.documentElement.classList.add("pt-busy-hold-visible");
+      }
+    }, BUSY_PROBE_MS);
+  }
+
   // The server should always release, but a crash mid-operation must not leave
   // the UI permanently dead. A caller that knows its operation is short (a plot
   // export) passes a tighter bound, so a lost release costs seconds, not minutes.
@@ -161,20 +177,63 @@ function releaseHold(key) {
     clearTimeout(holds[k]);
     delete holds[k];
   }
-  if (Object.keys(holds).length === 0) {
-    document.documentElement.classList.remove("pt-busy-hold");
-  }
+  if (Object.keys(holds).length === 0) clearHoldClasses();
+}
+
+function clearHoldClasses() {
+  if (holdCursorTimer) { clearTimeout(holdCursorTimer); holdCursorTimer = null; }
+  document.documentElement.classList.remove("pt-busy-hold", "pt-busy-hold-visible");
 }
 
 // Drops every hold at once, for a session that can no longer release its own.
 function releaseAllHolds() {
   Object.keys(holds).forEach(function (k) { clearTimeout(holds[k]); });
   holds = {};
-  document.documentElement.classList.remove("pt-busy-hold");
+  clearHoldClasses();
 }
 
 window.__ptHoldShield = holdShield;
 window.__ptReleaseShieldHold = releaseHold;
+
+// Server side of the hold (app/logic/ui_hold.R): { key, hold, max }.
+if (window.Shiny && typeof window.Shiny.addCustomMessageHandler === "function") {
+  window.Shiny.addCustomMessageHandler("pt-shield-hold", function (msg) {
+    if (!msg) return;
+    if (msg.hold) {
+      holdShield(Number(msg.max) || 0, msg.key);
+    } else {
+      releaseHold(msg.key);
+    }
+  });
+}
+
+/**
+ * Click-armed hold.
+ *
+ * Some clicks start seconds of synchronous R work before the server sends
+ * anything back (Start Typing filters its selection and reads the database
+ * before its own hold can reach the browser). A hold sent from that handler
+ * would arrive only once the work is over, so the gap would stay unblocked and
+ * clicks made in it would queue up. A control marked `data-pt-hold="<key>"`
+ * therefore holds the UI itself, synchronously on the click: covered from the
+ * first millisecond, no round trip.
+ *
+ * The server releases that key on every exit from its handler (see
+ * app/logic/ui_hold.R). `data-pt-hold-max` bounds the hold if that release is
+ * ever lost, so a failed handler frees the UI within seconds, not minutes.
+ *
+ * Capture phase, so the hold is in place before Shiny's own click handler sends
+ * the input. A disabled button fires no click, so it never arms a hold; keyboard
+ * activation (Enter/Space) of a button fires `click` too, and is covered.
+ */
+document.addEventListener("click", function (event) {
+  var target = event.target;
+  var el = target && typeof target.closest === "function" &&
+    target.closest("[data-pt-hold]");
+  if (!el || el.disabled || el.classList.contains("disabled")) return;
+  var maxMs = parseInt(el.getAttribute("data-pt-hold-max"), 10);
+  holdShield(maxMs > 0 ? maxMs : CLICK_HOLD_MS, el.getAttribute("data-pt-hold"));
+}, true);
 
 document.addEventListener("pointerdown", function () {
   pointerDown = true;
