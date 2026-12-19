@@ -104,6 +104,7 @@ conda activate PhyloTrace
 cat > PhyloTrace.desktop << EOF
 [Desktop Entry]
 Name=PhyloTrace
+Comment=cgMLST-based bacterial pathogen monitoring (Beta)
 Exec=$SCRIPT_DIR/run_phylotrace.sh
 Icon=PhyloTrace_flat
 Terminal=false

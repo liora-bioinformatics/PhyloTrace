@@ -2,10 +2,11 @@
 # graph and a real database, rather than calling the logic layer directly.
 
 box::use(
-  shiny[reactive, testServer],
+  shiny[reactive, reactiveVal, testServer],
   testthat[
     expect_false,
     expect_identical,
+    expect_match,
     expect_no_error,
     expect_null,
     expect_setequal,
@@ -16,6 +17,7 @@ box::use(
 )
 box::use(
   app / logic / db_connect[BUSY_TIMEOUT_MS, LIVE_BUSY_TIMEOUT_MS],
+  app / logic / db_events,
   app / logic / genome_hash[store_genome_hash],
   app / logic / mlst_scheme,
   app / logic / provenance[scheme_provenance],
@@ -907,4 +909,88 @@ test_that("typing_active turns true while the run is checking genomes", {
     expect_identical(Typing$status, "checking")
     expect_true(typing_active())
   })
+})
+
+# The accordion messages the typing module sends for its sidebar steps.
+capture_step_messages <- function(session) {
+  sent <- list()
+  # The module's session is a proxy; its messages reach the root one.
+  root <- session$rootScope()
+  root$sendInputMessage <- function(inputId, message) {
+    if (grepl("(^|-)steps$", inputId)) {
+      sent[[length(sent) + 1L]] <<- message
+    }
+    invisible()
+  }
+  function() sent
+}
+
+test_that("Classical MLST collapses on a database without a scheme", {
+  path <- file.path(local_tempdir(), "db.db")
+  build_db(path, default_local())
+  mounted <- reactiveVal(0L)
+  bus <- db_events$new_bus()
+
+  testServer(
+    typing$server,
+    args = list(db_path = reactive(path), ui_mounted = mounted, db_rev = bus),
+    {
+      sent <- capture_step_messages(session)
+      mounted(1L)
+      # bslib sends from an onFlush() callback, which the mock session runs at
+      # the start of the next flush.
+      session$flushReact()
+      session$flushReact()
+      expect_identical(
+        sent(),
+        list(list(method = "close", values = list("Classical MLST")))
+      )
+      shown <- paste(unlist(output$cla_scheme_status), collapse = "")
+      expect_match(shown, "No classical MLST scheme in this database", fixed = TRUE)
+      expect_match(shown, "Set one up", fixed = TRUE)
+
+      # A schema change that leaves the database without a scheme does not
+      # undo a panel the user opened again.
+      db_events$bump(bus, "schema")
+      session$flushReact()
+      session$flushReact()
+      expect_identical(length(sent()), 1L)
+
+      # The link is handed to main.R, which opens Scheme Setup.
+      session$setInputs(open_scheme_setup = 1)
+      expect_identical(session$returned$open_scheme_setup(), 1)
+    }
+  )
+})
+
+test_that("Classical MLST stays open on a database with a scheme", {
+  path <- file.path(local_tempdir(), "db.db")
+  build_db(path, default_local())
+  mlst_scheme$store_mlst_scheme(
+    path,
+    list(
+      loci = "adk",
+      profiles = data.frame(st = 1L, locus = "adk", allele = 1L),
+      alleles = data.frame(locus = "adk", allele = 1L, sequence = "ATGAAATAA")
+    ),
+    list(name = "Toy MLST", source = "own", source_label = "Own / in-house scheme")
+  )
+  mounted <- reactiveVal(0L)
+
+  testServer(
+    typing$server,
+    args = list(db_path = reactive(path), ui_mounted = mounted),
+    {
+      sent <- capture_step_messages(session)
+      mounted(1L)
+      # bslib sends from an onFlush() callback, which the mock session runs at
+      # the start of the next flush.
+      session$flushReact()
+      session$flushReact()
+      expect_identical(
+        sent(),
+        list(list(method = "open", values = list("Classical MLST")))
+      )
+    }
+  )
 })

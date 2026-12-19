@@ -13,6 +13,7 @@ box::use(
 )
 
 box::use(
+  app / logic / dialog_memory,
   app / logic / file_browser,
 )
 
@@ -74,7 +75,13 @@ ui <- function(id, label, icon_name = "folder-open", class = NULL, width = NULL)
 #' @param overwrite Logical. In `"save"` mode, allow replacing an existing
 #'   file after a second confirmation; otherwise existing names are refused.
 #' @param start Function returning the folder the dialog first opens in, or
-#'   `NULL` for the home folder. Later openings return to the last folder.
+#'   `NULL`. Where it names an existing folder it wins (e.g. the folder of the
+#'   loaded database); otherwise the dialog first opens where it was last used,
+#'   also before an app restart, and else in the home folder. Later openings in
+#'   the same session return to the last folder.
+#' @param remember `TRUE` to remember the last folder across app restarts
+#'   under the dialog's module id, a character key to share one memory between
+#'   dialogs, or `FALSE` to not remember it.
 #' @param open Reactive whose change opens the dialog, for callers that open
 #'   it from code instead of (or besides) its own button.
 #' @param reset Reactive whose change clears the choice (the result becomes
@@ -95,6 +102,7 @@ server <- function(
   hint = NULL,
   overwrite = FALSE,
   start = NULL,
+  remember = TRUE,
   open = NULL,
   reset = NULL
 ) {
@@ -102,6 +110,12 @@ server <- function(
   ext_of <- if (is.function(extension)) extension else function() extension
   shiny$moduleServer(id, function(input, output, session) {
     ns <- session$ns
+    # Under which name the last folder is remembered across restarts.
+    memory_key <- if (is.character(remember)) {
+      remember
+    } else if (isTRUE(remember)) {
+      sub("-$", "", ns(""))
+    }
 
     current <- shiny$reactiveVal(file_browser$home_dir())
     # The confirmed choice, with a counter so that picking the same path again
@@ -309,16 +323,31 @@ server <- function(
       invisible(TRUE)
     }
 
-    # Opens the dialog: the start folder the first time, afterwards the last
-    # folder used in this session.
+    # The caller's start folder, if it names an existing one.
+    start_dir <- function() {
+      if (!is.function(start)) {
+        return(NA_character_)
+      }
+      file_browser$normalize_dir(start() %||% NA_character_)
+    }
+
+    # Opens the dialog. The first time in the caller's start folder, else
+    # where it was last used (also before a restart), else at home;
+    # afterwards in the last folder used in this session. A folder that has
+    # gone since gives way to its nearest existing parent.
     show_dialog <- function() {
-      if (!opened_once && is.function(start)) {
-        first <- file_browser$normalize_dir(start() %||% NA_character_)
-        if (!is.na(first)) current(first)
+      if (!opened_once) {
+        first <- start_dir()
+        if (is.na(first) && !is.null(memory_key)) {
+          first <- dialog_memory$recall(memory_key)
+        }
+        current(if (is.na(first)) file_browser$home_dir() else first)
       }
       opened_once <<- TRUE
       if (is.na(file_browser$normalize_dir(current()))) {
-        current(file_browser$home_dir())
+        fallback <- dialog_memory$nearest_dir(current())
+        if (is.na(fallback)) fallback <- start_dir()
+        current(if (is.na(fallback)) file_browser$home_dir() else fallback)
       }
       file_browser$refresh_drives()
       place_rows(file_browser$places())
@@ -512,8 +541,15 @@ server <- function(
       if (file_browser$on_windows()) gsub("\\", "/", paths, fixed = TRUE) else paths
     }
 
-    # Hands a choice back to the caller and closes the dialog.
+    # Hands a choice back to the caller and closes the dialog. The folder it
+    # was made in is remembered for the next opening, also after a restart:
+    # the folder holding a picked or saved file, else the folder on screen.
     accept <- function(paths) {
+      if (!is.null(memory_key)) {
+        picked <- paths[1]
+        folder <- if (mode == "dir" || dir.exists(picked)) current() else dirname(picked)
+        dialog_memory$remember(memory_key, folder)
+      }
       chosen(list(paths = paths, n = chosen()$n + 1L))
       set_open(FALSE)
       invisible(TRUE)

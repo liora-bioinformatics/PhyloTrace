@@ -42,7 +42,6 @@ server <- function(id) {
     ns <- session$ns
     pending <- reactiveVal(NULL) # the open report: {id, kind, message}
     shot <- reactiveVal(NULL) # NULL while capturing, "" if none, else data URL
-    queued <- reactiveVal(NULL) # form values sent before the screenshot came
 
     # Retry reports a previous session could not send, once startup has settled.
     later(function() tryCatch(flush_outbox(), error = function(e) NULL), 10)
@@ -51,7 +50,6 @@ server <- function(id) {
       r <- input$report_issue
       pending(r)
       shot(NULL)
-      queued(NULL)
       is_error <- identical(r$kind, "error")
       showModal(modalDialog(
         title = if (is_error) "Report this error" else "Contact PhyloTrace support",
@@ -102,7 +100,7 @@ server <- function(id) {
         return(NULL)
       }
       tagList(
-        checkboxInput(ns("include_shot"), "Include screenshot", TRUE),
+        checkboxInput(ns("include_shot"), "Include screenshot", FALSE),
         tags$img(
           src = s,
           style = "display:block;width:100%;border:1px solid var(--bs-border-color);"
@@ -135,7 +133,6 @@ server <- function(id) {
         upload_report(zip)
       }
       pending(NULL)
-      queued(NULL)
     }
 
     observeEvent(input$report_issue_shot, {
@@ -144,7 +141,6 @@ server <- function(id) {
         return()
       }
       shot(s$screenshot)
-      if (!is.null(queued())) finish(queued())
     })
 
     observeEvent(input$send, {
@@ -158,13 +154,12 @@ server <- function(id) {
         comment = req_comment,
         email = trimws(input$email),
         include_logs = isTRUE(input$include_logs),
-        # Not shown yet means the user has not opted out of it.
-        include_shot = is.null(shot()) || isTRUE(input$include_shot)
+        # Opt-in: off by default, and off while the screenshot is not shown yet.
+        include_shot = !is.null(shot()) && isTRUE(input$include_shot)
       )
       removeModal()
       showNotification("Thank you - your report is being sent.", type = "message")
-      # Sent before the screenshot arrived: finish when it does (at most ~15 s).
-      if (is.null(shot())) queued(v) else finish(v)
+      finish(v)
     })
   })
 }

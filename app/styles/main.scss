@@ -5177,6 +5177,23 @@ html.fb-open {
     overflow: hidden;
 }
 
+// Shiny's busy indicators (useBusyIndicators, on in the desktop build) give an
+// output a min-height of one spinner (32px) while it recalculates. On every
+// folder change the breadcrumbs (about 23px) and the empty status slot grew by
+// that for a moment and shrank back, so the dialog jumped (PHYL-126). The
+// dialog's outputs keep their own height, and only the listing dims while a
+// slow folder loads; the path, places and status do not fade.
+.modal.fb-overlay {
+    .shiny-html-output.recalculating {
+        min-height: 0;
+    }
+
+    :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating,
+    :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating > * {
+        opacity: 1;
+    }
+}
+
 .fb-modal .modal-body {
     padding: 0.75rem 1rem;
 }
