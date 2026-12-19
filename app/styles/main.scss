@@ -5194,6 +5194,38 @@ html.fb-open {
     }
 }
 
+// Add Isolates (PHYL-131): the same busy indicators made the typing page jump
+// on every polling tick. The status line under the progress bar (about 22px)
+// re-renders each tick, so it grew to the spinner's 32px for a moment and the
+// whole accordion below it - Results table included - dropped 10px and sprang
+// back; at the end of a run it stayed down for most of a second. Spinners also
+// popped up over the Selected Genomes table, under the Results table and in
+// the sidebar. These outputs update in place while the progress bar and status
+// line already show that work is going on, so here a recalculating output
+// keeps its height, shows no spinner, and neither fades nor hides what it
+// showed until the new content arrives. A zero spinner size is what Shiny
+// itself sets to switch its spinner off inside shinycssloaders containers.
+html .shiny-bound-output[id^="app-typing-"] {
+    --shiny-spinner-size: 0px;
+
+    &.recalculating {
+        min-height: 0;
+        opacity: 1;
+
+        &::after {
+            display: none;
+        }
+
+        > *:not(.recalculating) {
+            opacity: 1;
+        }
+
+        &.html-widget-output > * {
+            visibility: visible;
+        }
+    }
+}
+
 .fb-modal .modal-body {
     padding: 0.75rem 1rem;
 }
