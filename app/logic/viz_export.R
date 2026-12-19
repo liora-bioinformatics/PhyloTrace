@@ -143,14 +143,22 @@ export_qualities <- c(
 export_hold_ms <- 120000L
 
 # Starts the export hold; see `export_hold_ms`.
+# Under its own key (app/logic/ui_hold.R), so an overlapping hold - a plot
+# still being revealed, a typing check - neither ends it nor is ended by it.
+export_hold_key <- "viz-export"
+
 hold_js <- sprintf(
-  "if (window.__ptHoldShield) window.__ptHoldShield(%d);",
-  export_hold_ms
+  "if (window.__ptHoldShield) window.__ptHoldShield(%d, '%s');",
+  export_hold_ms,
+  export_hold_key
 )
 
 #' JavaScript that ends the export hold.
 #' @export
-export_release_js <- "if (window.__ptReleaseShieldHold) window.__ptReleaseShieldHold();"
+export_release_js <- sprintf(
+  "if (window.__ptReleaseShieldHold) window.__ptReleaseShieldHold('%s');",
+  export_hold_key
+)
 
 
 # --- UI ----------------------------------------------------------------------

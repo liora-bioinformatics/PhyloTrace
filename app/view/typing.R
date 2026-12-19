@@ -74,6 +74,7 @@ box::use(
   app / logic / functions[render_info],
   app / logic / logging[typing_log_file, log_event],
   app / logic / provenance[scheme_provenance, store_provenance],
+  app / logic / ui_hold[hold_on_click, hold_ui, release_ui],
   app /
     logic /
     mlst_scheme[
@@ -141,6 +142,12 @@ check_parallel_min <- 24L
 # selection was already typed, which is worth a confirmation click; below the
 # threshold the inline warning is legible enough on its own.
 name_conflict_gate_min <- 5L
+
+# UI hold keys (app/logic/ui_hold.R). The start click holds under its own key
+# until its handler returns; the genome check then holds under another, so the
+# hand-over between them never leaves a gap and neither can end the other.
+start_hold_key <- "typing-start"
+check_hold_key <- "typing-check"
 
 # Two independent questions decide what a run does with a selected file, and
 # they are answered at different points because they cost different amounts:
@@ -658,18 +665,25 @@ ui <- function(id) {
         )
       ),
       step_info_click_script,
-      disabled(actionButton(
-        ns("start"),
-        "Start Typing",
-        icon = icon("play"),
-        # pt-no-lock: Start must not arm the global input shield
-        # (busy-shield.js). The checking phase keeps Shiny continuously busy
-        # (one genome per invalidateLater(0) tick), so a shield engaged by this
-        # click would never see an idle gap to release on and would stay up for
-        # the whole pass - covering Terminate. Nothing needs shielding here
-        # anyway: every other control is disabled while a run owns the queue.
-        class = "pt-no-lock"
-      )),
+      # The click holds the UI itself (hold_on_click): the start handler runs
+      # its name filtering and database reads before anything reaches the
+      # browser, and that gap must not take clicks. The handler releases the
+      # hold on every exit; the checking phase then holds under its own key.
+      hold_on_click(
+        disabled(actionButton(
+          ns("start"),
+          "Start Typing",
+          icon = icon("play"),
+          # pt-no-lock: Start must not arm the global input shield
+          # (busy-shield.js). The checking phase keeps Shiny continuously busy
+          # (one genome per invalidateLater(0) tick), so a shield engaged by
+          # this click would never see an idle gap to release on and would stay
+          # up for the whole pass - covering Terminate. The explicit click hold
+          # above covers the start handler instead.
+          class = "pt-no-lock"
+        )),
+        start_hold_key
+      ),
       disabled(actionButton(
         ns("terminate"),
         "Terminate",
@@ -2373,6 +2387,10 @@ server <- function(
 
     # Start typing
     observeEvent(input$start, {
+      # Ends the hold the click took out (hold_on_click), whichever way this
+      # handler exits: req() failing, an early return, the skip gate's modal,
+      # an error, or the hand-over to the checking phase's own hold.
+      on.exit(release_ui(start_hold_key), add = TRUE)
       req(valid_db(), length(Typing$strains) > 0)
       log_typing(
         "Start requested",
@@ -2503,10 +2521,13 @@ server <- function(
         ),
         footer = tagList(
           actionButton(ns("cancel_typing_gate"), "Cancel"),
-          actionButton(
-            ns("confirm_typing_gate"),
-            sprintf("Type the other %d", n_typeable),
-            class = "btn-warning"
+          hold_on_click(
+            actionButton(
+              ns("confirm_typing_gate"),
+              sprintf("Type the other %d", n_typeable),
+              class = "btn-warning"
+            ),
+            start_hold_key
           )
         )
       ))
@@ -2685,14 +2706,11 @@ server <- function(
     # Terminate, a failed start - releases the hold without having to remember
     # to, because they all have to leave "checking" to get anywhere.
     observe({
-      runjs(sprintf(
-        "if (window.%1$s) window.%1$s();",
-        if (identical(Typing$status, "checking")) {
-          "__ptHoldShield"
-        } else {
-          "__ptReleaseShieldHold"
-        }
-      ))
+      if (identical(Typing$status, "checking")) {
+        hold_ui(check_hold_key)
+      } else {
+        release_ui(check_hold_key)
+      }
     })
 
     # Shared reset back to idle once a run is abandoned after the progress bar
@@ -2762,6 +2780,7 @@ server <- function(
     })
 
     observeEvent(input$confirm_typing_gate, {
+      on.exit(release_ui(start_hold_key), add = TRUE)
       removeModal()
       log_typing("Skip gate confirmed - proceeding")
       start_checking_phase()
