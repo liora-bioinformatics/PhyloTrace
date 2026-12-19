@@ -339,7 +339,8 @@ server <- function(id) {
       "typing",
       db_path = db_path,
       session_reset = data_reset,
-      db_rev = db_rev
+      db_rev = db_rev,
+      ui_mounted = ui_mounted
     )
 
     # Navbar spinner: the one indicator of a typing run visible from every
@@ -365,11 +366,24 @@ server <- function(id) {
     # before it covers it with the reload overlay.
     show_browse <- reactiveVal(0L)
 
+    # Asks the Database module for MLST Overview > Scheme Setup, bumped by the
+    # Typing sidebar's "Set one up" link (no classical MLST scheme yet).
+    show_scheme_setup <- reactiveVal(0L)
+    observeEvent(
+      TYPING_vals$open_scheme_setup(),
+      {
+        nav_select(id = "tabs", selected = "database_panel")
+        show_scheme_setup(show_scheme_setup() + 1L)
+      },
+      ignoreInit = TRUE
+    )
+
     DATABASE_vals <- database$server(
       "database",
       db_path = db_path,
       session_reset = data_reset,
       show_browse = show_browse,
+      show_scheme_setup = show_scheme_setup,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
       store = store,

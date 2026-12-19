@@ -6,7 +6,7 @@
 
 box::use(
   DT[DTOutput, renderDT],
-  bslib[nav_panel, navset_card_tab],
+  bslib[nav_panel, nav_select, navset_card_tab],
   htmltools[htmlEscape],
   rlang[`%||%`],
   shiny,
@@ -88,6 +88,7 @@ ui <- function(id) {
   ns <- shiny$NS(id)
 
   navset_card_tab(
+    id = ns("tabs"),
     nav_panel(
       "Scheme Info",
       overview_ui$split_layout(
@@ -709,9 +710,18 @@ server <- function(
   id,
   db_path = shiny$reactive(NULL),
   session_reset = shiny$reactive(0L),
-  db_rev = db_events$new_bus()
+  db_rev = db_events$new_bus(),
+  # Advances to bring the Scheme Setup tab to the front (the Typing sidebar's
+  # "Set one up" link).
+  show_setup = shiny$reactive(0L)
 ) {
   shiny$moduleServer(id, function(input, output, session) {
+    shiny$observeEvent(
+      show_setup(),
+      nav_select("tabs", selected = "Scheme Setup"),
+      ignoreInit = TRUE
+    )
+
     # Every classical MLST record of the database, summarised once per change.
     # `isolates` because typing, removal and merges add or drop calls; `schema`
     # because a restore can replace them wholesale.

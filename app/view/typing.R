@@ -25,6 +25,7 @@ box::use(
     tagList,
     icon,
     actionButton,
+    actionLink,
     numericInput,
     checkboxInput,
     showNotification,
@@ -41,6 +42,7 @@ box::use(
     accordion,
     accordion_panel,
     accordion_panel_close,
+    accordion_panel_open,
     as_fill_item,
   ],
   shinyWidgets[progressBar, updateProgressBar],
@@ -552,8 +554,11 @@ ui <- function(id) {
       # the rest rather than sitting above the accordion as a control of its
       # own. All panels start open: with `multiple = TRUE` they don't compete
       # for space the way the results-table accordion's log/results/selection
-      # panels do, so there is no need to hide any of them by default.
+      # panels do. The one exception is Classical MLST on a database without a
+      # scheme, which the server collapses once the database is known (see
+      # cla_panel_state below) - its inputs do nothing there.
       accordion(
+        id = ns("steps"),
         class = "typing-steps",
         open = TRUE,
         multiple = TRUE,
@@ -797,7 +802,9 @@ server <- function(
   id,
   db_path = reactive(NULL),
   session_reset = reactive(0L),
-  db_rev = db_events$new_bus()
+  db_rev = db_events$new_bus(),
+  # Advances once this module's UI is (back) in the page (main.R).
+  ui_mounted = reactive(0L)
 ) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -1437,7 +1444,7 @@ server <- function(
       guard_db_read("Loading the MLST scheme", mlst_scheme_info(db_path()))
     })
 
-    # Names the stored scheme, or says where one can be added.
+    # Names the stored scheme, or links to where one can be added.
     output$cla_scheme_status <- renderUI({
       info <- cla_scheme_stored()
       if (is.null(info)) {
@@ -1445,9 +1452,8 @@ server <- function(
           class = "typing-scheme-status is-missing",
           icon("circle-info"),
           span(
-            "This database has no classical MLST scheme, so sequence types are",
-            " not determined. Add one under Database > MLST Overview > Scheme",
-            " Setup."
+            "No classical MLST scheme in this database. ",
+            actionLink(ns("open_scheme_setup"), "Set one up")
           )
         ))
       }
@@ -1464,6 +1470,27 @@ server <- function(
           )
         )
       )
+    })
+
+    # Classical MLST starts collapsed on a database without a scheme: its
+    # thresholds do nothing there, and the panel's one line still says why and
+    # links to Scheme Setup. The user can open it again. Sent only when the
+    # database, its scheme state or the mounted sidebar changes, so an
+    # unrelated schema bump never undoes a toggle the user made. ui_mounted
+    # matters because the sidebar is re-inserted on every database load and
+    # arrives open (its static state); a message sent before then is lost.
+    cla_panel_state <- reactiveVal(NULL)
+    observe({
+      key <- list(db_path(), !is.null(cla_scheme_stored()), ui_mounted())
+      if (identical(key, isolate(cla_panel_state()))) {
+        return()
+      }
+      cla_panel_state(key)
+      if (key[[2]]) {
+        accordion_panel_open("steps", "Classical MLST")
+      } else {
+        accordion_panel_close("steps", "Classical MLST")
+      }
     })
 
     # Total loci in the loaded scheme (denominator of the completeness metric).
@@ -3364,6 +3391,14 @@ server <- function(
       Typing$status %in% c("checking", "running")
     )
 
-    list(db_updated = db_updated, typing_active = typing_active)
+    # Clicks on the "Set one up" link of the Classical MLST step; main.R takes
+    # the user to Database > MLST Overview > Scheme Setup.
+    open_scheme_setup <- reactive(input$open_scheme_setup)
+
+    list(
+      db_updated = db_updated,
+      typing_active = typing_active,
+      open_scheme_setup = open_scheme_setup
+    )
   })
 }
