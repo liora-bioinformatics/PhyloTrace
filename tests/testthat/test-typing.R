@@ -79,6 +79,7 @@ strain_section <- function(name, cla = TRUE, amr = TRUE, closed = TRUE) {
     "[INFO: 2026-08-05 09:00:00,000] found 2350 genes",
     "[INFO: 2026-08-05 09:00:00,000] Added 3 new MLST genes to database",
     "[INFO: 2026-08-05 09:00:00,000] DONE",
+    "cgMLST exit: 0",
     if (cla) c(
       "Classical MLST ST: 11",
       paste("Classical MLST alleles:", ALLELES)
@@ -167,6 +168,42 @@ test_that("a finished isolate is written while the rest of the run is still goin
     expect_setequal(persisted$done$cla, "A")
     expect_setequal(persisted$done$amr, "A")
     expect_setequal(persisted$done$hash, "A")
+  })
+})
+
+test_that("nothing is keyed to an isolate whose allele calls never landed (PHYL-121)", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.db")
+  # A is in `mlst`; C's save failed after pyMLST printed DONE and exited 0.
+  build_db(path, default_local())
+
+  genomes <- vapply(
+    c("A", "C"),
+    function(s) {
+      f <- file.path(dir, paste0(s, ".fna"))
+      writeLines(c(paste0(">", s, "_contig1"), "ATGCATGCATGCATGCATGC"), f)
+      f
+    },
+    character(1)
+  )
+
+  testServer(typing$server, args = list(db_path = reactive(path)), {
+    Typing$queued_strains <- c("A", "C")
+    Typing$queued_files <- unname(genomes)
+    Typing$cla_enabled <- TRUE
+
+    lines <- c(strain_section("A"), strain_section("C"), "Done!")
+    results <- parse_typing_log(lines, Typing$queued_strains)
+
+    # A live poll leaves C undecided: its rows may simply not be visible yet.
+    persist_results(results, lines)
+    expect_identical(persisted$missing, character(0))
+
+    persist_results(results, lines, retry = TRUE)
+    expect_identical(isolates_in(path, "genome_hashes"), "A")
+    expect_identical(isolates_in(path, "typing_provenance"), "A")
+    expect_identical(isolates_in(path, "classical_mlst"), "A")
+    expect_identical(persisted$missing, "C")
   })
 })
 
