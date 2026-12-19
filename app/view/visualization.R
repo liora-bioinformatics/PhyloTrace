@@ -309,6 +309,11 @@ box::use(
          // A widget canvas holds only what was drawn on it, so the sidebar's
          // background colour has to be laid down underneath here. JPEG has no
          // alpha channel and would otherwise come back black.
+         //
+         // PNG is lossless. JPEG is encoded at quality 1: Chromium (and so
+         // Electron) then also drops chroma subsampling (4:4:4), which keeps
+         // thin coloured edges and small labels clean. At 0.98 it subsampled
+         // 4:2:0 and smeared colour around hairlines.
          function encode(src,format,bg){
            var type=(format==='jpeg')?'image/jpeg':'image/png';
            if(isClear(bg)&&type==='image/png') return src.toDataURL(type);
@@ -318,7 +323,7 @@ box::use(
            ctx.fillStyle=isClear(bg)?'#ffffff':bg;
            ctx.fillRect(0,0,out.width,out.height);
            ctx.drawImage(src,0,0);
-           var url=out.toDataURL(type,type==='image/jpeg'?0.98:undefined);
+           var url=out.toDataURL(type,type==='image/jpeg'?1:undefined);
            out.width=out.height=0;
            return url;
          }
