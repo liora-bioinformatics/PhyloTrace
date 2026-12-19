@@ -1417,20 +1417,20 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 }
 
 // A direct child, so the Map's full-bleed stage (.map-plot-stage) shares it.
-.is-loading > .viz-loading {
+.is-loading>.viz-loading {
     display: flex;
 }
 
 // Leaflet's panes and controls stack up to z-index 1000 in the stage's own
 // context, so the Map's overlay has to clear them to cover the map.
-.map-plot-stage > .viz-loading {
+.map-plot-stage>.viz-loading {
     z-index: 1001;
 }
 
 // The geocoding waiter is inserted into the same stage and says more (place
 // count, countdown), so while it is up the stage's own overlay stands back
 // rather than showing a second spinner through its veil.
-.map-plot-stage:has(> .waiter-overlay) > .viz-loading {
+.map-plot-stage:has(> .waiter-overlay)>.viz-loading {
     display: none;
 }
 
@@ -8034,6 +8034,7 @@ table.dataTable.overview-table thead>tr>th,
         align-items: flex-start;
     }
 }
+
 // Scheme download guide (app/logic/scheme_guide.R) -----------------------------
 // Shares the about dialog's sheet (.help-modal.about-modal), a little wider so
 // the commands fit without scrolling sideways.
@@ -8173,4 +8174,10 @@ table.dataTable.overview-table thead>tr>th,
             display: inline;
         }
     }
+}
+
+.bslib-page-navbar .navbar,
+.bslib-page-dashboard .navbar {
+    box-shadow: 0 0 5px 0px black;
+    z-index: 9999;
 }
