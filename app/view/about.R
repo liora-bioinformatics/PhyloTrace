@@ -16,7 +16,12 @@ box::use(
 
 # A link that opens outside the app window.
 external_link <- function(href, label) {
-  shiny$tags$a(href = href, target = "_blank", rel = "noopener noreferrer", label)
+  shiny$tags$a(
+    href = href,
+    target = "_blank",
+    rel = "noopener noreferrer",
+    label
+  )
 }
 
 #' Liora Bioinformatics Logo
@@ -46,38 +51,6 @@ brand_logo <- function(class = NULL) {
   )
 }
 
-# Collapsed list of who made each species picture and under which licence.
-image_credit_list <- function() {
-  credits <- image_credits()
-  if (is.null(credits) || !nrow(credits)) {
-    return(NULL)
-  }
-  shiny$tags$details(
-    class = "about_credits",
-    shiny$tags$summary("Species image credits"),
-    shiny$tags$ul(lapply(seq_len(nrow(credits)), function(i) {
-      cr <- credits[i, ]
-      # .noWS keeps the rendered markup from putting a space before ":" and ",".
-      link <- function(href, label) {
-        shiny$tags$a(
-          href = href,
-          target = "_blank",
-          rel = "noopener noreferrer",
-          label,
-          .noWS = "outside"
-        )
-      }
-      shiny$tags$li(
-        shiny$tags$em(cr$label, .noWS = "outside"),
-        ": ",
-        link(cr$source, cr$author),
-        ", ",
-        if (is.na(cr$license_url)) cr$license else link(cr$license_url, cr$license)
-      )
-    }))
-  )
-}
-
 # Body of the About dialog.
 about_page <- function() {
   points <- list(
@@ -102,8 +75,14 @@ about_page <- function() {
   facts <- list(
     list("Version", paste0("v", APP_VERSION)),
     list("Licence", external_link(GPL_LICENSE, "GNU GPL v3.0")),
-    list("Source code", external_link(GITHUB, "github.com/liora-bioinformatics/PhyloTrace")),
-    list("Website", external_link(WEBSITE, "liora-bioinformatics.com/phylotrace")),
+    list(
+      "Source code",
+      external_link(GITHUB, "github.com/liora-bioinformatics/PhyloTrace")
+    ),
+    list(
+      "Website",
+      external_link(WEBSITE, "liora-bioinformatics.com/phylotrace")
+    ),
     list("Contact", "info@liora-bioinformatics.com"),
     list(
       "Cite as",
@@ -159,7 +138,6 @@ about_page <- function() {
         "University (HFU) and the Medical University of Graz (MUG). Made in Germany."
       )
     ),
-    image_credit_list(),
     shiny$p(
       class = "about_disclaimer",
       shiny$tags$strong("For research use only."),
