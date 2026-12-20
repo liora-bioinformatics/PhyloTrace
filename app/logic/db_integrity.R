@@ -15,7 +15,7 @@ box::use(
   utils[capture.output, head],
 )
 box::use(
-  app / logic / logging[log_event, logdir],
+  app / logic / logging[log_event, logdir, session_log_file],
 )
 
 # The isolate-keyed tables, each with its isolate column. `mlst` is the one that
@@ -165,12 +165,19 @@ orphans_of <- function(sets) {
 # Copies every row of `table` that reads cleanly, by rowid range. A range that
 # fails is halved until the unreadable rows are isolated, so one bad page costs
 # its own rows rather than everything after it.
-copy_rows <- function(src, dst, table) {
+copy_rows <- function(src, dst, table, indexes = character(0)) {
   q <- sprintf('SELECT * FROM "%s" WHERE rowid BETWEEN ? AND ?', table)
-  bounds <- tryCatch(
-    dbGetQuery(src, sprintf('SELECT min(rowid) AS lo, max(rowid) AS hi FROM "%s"', table)),
-    error = function(e) NULL
-  )
+  q_one <- sprintf('SELECT * FROM "%s" WHERE rowid = ?', table)
+  # The table's own edges first; when a damaged edge page hides them, any of
+  # its indexes knows the rowids too.
+  bounds <- NULL
+  for (by in c("", sprintf(' INDEXED BY "%s"', indexes))) {
+    bounds <- tryCatch(
+      dbGetQuery(src, sprintf('SELECT min(rowid) AS lo, max(rowid) AS hi FROM "%s"%s', table, by)),
+      error = function(e) NULL
+    )
+    if (!is.null(bounds)) break
+  }
   lost <- 0
   if (is.null(bounds)) {
     # The b-tree's edges are unreadable: keep what a plain scan returns before
@@ -191,7 +198,12 @@ copy_rows <- function(src, dst, table) {
   while (length(pending)) {
     r <- pending[[1]]
     pending <- pending[-1]
-    rows <- tryCatch(dbGetQuery(src, q, params = list(r[1], r[2])), error = function(e) NULL)
+    # One row by equality: a range ending on the last row before a damaged
+    # page fails because the cursor steps onto that page; a lookup does not.
+    rows <- tryCatch(
+      if (r[1] == r[2]) dbGetQuery(src, q_one, params = list(r[1])) else dbGetQuery(src, q, params = list(r[1], r[2])),
+      error = function(e) NULL
+    )
     if (!is.null(rows)) {
       if (nrow(rows)) dbAppendTable(dst, table, rows)
     } else if (r[1] == r[2]) {
@@ -230,7 +242,7 @@ rebuild <- function(src, dst_path, master) {
   dbExecute(dst, "BEGIN")
   lost <- list()
   for (t in tables) {
-    r <- copy_rows(src, dst, t)
+    r <- copy_rows(src, dst, t, user$name[user$type == "index" & user$tbl_name == t])
     if (isTRUE(r$partial)) lost[[t]] <- r$lost
   }
   if ("sqlite_sequence" %in% master$name) {
@@ -354,7 +366,11 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
   damaged <- !identical(d$integrity, "ok") || isTRUE(d$header$truncated)
   d$objects <- damaged_objects(d$integrity, master)
   if (damaged) {
-    d$kind <- if (nrow(d$objects) && all(d$objects$type == "index")) "index" else "table"
+    # A page two b-trees both claim, or one no tree or freelist accounts for,
+    # is not confined to the index that happens to report it.
+    shared <- any(grepl("2nd reference to page|never used|freelist", d$integrity, ignore.case = TRUE))
+    index_only <- nrow(d$objects) && all(d$objects$type == "index") && !shared
+    d$kind <- if (index_only) "index" else "table"
   }
 
   progress("Counting isolates per table ...")
@@ -374,11 +390,25 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
   if (!damaged) d$kind <- "orphans"
 
   progress("Building the repaired database ...")
-  built <- tryCatch(build_candidate(con, master, d), error = function(e) {
-    list(error = paste("Building the repaired database failed:", conditionMessage(e)))
-  })
-  d[names(built)] <- built
-  ok <- is.null(built$error) && identical(built$after_check, "ok") && !length(built$left)
+  attempt <- function(d) {
+    built <- tryCatch(build_candidate(con, master, d), error = function(e) {
+      list(error = paste("Building the repaired database failed:", conditionMessage(e)))
+    })
+    d[names(built)] <- built
+    d$ok <- is.null(built$error) && identical(built$after_check, "ok") && !length(built$left)
+    d
+  }
+  d <- attempt(d)
+  # Index damage that is not what it looks like: a page the index shares with
+  # a table makes REINDEX itself fail. A rebuild reads around it.
+  if (!d$ok && d$kind == "index") {
+    log_event("DB", "REINDEX did not repair the database, rebuilding instead", d$error)
+    d$kind <- "table"
+    d$error <- NULL
+    progress("Rebuilding the database from its readable rows ...")
+    d <- attempt(d)
+  }
+  ok <- d$ok
   if (ok) {
     d$candidate <- work_path(db_path)
     d$fingerprint <- file.info(db_path)[c("size", "mtime")]
@@ -393,6 +423,85 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
     db_path, d$kind, length(d$retype), if (isTRUE(ok)) "ready" else "not possible"
   ))
   d
+}
+
+#' Run [diagnose()] in a Background R Process
+#'
+#' The full check takes minutes on a large database, and a running SQLite
+#' statement cannot be interrupted from R. In its own process it can be: kill
+#' it, then [cancel_diagnosis()] removes the half-built candidate. The process
+#' reports its current stage to `job$stage` and logs to the session log.
+#'
+#' @param db_path Database file.
+#' @return A job list: `proc` (a processx process), `path`, `stage`, `result`
+#'   and `stderr` files and `started`.
+#' @export
+start_diagnosis <- function(db_path) {
+  job <- list(
+    path = db_path,
+    stage = tempfile("integrity_stage_"),
+    result = tempfile("integrity_result_", fileext = ".rds"),
+    stderr = tempfile("integrity_err_", fileext = ".log"),
+    started = Sys.time()
+  )
+  code <- sprintf(
+    paste(
+      "setwd(%s); options(box.path = %s);",
+      "box::use(app/logic/logging, app/logic/db_integrity);",
+      "logging$use_session_log(%s);",
+      "d <- db_integrity$diagnose(%s, progress = function(s) writeLines(s, %s));",
+      "saveRDS(d, %s)"
+    ),
+    deparse(getwd()), deparse(getOption("box.path", getwd())),
+    deparse(session_log_file()), deparse(db_path), deparse(job$stage), deparse(job$result)
+  )
+  rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  job$proc <- processx::process$new(
+    rscript, c("-e", code),
+    stdout = NULL, stderr = job$stderr, cleanup_tree = TRUE
+  )
+  job
+}
+
+#' The Stage a Background Diagnosis Reports, or NULL Before the First
+#'
+#' @param job From [start_diagnosis()].
+#' @export
+diagnosis_stage <- function(job) {
+  if (!file.exists(job$stage)) return(NULL)
+  s <- tryCatch(readLines(job$stage, warn = FALSE), error = function(e) character(0))
+  if (length(s)) s[[1]] else NULL
+}
+
+#' Collect a Finished Background Diagnosis
+#'
+#' @param job From [start_diagnosis()], no longer alive.
+#' @return The result of [diagnose()]; when the process failed, a result of
+#'   kind `"unreadable"` carrying its error output.
+#' @export
+diagnosis_result <- function(job) {
+  on.exit(unlink(c(job$stage, job$result, job$stderr)))
+  d <- tryCatch(readRDS(job$result), error = function(e) NULL)
+  if (is.null(d)) {
+    err <- tryCatch(readLines(job$stderr, warn = FALSE), error = function(e) character(0))
+    err <- err[!grepl(" \\| DB \\| ", err)]
+    d <- list(
+      path = job$path, at = Sys.time(), kind = "unreadable", header = header_check(job$path),
+      error = paste(c("The check stopped unexpectedly.", utils::tail(err, 5)), collapse = " ")
+    )
+  }
+  d
+}
+
+#' Stop a Background Diagnosis and Remove What It Left
+#'
+#' @param job From [start_diagnosis()].
+#' @export
+cancel_diagnosis <- function(job) {
+  tryCatch(job$proc$kill_tree(), error = function(e) NULL)
+  unlink(c(job$stage, job$result, job$stderr, work_path(job$path)))
+  log_event("DB", "Integrity diagnosis cancelled", job$path)
+  invisible()
 }
 
 #' Swap the Repaired Database In

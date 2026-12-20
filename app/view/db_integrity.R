@@ -4,14 +4,16 @@
 # file is flagged, main.R stops handing its path to the modules, so no view
 # keeps spinning or showing a partial table, and this modal offers the way out:
 # diagnose, save the report, repair after confirmation, or go back to the start
-# screen. The full check is also run on demand from Isolates > Diagnostics.
+# screen. The full check is also run on demand from the Database Browser
+# sidebar, in a background process the user can cancel.
 
 box::use(
   shiny[
-    actionButton, div, downloadButton, downloadHandler, icon, isolate, modalButton,
-    modalDialog, moduleServer, observeEvent, reactiveVal, removeModal, showModal,
-    tableOutput, tagList, tags, withReactiveDomain,
+    actionButton, div, downloadButton, downloadHandler, icon, invalidateLater, isolate,
+    modalButton, modalDialog, moduleServer, observe, observeEvent, reactiveVal, removeModal,
+    showModal, showNotification, tagList, tags,
   ],
+  shinyjs[html],
   utils[head],
   waiter[Waiter, spin_flower],
 )
@@ -20,8 +22,25 @@ box::use(
   app / logic / logging[log_event],
 )
 
-overlay <- function(stage) {
-  div(class = "spinner-custom", spin_flower(), tags$h5(stage))
+# The overlay of a running check, styled like the Create Database build's: the
+# stage and elapsed time are filled in by the poll below.
+overlay <- function(ns, path) {
+  div(
+    class = "spinner-custom",
+    spin_flower(),
+    div(
+      class = "setup-build",
+      tags$h5(id = ns("stage"), "Checking the database ..."),
+      div(id = "scheme-load", basename(path)),
+      div(id = ns("elapsed"), "0:00 elapsed"),
+      tags$button(
+        type = "button",
+        class = "btn btn-primary",
+        onclick = sprintf("Shiny.setInputValue('%s', Date.now(), {priority: 'event'})", ns("cancel")),
+        "Cancel"
+      )
+    )
+  )
 }
 
 counts_table <- function(before, after) {
@@ -103,26 +122,63 @@ server <- function(id, leave) {
       )
     }
 
+    # The running check, if any: a job from start_diagnosis() and its overlay.
+    job <- reactiveVal(NULL)
+    waiter <- NULL
+    session$onSessionEnded(function() {
+      j <- isolate(job())
+      if (!is.null(j)) db_integrity$cancel_diagnosis(j)
+    })
+
     run_diagnosis <- function(path) {
+      if (!is.null(isolate(job()))) return()
       removeModal()
-      w <- Waiter$new(id = NULL, html = overlay("Checking the database ..."))
-      w$show()
-      later::later(function() {
-        withReactiveDomain(session, isolate({
-          d <- tryCatch(
-            db_integrity$diagnose(path, progress = function(stage) w$update(html = overlay(stage))),
-            error = function(e) list(path = path, kind = "unreadable", error = conditionMessage(e), header = list())
-          )
-          w$hide()
-          if (!is.null(diag)) db_integrity$discard_candidate(diag)
-          diag <<- d
-          if (d$kind != "ok" && is.null(damaged())) {
-            flag(c(db_integrity$verdict(d), head(d$integrity, 5)), show = FALSE)
-          }
-          showModal(report_modal(d))
-        }))
-      }, 0.1)
+      if (!is.null(diag)) db_integrity$discard_candidate(diag)
+      diag <<- NULL
+      started <- tryCatch(db_integrity$start_diagnosis(path), error = function(e) e)
+      if (inherits(started, "error")) {
+        showNotification(paste("The check could not be started:", conditionMessage(started)), type = "error")
+        return()
+      }
+      log_event("DB", "Integrity diagnosis started", path)
+      waiter <<- Waiter$new(id = NULL, html = overlay(ns, path))
+      waiter$show()
+      job(started)
     }
+
+    # Polls the running check once a second: its stage and elapsed time while it
+    # runs, the report once it is done.
+    observe({
+      j <- job()
+      if (is.null(j)) return()
+      if (j$proc$is_alive()) {
+        stage <- db_integrity$diagnosis_stage(j)
+        if (!is.null(stage)) html("stage", stage)
+        secs <- as.integer(difftime(Sys.time(), j$started, units = "secs"))
+        html("elapsed", sprintf("%d:%02d elapsed", secs %/% 60, secs %% 60))
+        invalidateLater(1000, session)
+        return()
+      }
+      job(NULL)
+      waiter$hide()
+      d <- db_integrity$diagnosis_result(j)
+      diag <<- d
+      if (d$kind != "ok" && is.null(damaged())) {
+        flag(c(db_integrity$verdict(d), head(d$integrity, 5)), show = FALSE)
+      }
+      showModal(report_modal(d))
+    })
+
+    observeEvent(input$cancel, {
+      j <- job()
+      if (is.null(j)) return()
+      job(NULL)
+      db_integrity$cancel_diagnosis(j)
+      waiter$hide()
+      showNotification("Integrity check cancelled.", type = "warning", duration = 5)
+      # A damaged database still needs a way out.
+      if (!is.null(damaged())) showModal(damaged_modal(damaged()))
+    })
 
     # Flags the loaded database as damaged and shows the modal (once).
     flag <- function(reason, show = TRUE) {
@@ -145,6 +201,7 @@ server <- function(id, leave) {
 
     observeEvent(input$repair, {
       d <- diag
+      if (is.null(d$candidate)) return()
       kept <- paste0(basename(d$path), ".corrupt-<date-time>")
       showModal(modalDialog(
         title = "Repair the database?",
@@ -172,6 +229,7 @@ server <- function(id, leave) {
 
     observeEvent(input$confirm_repair, {
       d <- diag
+      if (is.null(d$candidate)) return()
       kept <- tryCatch(db_integrity$apply_repair(d), error = function(e) e)
       if (inherits(kept, "error")) {
         log_event("DB", "Repair failed", conditionMessage(kept))

@@ -150,6 +150,27 @@ test_that("a database changed after its diagnosis is not swapped", {
   db_integrity$discard_candidate(d)
 })
 
+test_that("a background check can be cancelled and leaves nothing behind", {
+  path <- healthy_db(local_tempdir())
+  job <- db_integrity$start_diagnosis(path)
+  expect_true(job$proc$is_alive())
+  db_integrity$cancel_diagnosis(job)
+  Sys.sleep(0.5)
+  expect_false(job$proc$is_alive())
+  expect_identical(list.files(dirname(path), all.files = TRUE, no.. = TRUE), "db.db")
+})
+
+test_that("a background check returns the same diagnosis", {
+  path <- healthy_db(local_tempdir())
+  smash_page(path, 0x0A, "g0[0-9]{2}ISO")
+  job <- db_integrity$start_diagnosis(path)
+  job$proc$wait(60000)
+  d <- db_integrity$diagnosis_result(job)
+  expect_identical(d$kind, "index")
+  expect_true(file.exists(d$candidate))
+  db_integrity$discard_candidate(d)
+})
+
 test_that("the modal flow diagnoses, repairs on confirmation and leaves", {
   integrity_view <- box::use(app / view / db_integrity)
   path <- healthy_db(local_tempdir())
@@ -168,14 +189,15 @@ test_that("the modal flow diagnoses, repairs on confirmation and leaves", {
       expect_match(api$damaged(), "malformed")
 
       session$setInputs(diagnose = 1)
-      # The diagnosis is deferred with later() so its overlay paints first.
-      candidate <- file.path(dirname(path), ".db.db.repair")
-      for (i in 1:50) {
-        later::run_now(0.1, all = TRUE)
-        session$elapse(100)
-        if (file.exists(candidate)) break
+      expect_false(is.null(job()))
+      # The diagnosis runs in a background R process, polled once a second.
+      for (i in 1:600) {
+        Sys.sleep(0.1)
+        session$elapse(1000)
+        if (is.null(job())) break
       }
-      expect_true(file.exists(candidate))
+      expect_true(is.null(job()))
+      expect_true(file.exists(file.path(dirname(path), ".db.db.repair")))
       session$setInputs(repair = 1, confirm_repair = 1)
       expect_length(list.files(dirname(path), "^db\\.db\\.corrupt-"), 1)
       expect_length(db_integrity$routine_check(path), 0)

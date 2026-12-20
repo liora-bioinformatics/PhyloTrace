@@ -85,6 +85,18 @@ start_session_log <- function(db_path) {
 #' @export
 session_log_file <- function() .state$file
 
+#' Write to an Existing Session Log
+#'
+#' For a background R process doing work for the session (the integrity
+#' check), so its steps land in the same log as the session's own.
+#'
+#' @param path Path from [session_log_file()], or NULL for the console only.
+#' @export
+use_session_log <- function(path) {
+  .state$file <- path
+  invisible(path)
+}
+
 #' Generate Path for Typing Run Process Log
 #'
 #' Creates a unique timestamped file path in `logdir` to capture stdout/stderr

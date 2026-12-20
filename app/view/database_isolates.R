@@ -7,7 +7,13 @@
 
 box::use(
   DT[DTOutput, renderDT],
-  bslib[as_fill_carrier, as_fill_item, as_fillable_container, nav_panel, navset_card_tab],
+  bslib[
+    as_fill_carrier,
+    as_fill_item,
+    as_fillable_container,
+    nav_panel,
+    navset_card_tab
+  ],
   htmltools[htmlEscape],
   shiny,
   shinyWidgets[show_toast],
@@ -155,19 +161,6 @@ ui <- function(id) {
           overview_ui$fill_card(
             "Checks",
             shiny$uiOutput(ns("checks")),
-            shiny$div(
-              class = "mt-2",
-              shiny$actionButton(
-                ns("check_integrity"),
-                "Check Database Integrity",
-                icon = shiny$icon("stethoscope"),
-                class = "btn-sm",
-                title = paste(
-                  "Runs SQLite's full integrity check and compares the isolates",
-                  "of every table. Slow on a large database."
-                )
-              )
-            ),
             hint = overview_ui$CHECKS_HINT
           ),
           overview_ui$fill_card(
@@ -215,7 +208,12 @@ isolates_ui <- function(ns) {
           class = "loci-allele-header",
           shiny$div(
             class = "loci-allele-actions",
-            shiny$actionButton(ns("copy_name"), "Name", icon = shiny$icon("tag"), class = "btn-sm"),
+            shiny$actionButton(
+              ns("copy_name"),
+              "Name",
+              icon = shiny$icon("tag"),
+              class = "btn-sm"
+            ),
             shiny$actionButton(
               ns("copy_digest"),
               "Digest",
@@ -230,7 +228,10 @@ isolates_ui <- function(ns) {
             )
           )
         ),
-        as_fill_item(shiny$div(class = "overview-detail", shiny$uiOutput(ns("isolate_detail"))))
+        as_fill_item(shiny$div(
+          class = "overview-detail",
+          shiny$uiOutput(ns("isolate_detail"))
+        ))
       ))
     ))
   ))
@@ -252,7 +253,11 @@ analyses_row <- function(analyses, n) {
         a$label,
         fmt(a$done),
         fmt(n),
-        if (length(short)) sprintf(" (%s)", paste(short, collapse = ", ")) else ""
+        if (length(short)) {
+          sprintf(" (%s)", paste(short, collapse = ", "))
+        } else {
+          ""
+        }
       )
     },
     character(1)
@@ -263,7 +268,9 @@ analyses_row <- function(analyses, n) {
 # Key/value rows describing the collection, values as HTML.
 collection_rows <- function(ov, species) {
   iso <- ov$isolates
-  esc <- function(x) if (is.null(x) || !length(x) || is.na(x)) NA_character_ else htmlEscape(x)
+  esc <- function(x) {
+    if (is.null(x) || !length(x) || is.na(x)) NA_character_ else htmlEscape(x)
+  }
   n <- nrow(iso)
   imported <- iso$source[iso$imported]
   recorded <- iso[!iso$no_assembly, , drop = FALSE]
@@ -286,17 +293,23 @@ collection_rows <- function(ov, species) {
     },
     "Analyses" = analyses_row(ov$analyses, n),
     "Typing Period" = if (length(dates)) {
-      esc(if (dates[1] == dates[length(dates)]) {
-        format(dates[1])
-      } else {
-        paste(format(dates[1]), "to", format(dates[length(dates)]))
-      })
+      esc(
+        if (dates[1] == dates[length(dates)]) {
+          format(dates[1])
+        } else {
+          paste(format(dates[1]), "to", format(dates[length(dates)]))
+        }
+      )
     } else {
       NA_character_
     },
     "Typing Runs" = if (length(runs)) fmt(length(runs)) else NA_character_,
     "PhyloTrace" = one_or_mixed(iso$phylotrace),
-    "Assembly Records" = sprintf("%s of %s isolates", fmt(nrow(recorded)), fmt(n)),
+    "Assembly Records" = sprintf(
+      "%s of %s isolates",
+      fmt(nrow(recorded)),
+      fmt(n)
+    ),
     "Distinct Assemblies" = if (nrow(recorded)) {
       if (distinct < nrow(recorded)) {
         sprintf(
@@ -311,10 +324,16 @@ collection_rows <- function(ov, species) {
       NA_character_
     },
     "Digest Algorithm" = one_or_mixed(recorded$algorithm),
-    "Assembly Length" = esc(median_range(iso$length, isolate_overview$format_bp)),
+    "Assembly Length" = esc(median_range(
+      iso$length,
+      isolate_overview$format_bp
+    )),
     "Contigs" = esc(median_range(iso$contigs, fmt)),
     "Typing Time" = if (any(!is.na(iso$elapsed))) {
-      typical <- isolate_overview$format_duration(median(iso$elapsed, na.rm = TRUE))
+      typical <- isolate_overview$format_duration(median(
+        iso$elapsed,
+        na.rm = TRUE
+      ))
       esc(sprintf("%s per isolate (median)", typical))
     } else {
       NA_character_
@@ -344,17 +363,34 @@ collection_info_server <- function(input, output, overview, species) {
     if (!n) {
       return(overview_ui$empty_hint(NO_ISOLATES))
     }
-    med_contigs <- if (any(!is.na(iso$contigs))) median(iso$contigs, na.rm = TRUE) else NA
-    origin <- overview_ui$fold_top(ov$origin$label, ov$origin$n, TOP_SOURCES, "%d other sources")
+    med_contigs <- if (any(!is.na(iso$contigs))) {
+      median(iso$contigs, na.rm = TRUE)
+    } else {
+      NA
+    }
+    origin <- overview_ui$fold_top(
+      ov$origin$label,
+      ov$origin$n,
+      TOP_SOURCES,
+      "%d other sources"
+    )
     origin$tones[origin$labels == isolate_overview$LOCAL_LABEL] <- "success"
 
     overview_ui$sections(
       overview_ui$stat_grid(
         stat_tile("Isolates", fmt(n), "vial"),
-        stat_tile("Assemblies", sprintf("%s / %s", fmt(sum(!iso$no_assembly)), fmt(n)), "dna"),
+        stat_tile(
+          "Assemblies",
+          sprintf("%s / %s", fmt(sum(!iso$no_assembly)), fmt(n)),
+          "dna"
+        ),
         stat_tile(
           "Median Length",
-          if (is.na(ov$median_length)) "-" else isolate_overview$format_bp(ov$median_length),
+          if (is.na(ov$median_length)) {
+            "-"
+          } else {
+            isolate_overview$format_bp(ov$median_length)
+          },
           "ruler-horizontal"
         ),
         stat_tile(
@@ -378,11 +414,21 @@ collection_info_server <- function(input, output, overview, species) {
       ),
       overview_ui$section(
         "Assembly Contiguity",
-        overview_ui$bar_rows(ov$contiguity$label, ov$contiguity$n, n, tones = ov$contiguity$tone)
+        overview_ui$bar_rows(
+          ov$contiguity$label,
+          ov$contiguity$n,
+          n,
+          tones = ov$contiguity$tone
+        )
       ),
       overview_ui$section(
         "Origin",
-        overview_ui$bar_rows(origin$labels, origin$counts, n, tones = origin$tones)
+        overview_ui$bar_rows(
+          origin$labels,
+          origin$counts,
+          n,
+          tones = origin$tones
+        )
       )
     )
   })
@@ -419,11 +465,18 @@ detail_rows <- function(row, median_length, median_contigs) {
   off <- if (is.na(row$length) || is.na(median_length)) {
     ""
   } else {
-    sprintf(" (%+.1f%% vs. median)", 100 * (row$length - median_length) / median_length)
+    sprintf(
+      " (%+.1f%% vs. median)",
+      100 * (row$length - median_length) / median_length
+    )
   }
   contiguity <- contiguity_label(row$contiguity)
   rows <- c(
-    Source = if (row$imported) paste("Imported from", row$source) else isolate_overview$LOCAL_LABEL,
+    Source = if (row$imported) {
+      paste("Imported from", row$source)
+    } else {
+      isolate_overview$LOCAL_LABEL
+    },
     Assembly = if (is.na(contiguity)) {
       NA
     } else {
@@ -438,7 +491,11 @@ detail_rows <- function(row, median_length, median_contigs) {
     cgMLST = outcome_label(row$cgmlst),
     `Classical MLST` = outcome_label(row$mlst),
     `AMR Screening` = outcome_label(row$amr),
-    `Mean Contig` = if (is.na(row$mean_contig)) NA else paste(fmt(row$mean_contig), "bp"),
+    `Mean Contig` = if (is.na(row$mean_contig)) {
+      NA
+    } else {
+      paste(fmt(row$mean_contig), "bp")
+    },
     `File Size` = if (is.na(row$file_bytes)) {
       NA
     } else {
@@ -457,7 +514,9 @@ detail_rows <- function(row, median_length, median_contigs) {
   )
   rows <- rows[!is.na(rows) & nzchar(rows)]
   shiny$tags$dl(
-    lapply(names(rows), function(k) shiny$tagList(shiny$tags$dt(k), shiny$tags$dd(rows[[k]])))
+    lapply(names(rows), function(k) {
+      shiny$tagList(shiny$tags$dt(k), shiny$tags$dd(rows[[k]]))
+    })
   )
 }
 
@@ -529,7 +588,10 @@ isolates_server <- function(input, output, session, overview) {
   })
 
   shiny$observeEvent(input$copy_name, {
-    copy_to_clipboard(overview()$isolates$isolate[selected()], session$ns("copied"))
+    copy_to_clipboard(
+      overview()$isolates$isolate[selected()],
+      session$ns("copied")
+    )
   })
 
   shiny$observeEvent(input$copy_digest, {
@@ -570,8 +632,16 @@ distribution_server <- function(input, output, overview) {
       return(overview_ui$empty_hint(NO_ASSEMBLIES))
     }
     shiny$tagList(
-      overview_ui$section_title(sprintf("Median %s", isolate_overview$format_bp(ov$median_length))),
-      overview_ui$bar_rows(ov$size_bins$label, ov$size_bins$n, sized, tones = ov$size_bins$tone)
+      overview_ui$section_title(sprintf(
+        "Median %s",
+        isolate_overview$format_bp(ov$median_length)
+      )),
+      overview_ui$bar_rows(
+        ov$size_bins$label,
+        ov$size_bins$n,
+        sized,
+        tones = ov$size_bins$tone
+      )
     )
   })
 
@@ -605,7 +675,9 @@ distribution_server <- function(input, output, overview) {
     tl <- ov$timeline
     undated <- sum(is.na(ov$isolates$typed_date))
     if (!nrow(tl)) {
-      return(overview_ui$empty_hint("No typing date is recorded for any isolate."))
+      return(overview_ui$empty_hint(
+        "No typing date is recorded for any isolate."
+      ))
     }
     labels <- c(tl$label, if (undated) "Not dated")
     shiny$tagList(
@@ -630,7 +702,11 @@ environment_list <- function(env) {
         shiny$div(
           class = "overview-group_head",
           shiny$span(
-            if (is.na(version)) "PhyloTrace version not recorded" else paste("PhyloTrace", version)
+            if (is.na(version)) {
+              "PhyloTrace version not recorded"
+            } else {
+              paste("PhyloTrace", version)
+            }
           ),
           shiny$div(
             class = "overview-group_badges",
@@ -643,13 +719,24 @@ environment_list <- function(env) {
           class = "overview-group_meta",
           shiny$span(
             shiny$icon("fingerprint"),
-            if (is.na(env$algorithm[i])) "No assembly digest" else env$algorithm[i]
+            if (is.na(env$algorithm[i])) {
+              "No assembly digest"
+            } else {
+              env$algorithm[i]
+            }
           ),
-          shiny$span(shiny$icon("vial"), overview_ui$count_label(env$isolates[i])),
+          shiny$span(
+            shiny$icon("vial"),
+            overview_ui$count_label(env$isolates[i])
+          ),
           if (env$runs[i] > 0) {
             shiny$span(
               shiny$icon("list-check"),
-              sprintf("%s run%s", fmt(env$runs[i]), if (env$runs[i] == 1) "" else "s")
+              sprintf(
+                "%s run%s",
+                fmt(env$runs[i]),
+                if (env$runs[i] == 1) "" else "s"
+              )
             )
           }
         )
@@ -673,7 +760,10 @@ diagnostics_server <- function(input, output, overview) {
     render_info("output$checks")
     checks <- overview()$checks
     if (!nrow(checks)) {
-      return(overview_ui$empty_hint(paste("Nothing to check yet -", tolower(NO_ISOLATES))))
+      return(overview_ui$empty_hint(paste(
+        "Nothing to check yet -",
+        tolower(NO_ISOLATES)
+      )))
     }
     overview_ui$checks_ui(checks)
   })
@@ -729,13 +819,14 @@ server <- function(
     })
 
     # Put the loading overlays back while a newly opened database's tables draw.
-    shiny$observeEvent(db_path(), overview_ui$reset_table_overlays(session$ns, TABLE_IDS))
+    shiny$observeEvent(
+      db_path(),
+      overview_ui$reset_table_overlays(session$ns, TABLE_IDS)
+    )
 
     collection_info_server(input, output, overview, species)
     isolates_server(input, output, session, overview)
     distribution_server(input, output, overview)
     diagnostics_server(input, output, overview)
-    # The check itself lives in app/view/db_integrity.R, mounted by main.R.
-    shiny$observeEvent(input$check_integrity, session$userData$check_db_integrity())
   })
 }

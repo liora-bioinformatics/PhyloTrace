@@ -2549,6 +2549,17 @@ $session-new-tint: 20%;
     }
 }
 
+// A sidebar control pinned below the menu, at the very bottom (Database
+// Browser's integrity check). The sidebar content is a flex column; filling
+// the sidebar's height lets margin-top: auto push the control down.
+.sidebar:has(.sidebar-bottom)>.sidebar-content {
+    min-height: 100%;
+}
+
+.sidebar-bottom {
+    margin-top: auto;
+}
+
 .db-menu-item {
     text-align: left;
     padding-left: 1rem;
