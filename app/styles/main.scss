@@ -6648,12 +6648,12 @@ table.dataTable thead>tr>th.sorting {
     font-weight: 600;
 }
 
-// Column, action, name, type and result: a grid rather than a <table>, so the
+// Column, action, type, name and result: a grid rather than a <table>, so the
 // rows' controls line up without table layout resizing them as results change.
 .table-import-row {
     display: grid;
     grid-template-columns:
-        minmax(9rem, 1.2fr) minmax(11rem, 1.3fr) minmax(9rem, 1fr) minmax(9rem, 0.9fr) minmax(12rem, 1.6fr);
+        minmax(9rem, 1.2fr) minmax(11rem, 1.3fr) minmax(9rem, 0.9fr) minmax(9rem, 1fr) minmax(12rem, 1.6fr);
     gap: 0.75rem;
     align-items: center;
     padding: 0.45rem 0;
@@ -6662,6 +6662,12 @@ table.dataTable thead>tr>th.sorting {
     .form-group,
     .shiny-input-container {
         margin-bottom: 0;
+    }
+
+    // Text box and the pickers' buttons share one height.
+    .form-control,
+    .bootstrap-select > .dropdown-toggle {
+        height: 2.375rem;
     }
 
     &.is-header {

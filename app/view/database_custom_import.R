@@ -509,6 +509,26 @@ server <- function(
           shiny$div(
             class = "table-import-cell",
             shiny$div(
+              id = ns(plan_id("type_wrap", i)),
+              # Types some value does not fit stay listed but cannot be picked,
+              # so the user sees why "Whole number" is not on offer.
+              pickerInput(
+                ns(plan_id("type", i)),
+                label = NULL,
+                choices = setNames(names(CUSTOM_TYPES), unname(CUSTOM_TYPES)),
+                selected = ch$type[[i]],
+                width = "100%",
+                options = list(container = .MENU_CONTAINER),
+                choicesOpt = list(
+                  disabled = !fits,
+                  subtext = ifelse(fits, "", "values don't fit")
+                )
+              )
+            )
+          ),
+          shiny$div(
+            class = "table-import-cell",
+            shiny$div(
               id = ns(plan_id("name_wrap", i)),
               shiny$textInput(
                 ns(plan_id("name", i)),
@@ -539,26 +559,6 @@ server <- function(
             }
           ),
           shiny$div(
-            class = "table-import-cell",
-            shiny$div(
-              id = ns(plan_id("type_wrap", i)),
-              # Types some value does not fit stay listed but cannot be picked,
-              # so the user sees why "Whole number" is not on offer.
-              pickerInput(
-                ns(plan_id("type", i)),
-                label = NULL,
-                choices = setNames(names(CUSTOM_TYPES), unname(CUSTOM_TYPES)),
-                selected = ch$type[[i]],
-                width = "100%",
-                options = list(container = .MENU_CONTAINER),
-                choicesOpt = list(
-                  disabled = !fits,
-                  subtext = ifelse(fits, "", "values don't fit")
-                )
-              )
-            )
-          ),
-          shiny$div(
             class = "table-import-cell is-status",
             id = ns(plan_id("status", i))
           )
@@ -585,8 +585,8 @@ server <- function(
               class = "table-import-row is-header",
               shiny$div(class = "table-import-cell", "Column"),
               shiny$div(class = "table-import-cell", "Action"),
-              shiny$div(class = "table-import-cell", "Variable name"),
               shiny$div(class = "table-import-cell", "Type"),
+              shiny$div(class = "table-import-cell", "Variable name"),
               shiny$div(class = "table-import-cell", "Result")
             ),
             rows
