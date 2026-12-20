@@ -54,6 +54,20 @@ test_that("corruption errors are told apart from other database errors", {
   expect_false(db_integrity$is_corruption("no such table: mlst"))
 })
 
+test_that("a database locked by another writer is not reported as damaged", {
+  path <- healthy_db(local_tempdir())
+  holder <- dbConnect(SQLite(), path)
+  on.exit(dbDisconnect(holder))
+  dbExecute(holder, "BEGIN EXCLUSIVE")
+  dbExecute(holder, "DELETE FROM metadata WHERE isolate = 'ISO001'")
+  withr::local_options(phylotrace.integrity_busy_ms = 50L)
+  expect_length(db_integrity$routine_check(path), 0)
+  d <- db_integrity$diagnose(path)
+  expect_identical(d$kind, "busy")
+  expect_true(is.null(d$candidate))
+  dbExecute(holder, "ROLLBACK")
+})
+
 test_that("a healthy database passes and is not offered a repair", {
   path <- healthy_db(local_tempdir())
   expect_length(db_integrity$routine_check(path), 0)

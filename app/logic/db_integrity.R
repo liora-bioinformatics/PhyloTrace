@@ -56,14 +56,27 @@ is_corruption <- function(msg) {
 
 open_ro <- function(path) {
   con <- dbConnect(SQLite(), path, flags = SQLITE_RO, synchronous = NULL)
-  dbExecute(con, "PRAGMA busy_timeout = 5000")
+  dbExecute(con, sprintf("PRAGMA busy_timeout = %d", getOption("phylotrace.integrity_busy_ms", 5000L)))
   con
 }
 
+# An error that says the file could not be checked rather than that it is
+# damaged: another writer's lock (a typing run's pyMLST, another session), or
+# a journal from an interrupted write that only a writer may roll back.
+#' @export
+is_busy <- function(msg) {
+  !is_corruption(msg) && grepl("locked|busy|readonly|read-only|unable to open", msg, ignore.case = TRUE)
+}
+
 # Lines of a check PRAGMA: "ok" or one message per problem. SQLite hands
-# several back in one row separated by newlines, so they are split here.
+# several back in one row separated by newlines, so they are split here. A
+# failing PRAGMA gives its error message, with the condition attached as
+# "error" so callers can tell a busy file from a damaged one.
 pragma_lines <- function(con, pragma) {
-  out <- tryCatch(dbGetQuery(con, pragma)[[1]], error = function(e) conditionMessage(e))
+  out <- tryCatch(dbGetQuery(con, pragma)[[1]], error = function(e) e)
+  if (inherits(out, "error")) {
+    return(structure(conditionMessage(out), error = out))
+  }
   out <- unlist(strsplit(as.character(out), "\n", fixed = TRUE))
   out[nzchar(trimws(out)) & out != "*** in database main ***"]
 }
@@ -118,6 +131,11 @@ routine_check <- function(path) {
     qc <- if (is.character(con)) con else {
       on.exit(dbDisconnect(con))
       pragma_lines(con, "PRAGMA quick_check")
+    }
+    if (length(qc) == 1 && is_busy(qc)) {
+      # Not a verdict: the next open or run checks again.
+      log_event("DB", "Integrity check skipped, database in use", qc)
+      qc <- "ok"
     }
     problems <- c(problems, setdiff(qc, "ok"))
   }
@@ -342,8 +360,15 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
     candidate = NULL, after = NULL, retype = character(0), lost = list(),
     error = NULL
   )
+  busy <- function(msg) {
+    log_event("DB", "Integrity diagnosis could not run, database in use", msg)
+    d$kind <- "busy"
+    d$error <- msg
+    d
+  }
   con <- tryCatch(open_ro(db_path), error = function(e) e)
   if (inherits(con, "error")) {
+    if (is_busy(conditionMessage(con))) return(busy(conditionMessage(con)))
     d$error <- conditionMessage(con)
     d$kind <- "unreadable"
     return(d)
@@ -354,6 +379,7 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
     error = function(e) e
   )
   if (inherits(master, "error")) {
+    if (is_busy(conditionMessage(master))) return(busy(conditionMessage(master)))
     d$error <- paste("The schema itself cannot be read:", conditionMessage(master))
     d$kind <- "unreadable"
     return(d)
@@ -361,6 +387,7 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
 
   progress("Running the full integrity check ...")
   d$integrity <- pragma_lines(con, "PRAGMA integrity_check")
+  if (length(d$integrity) == 1 && is_busy(d$integrity)) return(busy(d$integrity))
   fk <- tryCatch(dbGetQuery(con, "PRAGMA foreign_key_check"), error = function(e) NULL)
   d$foreign_keys <- if (is.null(fk)) NA_integer_ else nrow(fk)
   damaged <- !identical(d$integrity, "ok") || isTRUE(d$header$truncated)
@@ -521,11 +548,17 @@ apply_repair <- function(d) {
     stop("The database changed since it was diagnosed. Run the diagnosis again.", call. = FALSE)
   }
   kept <- paste0(d$path, ".corrupt-", format(Sys.time(), "%Y%m%d-%H%M%S"))
-  for (suffix in c("-journal", "-wal", "-shm")) {
-    if (file.exists(paste0(d$path, suffix))) file.rename(paste0(d$path, suffix), paste0(kept, suffix))
-  }
   if (!file.rename(d$path, kept)) {
     stop("The damaged file could not be renamed; is it open in another program?", call. = FALSE)
+  }
+  # The journal goes with the file it belongs to: left behind, SQLite would
+  # replay it onto the repaired one.
+  for (suffix in c("-journal", "-wal", "-shm")) {
+    j <- paste0(d$path, suffix)
+    if (file.exists(j) && !file.rename(j, paste0(kept, suffix))) {
+      file.rename(kept, d$path)
+      stop("The damaged file's journal could not be moved; nothing was changed.", call. = FALSE)
+    }
   }
   if (!file.rename(d$candidate, d$path)) {
     file.rename(kept, d$path)
@@ -601,6 +634,10 @@ verdict <- function(d) {
     index = "Only indexes are damaged; rebuilding them repairs the database without losing data.",
     table = "Table data is damaged; the repair rebuilds the database from every row that reads cleanly.",
     orphans = "The file is intact, but some isolates have records without allele calls.",
-    unreadable = "The database cannot be read at all."
+    unreadable = "The database cannot be read at all.",
+    busy = paste(
+      "The check could not run: the database is in use (a typing run, an import or",
+      "another PhyloTrace session). Try again once it has finished."
+    )
   )
 }

@@ -1,9 +1,9 @@
 # app/view/database.R
 
 box::use(
-  shiny[NS, actionButton, icon, moduleServer, observeEvent, reactive],
+  shiny[NS, actionButton, icon, moduleServer, observe, observeEvent, reactive],
   bslib[page_sidebar, sidebar, navset_hidden, nav_panel, as_fill_carrier],
-  shinyjs[useShinyjs, addClass, removeClass],
+  shinyjs[useShinyjs, addClass, removeClass, toggleState],
 )
 box::use(
   app / logic / db_events,
@@ -140,6 +140,9 @@ server <- function(
 
     # The check itself lives in app/view/db_integrity.R, mounted by main.R.
     observeEvent(input$check_integrity, session$userData$check_db_integrity())
+    # Not during a typing run: the check's read lock would make pyMLST's
+    # commits fail.
+    observe(toggleState("check_integrity", condition = !isTRUE(typing_active())))
 
     # Reset module state when the user returns to the landing screen.
     observeEvent(session_reset(), select_browse(), ignoreInit = TRUE)

@@ -69,11 +69,46 @@ retype_list <- function(isolates) {
 }
 
 #' @export
-server <- function(id, leave) {
+# Kinds of diagnosis that mean the file is damaged. "orphans" (records without
+# allele calls) is offered a repair but leaves the database usable; "busy"
+# means the check could not run.
+BROKEN <- c("index", "table", "unreadable")
+
+#' @param leave Function returning to the start screen.
+#' @param busy Function, TRUE while a typing run writes to the database: the
+#'   full check would hold a read lock for minutes and make pyMLST's commits
+#'   fail, and a repair would swap the file under it.
+#' @param unsaved Function giving the unsaved work leaving would discard, one
+#'   line per item.
+#' @export
+server <- function(id, leave, busy = function() FALSE, unsaved = function() character(0)) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
     damaged <- reactiveVal(NULL)
     diag <- NULL
+
+    # Refuses while a typing run is under way; TRUE when it did.
+    refuse_while_busy <- function(what) {
+      if (!isTRUE(busy())) return(FALSE)
+      showNotification(
+        paste(what, "has to wait until the typing run has finished or been stopped."),
+        type = "warning",
+        duration = 8
+      )
+      TRUE
+    }
+
+    unsaved_note <- function() {
+      lost <- unsaved()
+      if (!length(lost)) return(NULL)
+      div(
+        class = "alert alert-warning p-2 small",
+        icon("triangle-exclamation"),
+        " Returning to the start screen discards: ",
+        paste(lost, collapse = "; "),
+        "."
+      )
+    }
 
     damaged_modal <- function(reason) {
       modalDialog(
@@ -87,6 +122,7 @@ server <- function(id, leave) {
           "Diagnose it to see what is damaged, which isolates are affected and whether",
           "it can be repaired. Nothing is changed until you confirm a repair."
         ),
+        unsaved_note(),
         easyClose = FALSE,
         footer = tagList(
           actionButton(ns("leave"), "Back to Start Screen"),
@@ -96,7 +132,7 @@ server <- function(id, leave) {
     }
 
     report_modal <- function(d) {
-      broken <- !is.null(damaged()) || d$kind != "ok"
+      broken <- !is.null(damaged()) || d$kind %in% BROKEN
       objects <- d$objects
       modalDialog(
         title = tagList(icon(if (broken) "triangle-exclamation" else "circle-check"), " Database integrity"),
@@ -131,7 +167,7 @@ server <- function(id, leave) {
     })
 
     run_diagnosis <- function(path) {
-      if (!is.null(isolate(job()))) return()
+      if (!is.null(isolate(job())) || refuse_while_busy("The integrity check")) return()
       removeModal()
       if (!is.null(diag)) db_integrity$discard_candidate(diag)
       diag <<- NULL
@@ -163,7 +199,7 @@ server <- function(id, leave) {
       waiter$hide()
       d <- db_integrity$diagnosis_result(j)
       diag <<- d
-      if (d$kind != "ok" && is.null(damaged())) {
+      if (d$kind %in% BROKEN && is.null(damaged())) {
         flag(c(db_integrity$verdict(d), head(d$integrity, 5)), show = FALSE)
       }
       showModal(report_modal(d))
@@ -201,7 +237,7 @@ server <- function(id, leave) {
 
     observeEvent(input$repair, {
       d <- diag
-      if (is.null(d$candidate)) return()
+      if (is.null(d$candidate) || refuse_while_busy("The repair")) return()
       kept <- paste0(basename(d$path), ".corrupt-<date-time>")
       showModal(modalDialog(
         title = "Repair the database?",
@@ -217,6 +253,8 @@ server <- function(id, leave) {
         } else {
           tags$p("No isolate is lost.")
         },
+        tags$p("PhyloTrace then returns to the start screen, where you open the database again."),
+        unsaved_note(),
         easyClose = FALSE,
         footer = tagList(
           actionButton(ns("back_to_report"), "Cancel"),
@@ -229,7 +267,7 @@ server <- function(id, leave) {
 
     observeEvent(input$confirm_repair, {
       d <- diag
-      if (is.null(d$candidate)) return()
+      if (is.null(d$candidate) || refuse_while_busy("The repair")) return()
       kept <- tryCatch(db_integrity$apply_repair(d), error = function(e) e)
       if (inherits(kept, "error")) {
         log_event("DB", "Repair failed", conditionMessage(kept))
