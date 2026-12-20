@@ -27,7 +27,7 @@ box::use(
 
 box::use(
   app / logic / custom_fields,
-  app / logic / database_functions[metadata_columns, normalize_geo_values],
+  app / logic / database_functions[metadata_columns],
   app / logic / db_connect[connect],
   app / logic / db_sources[SOURCE_COL],
   app / logic / field_labels[
@@ -37,6 +37,7 @@ box::use(
     MLST_COL_PREFIX
   ],
   app / logic / field_types[FIXED_FIELD_TYPES, TYPE_LABELS],
+  app / logic / geo[match_state],
   app / logic / logging[log_event],
   app / logic / profile_io[read_text_lines, unguard_cells],
   app / logic / pymlst[existing_strains],
@@ -938,6 +939,26 @@ apply_import <- function(db_path, rows, plan) {
         counts$filled <- counts$filled + sum(write & empty)
         counts$overwritten <- counts$overwritten + sum(write & !empty)
       }
+      # A state is read against its row's country, which the per-value check
+      # cannot see, so imported states are normalised once both are written:
+      # "NY" in a USA row is stored as "New York".
+      if (all(c("geo_loc_name_state_province", "geo_loc_name_country") %in% meta_cols)) {
+        st <- dbGetQuery(
+          con,
+          "SELECT DISTINCT geo_loc_name_state_province AS v, geo_loc_name_country AS c
+             FROM metadata WHERE geo_loc_name_state_province IS NOT NULL"
+        )
+        canon <- match_state(st$v, st$c)
+        change <- !is.na(canon) & canon != st$v
+        if (any(change)) {
+          dbExecute(
+            con,
+            "UPDATE metadata SET geo_loc_name_state_province = ?
+              WHERE geo_loc_name_state_province = ? AND geo_loc_name_country = ?",
+            params = list(canon[change], st$v[change], st$c[change])
+          )
+        }
+      }
       dbCommit(con)
     },
     error = function(e) {
@@ -945,12 +966,6 @@ apply_import <- function(db_path, rows, plan) {
       stop(e)
     }
   )
-  # Imported countries, states and coordinates get the same canonical form
-  # as on database load; a state is read against its row's country, which a
-  # per-value check cannot see.
-  if (counts$metadata) {
-    normalize_geo_values(con)
-  }
 
   log_event(
     "DB",
