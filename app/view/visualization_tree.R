@@ -1742,6 +1742,11 @@ server <- function(
       )
     })
 
+    # Set by a restore and spent by the next Generate, which then keeps the
+    # saved layout instead of choosing and fitting one (as the AMR engine's
+    # keep_layout).
+    keep_layout <- FALSE
+
     # Which layout the fit last ran for, so a switch can be told from the other
     # things that trigger one.
     fitted_layout <- shiny$reactiveVal(NULL)
@@ -2300,6 +2305,8 @@ server <- function(
         if (!isTRUE(generated()) && !isTRUE((generate() %||% 0L) > 0L)) {
           return()
         }
+        keep <- keep_layout
+        keep_layout <<- FALSE
 
         # Populate the metadata-backed selects (no heavy compute here; the tree is
         # computed lazily by its output so the waiter can cover it).
@@ -2336,7 +2343,21 @@ server <- function(
           # overlay and the UI hold never comes — end both now.
           end_plot_loading()
         }
-        if (!is.null(tree)) {
+        if (!is.null(tree) && keep) {
+          # The Generate redrawing a reopened plot keeps the layout it was saved
+          # with: choosing and fitting again would throw the restored values
+          # away (a circular tree came back rectangular). Only the branch-mode
+          # picker's choices still need narrowing to this tree.
+          fitted_layout(shiny$isolate(fitted$nj_layout))
+          updateVirtualSelect(
+            inputId = "nj_branch_lengths",
+            choices = branch_length_choices(
+              tree_plot$tree_has_long_branches(tree)
+            ),
+            selected = shiny$isolate(fitted$nj_branch_lengths),
+            session = session
+          )
+        } else if (!is.null(tree)) {
           refit_layout(tree, notify = TRUE, choose = TRUE)
         }
 
@@ -3487,6 +3508,8 @@ server <- function(
       # Same catalogue a reset applies, holding saved values instead of the
       # coded ones.
       apply_controls(session, vals, TREE_CONTROLS)
+      # A snapshot from before the layout was saved has nothing to keep.
+      keep_layout <<- !is.null(vals$nj_layout)
       # Whether the saved aspect was the fit's, so the reopened figure widens
       # its columns exactly as the saved one did.
       fit_aspect(vals$.fit_aspect)

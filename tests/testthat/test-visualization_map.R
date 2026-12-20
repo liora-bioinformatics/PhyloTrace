@@ -8,6 +8,7 @@ box::use(
     expect_false,
     expect_identical,
     expect_length,
+    expect_lt,
     expect_match,
     expect_null,
     expect_setequal,
@@ -300,6 +301,35 @@ test_that("charts give isolates missing the value a grey slice", {
   text <- widget_text(m)
   expect_match(text, "Missing", fixed = TRUE)
   expect_match(text, impl$NA_COLOR, fixed = TRUE)
+})
+
+test_that("a chart's popup lists only the values there, most common first", {
+  # PHYL-135: the package's own popup listed every value of the variable,
+  # zeros included, and a long list outgrew the map.
+  o <- list(
+    chart_type = "pie",
+    chart_size = 40,
+    chart_opacity = 1,
+    chart_cluster = FALSE,
+    region_fixed_scale = FALSE,
+    legend = FALSE,
+    layer = list(field = "specimen", palette = "Set1", continuous = FALSE)
+  )
+  coords <- coords_fixture()
+  coords$specimen <- c("Urine", "Blood", "Urine", "Urine", "Blood", "Sputum")
+  m <- impl$build_charts(leaflet(), coords, o)
+  call <- Filter(function(cl) identical(cl$method, "addMinicharts"), m$x$calls)[[1]]
+  popups <- unlist(call$args[[7]]$html)
+  germany <- popups[grepl("Germany", popups)]
+  expect_length(germany, 1L)
+  # ISO-1, 3, 5: Urine, Urine, Blood; no Sputum there.
+  expect_match(germany, "3 isolates", fixed = TRUE)
+  expect_false(grepl("Sputum", germany))
+  expect_lt(regexpr("Urine", germany), regexpr("Blood", germany))
+  expect_identical(
+    call$args[[length(call$args)]]$maxHeight,
+    impl$CHART_POPUP_MAX_PX
+  )
 })
 
 test_that("chart colours match the same field's marker colours, category for category", {
@@ -1432,4 +1462,61 @@ test_that("the OpenStreetMap basemap credits its contributors", {
   m <- impl$build_map(NULL, o)
   expect_match(widget_text(m), "OpenStreetMap</a> contributors", fixed = TRUE)
   expect_false(identical(m$x$options$attributionControl, FALSE))
+})
+
+test_that("a reopened map keeps its date range, heat maximum and view", {
+  # Generate fits the date range and heat maximum to the data and frames the
+  # view on it; the Generate that redraws a reopened plot keeps the saved ones
+  # (PHYL-136), and the next Generate fits again.
+  db <- file.path(local_tempdir(), "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B")))
+  meta <- data.frame(
+    isolate = c("A", "B", "C"),
+    sample_collection_date = c("2026-01-14", "2026-02-18", "2026-03-03"),
+    geo_loc_name_country = c("Germany", "Germany", "France"),
+    geo_loc_coordinates = c("52.5, 13.4", "48.1, 11.6", "48.857, 2.352"),
+    stringsAsFactors = FALSE
+  )
+  generate <- reactiveVal(NULL)
+
+  testServer(
+    visualization_map$server,
+    args = list(
+      db_path = reactive(db),
+      viz_metadata = reactive(meta),
+      generate = generate,
+      plot_type = reactive("Map")
+    ),
+    {
+      settle(session)
+      sent <- record_input_messages(session)
+      restore(list(
+        map_daterange = c("2026-02-01", "2026-02-28"),
+        map_heat_max = 7,
+        map_zoom = 9,
+        map_center = list(lng = 11.6, lat = 48.1)
+      ))
+      generate(1L)
+      settle(session)
+
+      # A slider's update travels as text; a Date one in epoch milliseconds.
+      heat <- function() as.numeric(sent()[["map_heat_max"]]$value)
+      dr <- sent()[["map_daterange"]]$value
+      expect_equal(
+        as.numeric(unlist(dr)),
+        as.numeric(as.Date(c("2026-02-01", "2026-02-28"))) * 86400000
+      )
+      expect_equal(heat(), 7)
+      # Plain state: read where restore() wrote it, not the test's copy.
+      view <- function() get("restored_view", environment(restore))
+      expect_identical(view(), list(lng = 11.6, lat = 48.1, zoom = 9))
+      expect_false(pending_fit())
+
+      generate(2L)
+      settle(session)
+      expect_null(view())
+      expect_true(pending_fit())
+      expect_equal(heat(), as.numeric(max(table(map_coords()$place))))
+    }
+  )
 })

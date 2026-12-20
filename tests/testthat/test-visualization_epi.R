@@ -1564,3 +1564,40 @@ test_that("a curve refused for an empty date axis draws once a dated one is pick
     }
   )
 })
+
+test_that("a reopened curve keeps its aspect ratio and date window", {
+  # The Generate that redraws a reopened plot must not put the aspect back on
+  # the fit, nor rewind the window to the whole span (PHYL-136).
+  generate <- reactiveVal(0L)
+  testServer(
+    visualization_epi$server,
+    args = list(
+      viz_metadata = reactive(meta_fixture()),
+      generate = generate,
+      plot_type = reactiveVal("Epi")
+    ),
+    {
+      set_default_inputs(session)
+      session$flushReact()
+
+      restore(list(
+        epi_aspect_ratio = 2.2,
+        epi_daterange = c("2026-02-02", "2026-02-08")
+      ))
+      generate(1L)
+      settle(session)
+
+      expect_false(aspect_follows_fit())
+      expect_equal(aspect_mirror(), 2.2)
+      bins <- epi_bins()
+      expect_identical(length(bins), 2L)
+      # Only the second of the two weeks.
+      expect_identical(win_start_idx(), 2L)
+      expect_identical(win_end_idx(), 2L)
+
+      generate(2L)
+      settle(session)
+      expect_true(aspect_follows_fit())
+    }
+  )
+})

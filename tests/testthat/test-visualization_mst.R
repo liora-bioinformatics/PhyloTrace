@@ -861,3 +861,37 @@ test_that("the rendered status reads off the drawn network and the matrix", {
     expect_match(html, "alleles", fixed = TRUE)
   })
 })
+
+test_that("a reopened network keeps its saved geometry on its redraw", {
+  # The Generate that redraws a reopened plot must not refit the geometry the
+  # plot was saved with (PHYL-136); the next one does.
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  generate <- reactiveVal(0L)
+  saved <- list(
+    mst_show_label = FALSE,
+    mst_show_edge_label = FALSE,
+    mst_length_mode = "uniform",
+    mst_node_label_fontsize = 31,
+    mst_edge_font_size = 33,
+    mst_edge_length_scale = 41,
+    mst_rotation = 90,
+    mst_cluster_width = 29,
+    mst_cluster_label_size = 37
+  )
+  testServer(visualization_mst$server, args = args_for(db, generate), {
+    set_mst_inputs(session)
+    session$flushReact()
+
+    restore(saved)
+    generate(1L)
+    settle(session)
+    for (id in names(saved)) {
+      expect_equal(fitted[[id]], saved[[id]], label = id)
+    }
+
+    generate(2L)
+    settle(session)
+    expect_true(fitted$mst_show_label)
+  })
+})

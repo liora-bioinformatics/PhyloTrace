@@ -2267,8 +2267,20 @@ server <- function(
       applied_selection(snap$selection)
       generated_once(TRUE)
 
+      # A failed restore still draws the plot, from whatever it got to; but
+      # the reader is told the settings may not be the saved ones.
       if (!is.null(eng$restore)) {
-        try(eng$restore(snap$engine), silent = TRUE)
+        tryCatch(eng$restore(snap$engine), error = function(e) {
+          message("Plot restore failed: ", conditionMessage(e))
+          showNotification(
+            paste(
+              "Some saved settings of this plot could not be restored:",
+              conditionMessage(e)
+            ),
+            type = "warning",
+            duration = 10
+          )
+        })
       }
 
       # Booked as already-saved when the click below lands; see restore_pending.

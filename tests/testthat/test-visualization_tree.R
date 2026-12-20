@@ -2061,3 +2061,51 @@ test_that("the rendered status names the tips and the isolate left out", {
     }
   )
 })
+
+# --- Reopening a saved tree -------------------------------------------------
+
+test_that("a reopened tree keeps its saved layout on its redraw", {
+  # Generate chooses the layout from the tree's shape and fits the sliders to
+  # it; the Generate that redraws a reopened plot must not, or a tree saved
+  # circular comes back rectangular (PHYL-136). The next Generate fits again.
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  generate <- reactiveVal(0L)
+  meta <- data.frame(isolate = c("A", "B", "C", "D"), stringsAsFactors = FALSE)
+  saved <- list(
+    nj_layout = "circular",
+    nj_branch_lengths = "cladogram",
+    nj_aspect_ratio = 1.7,
+    nj_tiplab_size = 9.5,
+    nj_branch_size = 2.5,
+    nj_tippoint_size = 7.5,
+    nj_open_angle = 40,
+    nj_tiplab_show = FALSE
+  )
+
+  testServer(
+    visualization_tree$server,
+    args = list(
+      db_path = reactive(db),
+      viz_metadata = reactive(meta),
+      selected_isolates = reactiveVal(c("A", "B", "C", "D")),
+      generate = generate,
+      plot_type = reactiveVal("Tree")
+    ),
+    {
+      set_tree_inputs(session)
+      session$flushReact()
+
+      restore(saved)
+      generate(1L)
+      settle(session)
+      for (id in names(saved)) {
+        expect_equal(isolate(fitted[[id]]), saved[[id]], label = id)
+      }
+
+      generate(2L)
+      settle(session)
+      expect_false(isTRUE(all.equal(isolate(fitted$nj_tiplab_size), 9.5)))
+    }
+  )
+})

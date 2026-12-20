@@ -17,10 +17,8 @@
  * the scroll position agree.
  */
 
-var bound = new WeakSet();
-
 function refresh(instance) {
-  if (!instance || !instance.$optionsContainer) return;
+  if (!instance.$optionsContainer) return;
   instance.$optionsContainer.scrollTop = 0;
   // The popup sizes its window from the viewport rather than from the
   // `optionsCount` prop, so this is also what corrects a box opened at one
@@ -31,47 +29,34 @@ function refresh(instance) {
 
 /**
  * Puts the cursor in the popup's search field, so typing searches at once
- * without a click into the field first. preventScroll keeps the page behind
- * the popup where it is.
+ * without a click into the field first. virtual-select does this itself for an
+ * inline dropbox but skips it for a popup. A select without search has no
+ * search input and keeps its own focus handling. preventScroll keeps the page
+ * behind the popup where it is.
  */
 function focusSearch(instance) {
-  var search = instance && instance.$searchInput;
+  var search = instance.$searchInput;
   if (search && typeof search.focus === "function") {
     search.focus({ preventScroll: true });
   }
 }
 
-function bind(container) {
-  if (bound.has(container) || !container.virtualSelect) return;
-
-  bound.add(container);
-  // Custom events do not bubble; attach directly to individual instance containers.
-  container.addEventListener("afterOpen", function () {
+// virtual-select dispatches afterOpen without bubbling, but a capture listener
+// on the document still sees it, for every select, including ones renderUI
+// creates later. Binding per container instead missed those: the scan ran on
+// shiny:value, before their input binding had initialised them.
+document.addEventListener(
+  "afterOpen",
+  function (event) {
+    var container = event.target;
+    var instance = container && container.virtualSelect;
+    if (!instance || !instance.showAsPopup) return;
     // After the frame the popup is laid out in — measuring it before that
-    // reads the closed box's height. The instance is looked up now, not when
-    // the listener was attached: a picker re-initialised on the same element
-    // has a new one.
+    // reads the closed box's height.
     requestAnimationFrame(function () {
-      var instance = container.virtualSelect;
       refresh(instance);
       focusSearch(instance);
     });
-  });
-}
-
-function scan() {
-  document.querySelectorAll(".virtual-select").forEach(function (container) {
-    var wrapper = container.querySelector(".vscomp-wrapper");
-    if (wrapper && wrapper.classList.contains("show-as-popup")) bind(container);
-  });
-}
-
-// Rescan DOM on Shiny reactive updates, Bootstrap modal displays, and page load.
-$(document).on("shiny:value", function () {
-  setTimeout(scan, 0);
-});
-$(document).on("shown.bs.modal", function () {
-  setTimeout(scan, 0);
-});
-document.addEventListener("DOMContentLoaded", scan);
-scan();
+  },
+  true
+);
