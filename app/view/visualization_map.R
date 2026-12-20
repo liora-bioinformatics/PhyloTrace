@@ -2040,7 +2040,9 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
     popup = popupArgs(html = chart_popups(tab, cats)),
     # A long list scrolls inside the popup instead of growing it past the map,
     # which also kept Leaflet's auto-pan from throwing the view off the chart.
-    popupOptions = leaflet$popupOptions(maxHeight = CHART_POPUP_MAX_PX),
+    popupOptions = leaflet$popupOptions(
+      maxHeight = CHART_POPUP_MAX_PX, minWidth = 160
+    ),
     # minicharts draws a legend of its own, but it takes no title and ignores
     # the shared Legend tab's styling, so this mode's legend always read as a
     # different object from every other mode's. It is switched off in favour
@@ -2096,7 +2098,7 @@ chart_popups <- function(tab, cats) {
     paste0(
       "<b>", htmlEscape(tab$title[[i]]), "</b><br>",
       sum(n), if (sum(n) == 1) " isolate" else " isolates",
-      "<table style=\"margin-top:4px\">", rows, "</table>"
+      "<table style=\"margin-top:4px;white-space:nowrap\">", rows, "</table>"
     )
   }, character(1))
 }
