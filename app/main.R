@@ -320,7 +320,9 @@ server <- function(id) {
     # module and one modal offers diagnosis and repair.
     INTEGRITY <- integrity_view$server(
       "db_integrity",
-      leave = function() return_to_start()
+      leave = function() return_to_start(),
+      busy = function() isTRUE(isolate(TYPING_vals$typing_active())),
+      unsaved = function() isolate(unsaved_work())
     )
     session$userData$flag_db_damage <- INTEGRITY$flag
     session$userData$check_db_integrity <- INTEGRITY$check

@@ -1,9 +1,9 @@
 # app/view/database.R
 
 box::use(
-  shiny[NS, moduleServer, observeEvent, reactive],
+  shiny[NS, actionButton, icon, moduleServer, observe, observeEvent, reactive],
   bslib[page_sidebar, sidebar, navset_hidden, nav_panel, as_fill_carrier],
-  shinyjs[useShinyjs, addClass, removeClass],
+  shinyjs[useShinyjs, addClass, removeClass, toggleState],
 )
 box::use(
   app / logic / db_events,
@@ -72,7 +72,18 @@ ui <- function(id) {
     fillable = TRUE,
     sidebar = sidebar(
       title = "Database Browser",
-      sidebar_menu(ns, db_menu)
+      sidebar_menu(ns, db_menu),
+      # Pinned to the bottom of the sidebar (.sidebar-bottom in main.scss).
+      actionButton(
+        ns("check_integrity"),
+        "Check Database Integrity",
+        icon = icon("stethoscope"),
+        class = "btn-sm sidebar-bottom",
+        title = paste(
+          "Runs SQLite's full integrity check and compares the isolates of",
+          "every table. Takes minutes on a large database; can be cancelled."
+        )
+      )
     ),
     # Hidden tabset: one panel per interface, swapped via nav_select(). Each
     # panel hosts its module's UI under the module's own namespace.
@@ -126,6 +137,12 @@ server <- function(
       addClass(paste0("menu_", value), "active")
     }
     select_browse <- function() select_page("browse_entries")
+
+    # The check itself lives in app/view/db_integrity.R, mounted by main.R.
+    observeEvent(input$check_integrity, session$userData$check_db_integrity())
+    # Not during a typing run: the check's read lock would make pyMLST's
+    # commits fail.
+    observe(toggleState("check_integrity", condition = !isTRUE(typing_active())))
 
     # Reset module state when the user returns to the landing screen.
     observeEvent(session_reset(), select_browse(), ignoreInit = TRUE)
