@@ -408,8 +408,8 @@ empty_geocode_status <- function() {
 # Unmapped isolates have no advisory line of their own (the headline counts
 # them) but are listed in the table too.
 GEO_PROBLEM_KINDS <- c(
-  "not_found", "postcode_fallback", "unknown_country", "bad_coords", "swapped", "outside",
-  "admin1_uncounted"
+  "not_found", "state_no_country", "postcode_fallback", "unknown_country", "bad_coords",
+  "swapped", "outside", "admin1_uncounted"
 )
 
 # Problem rows for one kind: the isolate, the field and the value as entered.
@@ -492,6 +492,14 @@ geo_advisories <- function(s, details_id = NULL) {
   }
   lines <- Filter(Negate(is.null), list(
     line(
+      "state_no_country",
+      " %d isolate(s) with a state/province but no country",
+      paste(
+        "Not mapped: a state or its abbreviation alone is ambiguous (WA is",
+        "Washington or Western Australia). Add their country."
+      )
+    ),
+    line(
       "postcode_fallback",
       " %d isolate(s) placed at city level",
       paste(
@@ -559,6 +567,7 @@ geo_advisories <- function(s, details_id = NULL) {
 GEO_PROBLEM_LABELS <- c(
   not_found = "Place not found, not mapped",
   postcode_fallback = "Postcode not found, placed at city level",
+  state_no_country = "State/province without a country, not mapped",
   unknown_country = "Unrecognised country",
   bad_coords = "Unreadable coordinates",
   swapped = "Latitude and longitude swapped",
@@ -625,8 +634,11 @@ build_place_strings <- function(meta, postcode = TRUE) {
   if (postcode) {
     city <- trimws(paste(col("geo_loc_name_postal_code"), city))
   }
-  state <- col("geo_loc_name_state_province")
   country <- col("geo_loc_name_country")
+  # A state alone is a guess for the geocoder: "WA" comes back as Western
+  # Australia, "IL" as Israel. Without a country it is left out, and
+  # build_map_coords() reports the isolates it leaves with no place.
+  state <- ifelse(nzchar(country), col("geo_loc_name_state_province"), "")
   vapply(
     seq_len(nrow(meta)),
     function(i) {
@@ -997,7 +1009,11 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
   df$longitude <- explicit$longitude
   bad <- nzchar(explicit$problem)
   status$n_bad_coords <- sum(bad)
+  state <- trimws(col_or_na("geo_loc_name_state_province"))
+  stateless <- !nzchar(df$place) & !is.na(state) & nzchar(state) &
+    is.na(explicit$latitude)
   status$problems <- rbind(
+    geo_problems("state_no_country", df$isolate[stateless], "State / Province", state[stateless]),
     geo_problems("unknown_country", df$isolate[unknown], "Country", country[unknown]),
     geo_problems("bad_coords", df$isolate[bad], "Coordinates", raw_coords[bad])
   )
