@@ -8,6 +8,7 @@ box::use(
   shiny[getDefaultReactiveDomain, req, showNotification],
 )
 box::use(
+  app / logic / db_integrity[is_corruption],
   app / logic / logging[log_event],
 )
 
@@ -52,7 +53,13 @@ db_failure_reason <- function(e) {
 report_db_failure <- function(action, e) {
   reason <- db_failure_reason(e)
   log_event("DB", paste(action, "failed"), conditionMessage(e))
-  if (!is.null(getDefaultReactiveDomain())) {
+  session <- getDefaultReactiveDomain()
+  # A damaged file is not this action's failure but the database's: one modal
+  # for the whole app (app/view/db_integrity.R) instead of a notice per view.
+  flag <- if (!is.null(session)) session$userData$flag_db_damage
+  if (is_corruption(conditionMessage(e)) && is.function(flag)) {
+    flag(sprintf("%s failed: %s", action, conditionMessage(e)))
+  } else if (!is.null(session)) {
     showNotification(
       paste0(action, " failed: ", reason),
       id = paste0("db-failure-", gsub("[^a-z0-9]+", "-", tolower(action))),

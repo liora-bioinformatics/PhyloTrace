@@ -1,0 +1,497 @@
+# app/logic/db_integrity.R
+#
+# What the app does once a database *is* damaged (PHYL-124/PHYL-125): notice it
+# (`routine_check()`, `is_corruption()`), say what is broken and which isolates
+# it costs (`diagnose()`), and - only when the user confirms - put a repaired
+# file in its place (`apply_repair()`), keeping the damaged one beside it.
+#
+# Every step works on the original read-only or on a candidate file next to it;
+# the original is never written. The candidate is built by `diagnose()`, so the
+# report the user confirms is the report of the exact file that gets swapped in.
+
+box::use(
+  DBI[dbAppendTable, dbClearResult, dbConnect, dbDisconnect, dbExecute, dbFetch, dbGetQuery, dbListTables, dbSendQuery],
+  RSQLite[SQLite, SQLITE_RO],
+  utils[capture.output, head],
+)
+box::use(
+  app / logic / logging[log_event, logdir],
+)
+
+# The isolate-keyed tables, each with its isolate column. `mlst` is the one that
+# decides whether an isolate exists: the rest describe isolates it holds.
+ISOLATE_TABLES <- c(
+  metadata = "isolate",
+  genome_hashes = "isolate",
+  typing_provenance = "isolate",
+  amr_results = "isolate",
+  amr_summary = "isolate",
+  classical_mlst = "isolate",
+  phylotrace_custom_values = "isolate"
+)
+
+#' Largest file the routine check runs `PRAGMA quick_check` on, in bytes.
+#'
+#' quick_check reads every page: 0.6 s for a 115 MB database, 100 s for 2 GB
+#' cold. Above this only the instant header check runs on open and after a
+#' run; corruption there still surfaces through `is_corruption()` on the first
+#' query that hits it, and the full check is one click away in Diagnostics.
+#' ponytail: size cap, a background check if large databases need it on open.
+#'
+#' @export
+QUICK_CHECK_MAX_BYTES <- 256 * 1024^2
+
+#' Tell Whether a Database Error Means the File Is Damaged
+#'
+#' @param msg Character error message.
+#' @return Logical scalar.
+#' @export
+is_corruption <- function(msg) {
+  grepl(
+    "malformed|disk I/O error|file is not a database|SQLITE_CORRUPT|database corruption",
+    paste(msg, collapse = " "),
+    ignore.case = TRUE
+  )
+}
+
+open_ro <- function(path) {
+  con <- dbConnect(SQLite(), path, flags = SQLITE_RO, synchronous = NULL)
+  dbExecute(con, "PRAGMA busy_timeout = 5000")
+  con
+}
+
+# Lines of a check PRAGMA: "ok" or one message per problem. SQLite hands
+# several back in one row separated by newlines, so they are split here.
+pragma_lines <- function(con, pragma) {
+  out <- tryCatch(dbGetQuery(con, pragma)[[1]], error = function(e) conditionMessage(e))
+  out <- unlist(strsplit(as.character(out), "\n", fixed = TRUE))
+  out[nzchar(trimws(out)) & out != "*** in database main ***"]
+}
+
+#' Compare the Header's Page Count With the File Size
+#'
+#' A commit torn off midway leaves a file shorter than its header says. The
+#' header count is only trusted when its "valid-for" counter matches the change
+#' counter (bytes 92 and 24); otherwise SQLite itself ignores it.
+#'
+#' @param path Database file.
+#' @return A list with `page_size`, `header_pages`, `file_pages`, `valid`
+#'   (header count trustworthy) and `truncated` (file shorter than the header).
+#' @export
+header_check <- function(path) {
+  size <- file.size(path)
+  h <- readBin(path, "raw", 100L)
+  out <- list(page_size = NA_integer_, header_pages = NA_real_, file_pages = NA_real_,
+    valid = FALSE, truncated = FALSE, bytes = size)
+  if (length(h) < 100L || rawToChar(h[1:15]) != "SQLite format 3") {
+    return(out)
+  }
+  be <- function(b) sum(as.numeric(b) * 256^(rev(seq_along(b)) - 1))
+  ps <- be(h[17:18])
+  if (ps == 1) ps <- 65536
+  out$page_size <- ps
+  out$header_pages <- be(h[29:32])
+  out$file_pages <- size / ps
+  out$valid <- out$header_pages > 0 && be(h[25:28]) == be(h[93:96])
+  out$truncated <- out$valid && out$file_pages < out$header_pages
+  out
+}
+
+#' Cheap Check Run on Open and After Every Typing Run or Import
+#'
+#' The header check always; `PRAGMA quick_check` when the file is at most
+#' [QUICK_CHECK_MAX_BYTES].
+#'
+#' @param path Database file.
+#' @return Character vector of problems, empty when none were found.
+#' @export
+routine_check <- function(path) {
+  hc <- header_check(path)
+  problems <- if (isTRUE(hc$truncated)) {
+    sprintf(
+      "The file holds %s pages but its header records %s: a write was cut off.",
+      format(hc$file_pages, big.mark = ","), format(hc$header_pages, big.mark = ",")
+    )
+  }
+  if (isTRUE(hc$bytes <= QUICK_CHECK_MAX_BYTES)) {
+    con <- tryCatch(open_ro(path), error = function(e) conditionMessage(e))
+    qc <- if (is.character(con)) con else {
+      on.exit(dbDisconnect(con))
+      pragma_lines(con, "PRAGMA quick_check")
+    }
+    problems <- c(problems, setdiff(qc, "ok"))
+  }
+  if (length(problems)) {
+    log_event("DB", "Integrity check failed", paste(head(problems, 5), collapse = " / "))
+  }
+  problems
+}
+
+# Which schema objects the integrity messages name: "Tree N" is the root page
+# of a b-tree, and index cross-checks name the index outright.
+damaged_objects <- function(lines, master) {
+  roots <- as.integer(sub("^.*?Tree ([0-9]+).*$", "\\1", grep("Tree [0-9]+", lines, value = TRUE), perl = TRUE))
+  named <- sub("^.* index ([^ ]+).*$", "\\1", grep(" index [^ ]+", lines, value = TRUE))
+  master[master$rootpage %in% roots | master$name %in% named, c("type", "name", "tbl_name"), drop = FALSE]
+}
+
+# Isolates per isolate-keyed table, or the error that kept a table unread.
+isolate_sets <- function(con) {
+  tables <- dbListTables(con)
+  read <- function(sql) tryCatch(unique(dbGetQuery(con, sql)[[1]]), error = function(e) e)
+  sets <- list(mlst = read("SELECT DISTINCT souche FROM mlst WHERE souche <> 'ref'"))
+  for (t in intersect(names(ISOLATE_TABLES), tables)) {
+    sets[[t]] <- read(sprintf('SELECT DISTINCT "%s" FROM "%s"', ISOLATE_TABLES[[t]], t))
+  }
+  sets
+}
+
+count_table <- function(sets) {
+  data.frame(
+    table = names(sets),
+    isolates = vapply(sets, function(s) if (inherits(s, "error")) NA_integer_ else length(s), 1L),
+    note = vapply(sets, function(s) if (inherits(s, "error")) conditionMessage(s) else "", ""),
+    row.names = NULL
+  )
+}
+
+# Isolates a table describes that `mlst` holds no allele call for.
+orphans_of <- function(sets) {
+  if (inherits(sets$mlst, "error")) return(character(0))
+  others <- Filter(Negate(function(s) inherits(s, "error")), sets[names(sets) != "mlst"])
+  sort(setdiff(unique(unlist(others)), sets$mlst))
+}
+
+# Copies every row of `table` that reads cleanly, by rowid range. A range that
+# fails is halved until the unreadable rows are isolated, so one bad page costs
+# its own rows rather than everything after it.
+copy_rows <- function(src, dst, table) {
+  q <- sprintf('SELECT * FROM "%s" WHERE rowid BETWEEN ? AND ?', table)
+  bounds <- tryCatch(
+    dbGetQuery(src, sprintf('SELECT min(rowid) AS lo, max(rowid) AS hi FROM "%s"', table)),
+    error = function(e) NULL
+  )
+  lost <- 0
+  if (is.null(bounds)) {
+    # The b-tree's edges are unreadable: keep what a plain scan returns before
+    # it hits the damage.
+    res <- dbSendQuery(src, sprintf('SELECT * FROM "%s"', table))
+    on.exit(tryCatch(dbClearResult(res), error = function(e) NULL))
+    repeat {
+      chunk <- tryCatch(dbFetch(res, n = 10000), error = function(e) NULL)
+      if (is.null(chunk) || !nrow(chunk)) break
+      dbAppendTable(dst, table, chunk)
+    }
+    return(list(lost = NA, partial = TRUE))
+  }
+  if (is.na(bounds$lo)) return(list(lost = 0, partial = FALSE))
+  # Windows keep a huge table (a large `sequences`) out of memory as a whole.
+  starts <- seq(bounds$lo, bounds$hi, by = 50000)
+  pending <- lapply(starts, function(a) c(a, min(a + 49999, bounds$hi)))
+  while (length(pending)) {
+    r <- pending[[1]]
+    pending <- pending[-1]
+    rows <- tryCatch(dbGetQuery(src, q, params = list(r[1], r[2])), error = function(e) NULL)
+    if (!is.null(rows)) {
+      if (nrow(rows)) dbAppendTable(dst, table, rows)
+    } else if (r[1] == r[2]) {
+      lost <- lost + 1
+    } else {
+      mid <- floor((r[1] + r[2]) / 2)
+      pending <- c(list(c(r[1], mid), c(mid + 1, r[2])), pending)
+    }
+  }
+  list(lost = lost, partial = lost > 0)
+}
+
+# Allele rows per isolate as an index on `mlst` remembers them, or NULL when no
+# index can be read. Compared with the rows recovered from the table, it names
+# the isolates that lost allele calls with a damaged table page.
+indexed_counts <- function(con, master) {
+  idx <- master$name[master$type == "index" & master$tbl_name == "mlst" & grepl("souche", master$sql)]
+  for (i in idx) {
+    n <- tryCatch(
+      dbGetQuery(con, sprintf('SELECT souche, count(*) AS n FROM mlst INDEXED BY "%s" GROUP BY souche', i)),
+      error = function(e) NULL
+    )
+    if (!is.null(n)) return(n)
+  }
+  NULL
+}
+
+# A new database from every row of `src` that reads cleanly, schema included.
+rebuild <- function(src, dst_path, master) {
+  dst <- dbConnect(SQLite(), dst_path, synchronous = "off")
+  on.exit(dbDisconnect(dst))
+  dbExecute(dst, sprintf("PRAGMA user_version = %d", dbGetQuery(src, "PRAGMA user_version")[[1]]))
+  user <- master[!grepl("^sqlite_", master$name) & !is.na(master$sql), ]
+  tables <- user$name[user$type == "table"]
+  for (sql in user$sql[user$type == "table"]) dbExecute(dst, sql)
+  dbExecute(dst, "BEGIN")
+  lost <- list()
+  for (t in tables) {
+    r <- copy_rows(src, dst, t)
+    if (isTRUE(r$partial)) lost[[t]] <- r$lost
+  }
+  if ("sqlite_sequence" %in% master$name) {
+    seq <- tryCatch(dbGetQuery(src, "SELECT name, seq FROM sqlite_sequence"), error = function(e) NULL)
+    if (!is.null(seq) && nrow(seq)) dbAppendTable(dst, "sqlite_sequence", seq)
+  }
+  dbExecute(dst, "COMMIT")
+  for (sql in user$sql[user$type != "table"]) {
+    tryCatch(dbExecute(dst, sql), error = function(e) {
+      log_event("DB", "Repair: could not recreate", paste(sql, "-", conditionMessage(e)))
+    })
+  }
+  lost
+}
+
+# Drops what the repaired file holds about isolates that must be retyped:
+# their remaining allele rows and every row of the isolate-keyed tables.
+drop_isolates <- function(con, isolates) {
+  if (!length(isolates)) return(invisible())
+  tables <- dbListTables(con)
+  for (t in c("mlst", intersect(names(ISOLATE_TABLES), tables))) {
+    col <- if (t == "mlst") "souche" else ISOLATE_TABLES[[t]]
+    dbExecute(con, sprintf('DELETE FROM "%s" WHERE "%s" = ?', t, col), params = list(isolates))
+  }
+}
+
+# Builds the repaired file at work_path(): a copy (REINDEXed when only indexes
+# are damaged) or a rebuild from the readable rows. Returns what diagnose()
+# reports about it.
+build_candidate <- function(con, master, d) {
+  cand <- work_path(d$path)
+  unlink(cand)
+  retype <- d$orphans
+  lost <- list()
+  if (d$kind == "table") {
+    lost <- rebuild(con, cand, master)
+  } else if (!file.copy(d$path, cand, overwrite = TRUE)) {
+    stop("could not copy the database to ", cand)
+  }
+  cc <- dbConnect(SQLite(), cand)
+  on.exit(dbDisconnect(cc))
+  if (d$kind == "index") dbExecute(cc, "REINDEX")
+  if (d$kind == "table") {
+    # Isolates whose allele rows the index still remembers but the table lost.
+    idx <- indexed_counts(con, master)
+    if (!is.null(idx)) {
+      got <- dbGetQuery(cc, "SELECT souche, count(*) AS n FROM mlst GROUP BY souche")
+      both <- merge(idx, got, by = "souche", all.x = TRUE, suffixes = c("_index", "_table"))
+      retype <- c(retype, both$souche[is.na(both$n_table) | both$n_table != both$n_index])
+    }
+  }
+  if ("sequences" %in% dbListTables(cc)) {
+    retype <- c(retype, dbGetQuery(cc,
+      "SELECT DISTINCT souche FROM mlst WHERE seqid NOT IN (SELECT id FROM sequences)")[[1]])
+  }
+  retype <- c(retype, orphans_of(isolate_sets(cc)))
+  # The reference alleles are the scheme itself, never an isolate to retype.
+  retype <- sort(unique(setdiff(retype, "ref")))
+  drop_isolates(cc, retype)
+  after <- isolate_sets(cc)
+  list(
+    lost = lost,
+    retype = retype,
+    after = count_table(after),
+    after_check = pragma_lines(cc, "PRAGMA integrity_check"),
+    left = orphans_of(after)
+  )
+}
+
+work_path <- function(db_path) file.path(dirname(db_path), paste0(".", basename(db_path), ".repair"))
+
+#' Diagnose a Database and Build Its Repaired Candidate
+#'
+#' Reads the database read-only: full `integrity_check`, `foreign_key_check`,
+#' the header against the file size and the isolate set of every isolate-keyed
+#' table. When anything is wrong it also builds the repaired file next to the
+#' original (`.<name>.repair`), so the result can report the exact outcome
+#' before the user agrees to it: `REINDEX` on a copy when only indexes are
+#' damaged, otherwise a rebuild from every row that reads cleanly. Isolates
+#' that lost allele rows, reference alleles missing from `sequences`, or have
+#' records but no allele calls are dropped from the candidate and listed for
+#' retyping.
+#'
+#' Slow on a large database (the full check reads and cross-checks every page).
+#'
+#' @param db_path Database file.
+#' @param progress Function called with a short stage description.
+#' @return A list describing the findings; see [format_report()].
+#' @export
+diagnose <- function(db_path, progress = function(stage) NULL) {
+  log_event("DB", "Integrity diagnosis started", db_path)
+  d <- list(
+    path = db_path, at = Sys.time(), header = header_check(db_path),
+    journal = file.exists(paste0(db_path, c("-journal", "-wal"))),
+    integrity = character(0), foreign_keys = 0L, objects = NULL,
+    kind = "ok", counts = NULL, orphans = character(0), runs = NULL,
+    candidate = NULL, after = NULL, retype = character(0), lost = list(),
+    error = NULL
+  )
+  con <- tryCatch(open_ro(db_path), error = function(e) e)
+  if (inherits(con, "error")) {
+    d$error <- conditionMessage(con)
+    d$kind <- "unreadable"
+    return(d)
+  }
+  on.exit(dbDisconnect(con), add = TRUE)
+  master <- tryCatch(
+    dbGetQuery(con, "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master"),
+    error = function(e) e
+  )
+  if (inherits(master, "error")) {
+    d$error <- paste("The schema itself cannot be read:", conditionMessage(master))
+    d$kind <- "unreadable"
+    return(d)
+  }
+
+  progress("Running the full integrity check ...")
+  d$integrity <- pragma_lines(con, "PRAGMA integrity_check")
+  fk <- tryCatch(dbGetQuery(con, "PRAGMA foreign_key_check"), error = function(e) NULL)
+  d$foreign_keys <- if (is.null(fk)) NA_integer_ else nrow(fk)
+  damaged <- !identical(d$integrity, "ok") || isTRUE(d$header$truncated)
+  d$objects <- damaged_objects(d$integrity, master)
+  if (damaged) {
+    d$kind <- if (nrow(d$objects) && all(d$objects$type == "index")) "index" else "table"
+  }
+
+  progress("Counting isolates per table ...")
+  sets <- isolate_sets(con)
+  d$counts <- count_table(sets)
+  d$orphans <- orphans_of(sets)
+  if ("typing_provenance" %in% dbListTables(con)) {
+    d$runs <- tryCatch(
+      dbGetQuery(con, "SELECT isolate, run_id, typed_at FROM typing_provenance"),
+      error = function(e) NULL
+    )
+  }
+  if (!damaged && !length(d$orphans)) {
+    log_event("DB", "Integrity diagnosis: no problems found", db_path)
+    return(d)
+  }
+  if (!damaged) d$kind <- "orphans"
+
+  progress("Building the repaired database ...")
+  built <- tryCatch(build_candidate(con, master, d), error = function(e) {
+    list(error = paste("Building the repaired database failed:", conditionMessage(e)))
+  })
+  d[names(built)] <- built
+  ok <- is.null(built$error) && identical(built$after_check, "ok") && !length(built$left)
+  if (ok) {
+    d$candidate <- work_path(db_path)
+    d$fingerprint <- file.info(db_path)[c("size", "mtime")]
+  } else {
+    if (is.null(d$error)) {
+      d$error <- "The repaired database did not pass its own checks, so it is not offered."
+    }
+    unlink(work_path(db_path))
+  }
+  log_event("DB", "Integrity diagnosis finished", sprintf(
+    "%s: %s damage, %d isolate(s) to retype, repair %s",
+    db_path, d$kind, length(d$retype), if (isTRUE(ok)) "ready" else "not possible"
+  ))
+  d
+}
+
+#' Swap the Repaired Database In
+#'
+#' Renames the damaged file (and any journal beside it, which SQLite would
+#' otherwise replay onto the new file) to `<name>.corrupt-<date-time>`, then
+#' moves the candidate built by [diagnose()] into its place. Refuses when the
+#' original changed since the diagnosis.
+#'
+#' @param d The result of [diagnose()] with a `candidate`.
+#' @return The path the damaged file was kept at.
+#' @export
+apply_repair <- function(d) {
+  stopifnot(!is.null(d$candidate), file.exists(d$candidate))
+  now <- file.info(d$path)[c("size", "mtime")]
+  if (!isTRUE(all.equal(now, d$fingerprint, check.attributes = FALSE))) {
+    stop("The database changed since it was diagnosed. Run the diagnosis again.", call. = FALSE)
+  }
+  kept <- paste0(d$path, ".corrupt-", format(Sys.time(), "%Y%m%d-%H%M%S"))
+  for (suffix in c("-journal", "-wal", "-shm")) {
+    if (file.exists(paste0(d$path, suffix))) file.rename(paste0(d$path, suffix), paste0(kept, suffix))
+  }
+  if (!file.rename(d$path, kept)) {
+    stop("The damaged file could not be renamed; is it open in another program?", call. = FALSE)
+  }
+  if (!file.rename(d$candidate, d$path)) {
+    file.rename(kept, d$path)
+    stop("The repaired file could not be moved into place; nothing was changed.", call. = FALSE)
+  }
+  log_event("DB", "Database repaired", sprintf(
+    "damaged file kept as %s; %d isolate(s) to retype: %s",
+    kept, length(d$retype), paste(d$retype, collapse = ", ")
+  ))
+  kept
+}
+
+#' Discard a Candidate Built by [diagnose()] Without Applying It
+#'
+#' @param d The result of [diagnose()].
+#' @export
+discard_candidate <- function(d) {
+  if (!is.null(d$candidate)) unlink(d$candidate)
+  invisible()
+}
+
+#' The Diagnosis as Plain Text, for a Bug Report
+#'
+#' @param d The result of [diagnose()].
+#' @return Character vector of lines.
+#' @export
+format_report <- function(d) {
+  tbl <- function(x) if (is.null(x)) "  (not read)" else paste0("  ", capture.output(print(x, row.names = FALSE)))
+  hc <- d$header
+  runs <- if (length(d$retype) && !is.null(d$runs)) d$runs[d$runs$isolate %in% d$retype, ] else NULL
+  logs <- list.files(logdir, "^typing_.*\\.log$", full.names = TRUE)
+  last_log <- if (length(logs)) logs[which.max(file.mtime(logs))] else "(none)"
+  c(
+    "PhyloTrace database integrity report",
+    paste("Database :", d$path),
+    paste("Checked  :", format(d$at, "%Y-%m-%d %H:%M:%S")),
+    paste("Verdict  :", verdict(d)),
+    if (!is.null(d$error)) paste("Error    :", d$error),
+    "",
+    "File",
+    sprintf("  size %s bytes, page size %s, header pages %s (%s), file pages %s",
+      format(hc$bytes, big.mark = ","), hc$page_size, format(hc$header_pages, big.mark = ","),
+      if (hc$valid) "valid" else "not current", format(hc$file_pages, big.mark = ",")),
+    if (isTRUE(hc$truncated)) "  The file is shorter than its header says: a write was cut off.",
+    if (any(d$journal)) "  A journal file lies beside the database: a write did not finish.",
+    "",
+    "Damaged tables and indexes",
+    if (!is.null(d$objects) && nrow(d$objects)) tbl(d$objects) else "  none named",
+    sprintf("Foreign key violations: %s", d$foreign_keys),
+    "",
+    "integrity_check (first 20 lines)",
+    paste0("  ", head(d$integrity, 20)),
+    "",
+    "Isolates per table",
+    tbl(d$counts),
+    if (!is.null(d$after)) c("", "Isolates per table after repair", tbl(d$after)),
+    "",
+    sprintf("Isolates to retype (%d)", length(d$retype)),
+    if (length(d$retype)) paste0("  ", d$retype) else "  none",
+    if (!is.null(runs) && nrow(runs)) c("", "Typing runs that last touched them", tbl(runs)),
+    "",
+    paste("Latest typing log:", last_log)
+  )
+}
+
+#' One Sentence Saying What Is Wrong
+#'
+#' @param d The result of [diagnose()].
+#' @export
+verdict <- function(d) {
+  switch(d$kind,
+    ok = "No damage found; every table agrees on the isolates.",
+    index = "Only indexes are damaged; rebuilding them repairs the database without losing data.",
+    table = "Table data is damaged; the repair rebuilds the database from every row that reads cleanly.",
+    orphans = "The file is intact, but some isolates have records without allele calls.",
+    unreadable = "The database cannot be read at all."
+  )
+}

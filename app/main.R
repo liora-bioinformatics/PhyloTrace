@@ -55,6 +55,7 @@ box::use(
   app / logic / db_compat[check_db_loadable],
   app / logic / db_events[bump_all, new_bus],
   app / logic / db_guard[db_failed, guard_db, report_db_failure],
+  app / logic / db_integrity[routine_check],
   app / logic / db_store[new_store],
   app / logic / functions[render_info],
   app / logic / logging[log_event, start_session_log],
@@ -77,6 +78,7 @@ box::use(
   app / view / analysis_dashboard,
   app / view / visualization,
   app / view / issue_report,
+  integrity_view = app / view / db_integrity,
 )
 
 fillable_panel <- function(...) {
@@ -312,6 +314,31 @@ server <- function(id) {
     # further down). Cleared when a database loads successfully.
     db_gone <- reactiveVal(FALSE)
 
+    # A damaged database (PHYL-124): flagged by the check on open, the check
+    # after a typing run or import, or any query failing with "malformed" (see
+    # report_db_failure()). Once flagged, db_path() below goes NULL for every
+    # module and one modal offers diagnosis and repair.
+    INTEGRITY <- integrity_view$server(
+      "db_integrity",
+      leave = function() return_to_start()
+    )
+    session$userData$flag_db_damage <- INTEGRITY$flag
+    session$userData$check_db_integrity <- INTEGRITY$check
+    observe(INTEGRITY$set_path(LANDING_PAGE_vals$db_path()))
+
+    # The cheap check, after the database was written by something other than
+    # this session's own small edits.
+    check_after <- function(what) {
+      path <- isolate(db_path())
+      if (!length(path) || is.na(path) || !file.exists(path)) {
+        return()
+      }
+      problems <- routine_check(path)
+      if (length(problems)) {
+        INTEGRITY$flag(c(sprintf("Damage found %s:", what), problems))
+      }
+    }
+
     # The database path every module actually reads - deliberately not Landing
     # Page's raw one.
     #
@@ -326,7 +353,11 @@ server <- function(id) {
     # sees NULL - the same state they all start the session in and already
     # handle - and no query is issued at all.
     db_path <- reactive({
-      if (isTRUE(db_gone())) NULL else LANDING_PAGE_vals$db_path()
+      if (isTRUE(db_gone()) || !is.null(INTEGRITY$damaged())) {
+        NULL
+      } else {
+        LANDING_PAGE_vals$db_path()
+      }
     })
 
     # The shared metadata cache (app/logic/db_store.R): one reactive read of
@@ -434,6 +465,16 @@ server <- function(id) {
     }
 
     observeEvent(
+      TYPING_vals$typing_active(),
+      {
+        if (!isTRUE(TYPING_vals$typing_active())) {
+          check_after("after the typing run")
+        }
+      },
+      ignoreInit = TRUE
+    )
+
+    observeEvent(
       TYPING_vals$db_updated(),
       {
         notify_db_changed(
@@ -449,6 +490,7 @@ server <- function(id) {
     observeEvent(
       DATABASE_vals$imported(),
       {
+        check_after("after the import")
         notify_db_changed(
           "code-merge",
           "Database changed.",
@@ -589,6 +631,17 @@ server <- function(id) {
           "Database unavailable",
           db_check$reason
         ))
+        return()
+      }
+
+      # Damaged? Then nothing below may write to it (the hash backfill and
+      # metadata sync would build on broken pages): stop here and let the
+      # integrity modal take over.
+      problems <- routine_check(db_path)
+      if (length(problems)) {
+        db_load_waiter$hide()
+        INTEGRITY$set_path(db_path)
+        INTEGRITY$flag(problems)
         return()
       }
 
