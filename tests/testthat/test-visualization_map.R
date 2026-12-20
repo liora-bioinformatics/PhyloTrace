@@ -532,6 +532,23 @@ test_that("place strings lead with the postcode and drop it for the fallback", {
   )
 })
 
+test_that("a state without a country is not geocoded but reported", {
+  meta <- data.frame(
+    isolate = c("A", "B", "C", "D"),
+    geo_loc_name_city = c(NA, NA, "Seattle", NA),
+    geo_loc_name_state_province = c("WA", "WA", "WA", "IL"),
+    geo_loc_name_country = c(NA, "USA", NA, NA),
+    geo_loc_coordinates = c(NA, NA, NA, "41.88, -87.63"),
+    stringsAsFactors = FALSE
+  )
+  expect_identical(impl$build_place_strings(meta), c("", "WA, USA", "Seattle", ""))
+  # Only A is left with nothing to place it: no network lookup here.
+  probs <- impl$build_map_coords(meta[c(1, 4), ])$status$problems
+  probs <- probs[probs$kind == "state_no_country", ]
+  expect_identical(probs$isolate, "A")
+  expect_identical(probs$value, "WA")
+})
+
 test_that("the choropleth counts any recognised spelling of a country", {
   o <- list(
     mode = "Choropleth",
