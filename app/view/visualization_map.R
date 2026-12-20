@@ -24,11 +24,16 @@
 
 box::use(
   bslib,
-  htmltools[HTML],
+  htmltools[HTML, htmlEscape],
   htmlwidgets[JS, onRender],
   leaflet,
   leaflet.extras[addFullscreenControl, addHeatmap],
-  leaflet.minicharts[addMinicharts, clearMinicharts, updateMinicharts],
+  leaflet.minicharts[
+    addMinicharts,
+    clearMinicharts,
+    popupArgs,
+    updateMinicharts
+  ],
   rlang[`%||%`],
   shiny,
   shinyWidgets[
@@ -2032,6 +2037,10 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
     colorPalette = unname(cats$colors),
     width = o$chart_size,
     opacity = o$chart_opacity,
+    popup = popupArgs(html = chart_popups(tab, cats)),
+    # A long list scrolls inside the popup instead of growing it past the map,
+    # which also kept Leaflet's auto-pan from throwing the view off the chart.
+    popupOptions = leaflet$popupOptions(maxHeight = CHART_POPUP_MAX_PX),
     # minicharts draws a legend of its own, but it takes no title and ignores
     # the shared Legend tab's styling, so this mode's legend always read as a
     # different object from every other mode's. It is switched off in favour
@@ -2061,6 +2070,36 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
 
 # Slice name of isolates missing the mapped value.
 CHART_MISSING_LABEL <- "Missing"
+
+# Tallest a chart's popup grows before its list scrolls, in pixels.
+CHART_POPUP_MAX_PX <- 300
+
+# One popup per chart of `tab` (chart_table()): where it is and how many
+# isolates it holds, then only the values present there, most common first,
+# each with its slice colour. Styled inline so the HTML export, which carries
+# no app stylesheet, shows the same popup.
+chart_popups <- function(tab, cats) {
+  counts <- as.matrix(tab$cd)
+  colors <- setNames(unname(cats$colors), cats$cats)
+  vapply(seq_len(nrow(counts)), function(i) {
+    n <- counts[i, ]
+    n <- n[n > 0]
+    n <- n[order(-n)]
+    rows <- paste0(
+      "<tr><td style=\"padding:1px 8px 1px 0\">",
+      "<span style=\"display:inline-block;width:10px;height:10px;",
+      "margin-right:6px;border-radius:2px;background:", colors[names(n)], "\">",
+      "</span>", htmlEscape(names(n)), "</td>",
+      "<td style=\"text-align:right\">", n, "</td></tr>",
+      collapse = ""
+    )
+    paste0(
+      "<b>", htmlEscape(tab$title[[i]]), "</b><br>",
+      sum(n), if (sum(n) == 1) " isolate" else " isolates",
+      "<table style=\"margin-top:4px\">", rows, "</table>"
+    )
+  }, character(1))
+}
 
 # The categories the charts slice by, in column order, with a colour each, for
 # `coords`; NULL without a mapping layer.
@@ -2148,6 +2187,12 @@ chart_table <- function(coords, cats, o, zoom = NULL) {
   # unclustered layout is identical to before.
   list(
     cd = cd,
+    # What the chart's popup is headed with: its place, or for a cluster of
+    # several, how many.
+    title = as.character(tapply(coords$place, key, function(p) {
+      p <- unique(p)
+      if (length(p) == 1L) p else sprintf("%d places", length(p))
+    })[rownames(cd)]),
     lng = as.numeric(tapply(coords$longitude, key, mean)[rownames(cd)]),
     lat = as.numeric(tapply(coords$latitude, key, mean)[rownames(cd)])
   )
@@ -2585,7 +2630,8 @@ anim_timeline <- function(p, bins, zoom = NULL) {
   } else if (identical(o$mode, "Charts") && has_rows) {
     cats <- chart_categories(last$coords, o, last$full)
     if (!is.null(cats)) {
-      keys <- rownames(chart_table(last$coords, cats, o, zoom)$cd)
+      full_tab <- chart_table(last$coords, cats, o, zoom)
+      keys <- rownames(full_tab$cd)
       out$kind <- "charts"
       out$charts <- lapply(frames, function(fr) {
         counts <- matrix(0, length(keys), length(cats$cats), dimnames = list(keys, cats$cats))
@@ -2594,10 +2640,14 @@ anim_timeline <- function(p, bins, zoom = NULL) {
           counts[rownames(cd), ] <- as.matrix(cd)
         }
         # A chart with nothing in it yet is hidden rather than drawn empty.
+        # The popups count this frame, as the slices do.
+        frame_tab <- full_tab
+        frame_tab$cd <- as.data.frame(counts)
         update <- updateMinicharts(
           leaflet$leaflet(),
           layerId = paste0(CHART_ID_PREFIX, keys),
           chartdata = counts,
+          popup = popupArgs(html = chart_popups(frame_tab, cats)),
           colorPalette = unname(cats$colors),
           opacity = ifelse(rowSums(counts) > 0, o$chart_opacity, 0),
           transitionTime = round(MAP_STEP_MS * 0.8),

@@ -8,6 +8,7 @@ box::use(
     expect_false,
     expect_identical,
     expect_length,
+    expect_lt,
     expect_match,
     expect_null,
     expect_setequal,
@@ -300,6 +301,35 @@ test_that("charts give isolates missing the value a grey slice", {
   text <- widget_text(m)
   expect_match(text, "Missing", fixed = TRUE)
   expect_match(text, impl$NA_COLOR, fixed = TRUE)
+})
+
+test_that("a chart's popup lists only the values there, most common first", {
+  # PHYL-135: the package's own popup listed every value of the variable,
+  # zeros included, and a long list outgrew the map.
+  o <- list(
+    chart_type = "pie",
+    chart_size = 40,
+    chart_opacity = 1,
+    chart_cluster = FALSE,
+    region_fixed_scale = FALSE,
+    legend = FALSE,
+    layer = list(field = "specimen", palette = "Set1", continuous = FALSE)
+  )
+  coords <- coords_fixture()
+  coords$specimen <- c("Urine", "Blood", "Urine", "Urine", "Blood", "Sputum")
+  m <- impl$build_charts(leaflet(), coords, o)
+  call <- Filter(function(cl) identical(cl$method, "addMinicharts"), m$x$calls)[[1]]
+  popups <- unlist(call$args[[7]]$html)
+  germany <- popups[grepl("Germany", popups)]
+  expect_length(germany, 1L)
+  # ISO-1, 3, 5: Urine, Urine, Blood; no Sputum there.
+  expect_match(germany, "3 isolates", fixed = TRUE)
+  expect_false(grepl("Sputum", germany))
+  expect_lt(regexpr("Urine", germany), regexpr("Blood", germany))
+  expect_identical(
+    call$args[[length(call$args)]]$maxHeight,
+    impl$CHART_POPUP_MAX_PX
+  )
 })
 
 test_that("chart colours match the same field's marker colours, category for category", {
