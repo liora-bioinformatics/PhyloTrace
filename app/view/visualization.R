@@ -300,6 +300,18 @@ box::use(
          if(window.__phylotraceCaptureRegistered) return;
          window.__phylotraceCaptureRegistered = true;
          function send(id,val){Shiny.setInputValue(id,val,{priority:'event'});}
+         // A failed capture sends 'error:<reason>' so R can show and log why.
+         function fail(id,why){
+           console.error('PhyloTrace capture failed:',why);
+           send(id,'error:'+((why&&why.message)||String(why||'unknown error')));
+         }
+         // toDataURL() answers 'data:,' rather than throwing when the canvas
+         // is past what the browser can encode.
+         function image(url,cv){
+           if(url&&url.indexOf('data:image/')===0) return url;
+           throw new Error('the browser could not encode a '+cv.width+' x '+
+                           cv.height+' px image; try a smaller width');
+         }
 
          function isClear(bg){
            return !bg || bg==='transparent' ||
@@ -359,7 +371,7 @@ box::use(
            try{
              cv._determinePixelRatio=function(){return scale;};
              cv.setSize(); net.redraw();
-             url=encode(cv.frame.canvas,msg.format,msg.background);
+             url=image(encode(cv.frame.canvas,msg.format,msg.background),cv.frame.canvas);
            } finally {
              // Always put the widget back at screen resolution, or the tab is
              // left holding a buffer several times larger than it needs.
@@ -423,19 +435,19 @@ box::use(
 
          Shiny.addCustomMessageHandler('phylotrace_capture', function(msg){
            msg.format=msg.format||'png';
+           var id=msg.inputId;
            try{
              var root=document.querySelector(msg.selector);
-             if(!root){send(msg.inputId,'');return;}
+             if(!root){fail(id,'the plot is not on the page');return;}
              if(msg.mode==='visnetwork'){
                var u=grabVis(root,msg);
-               send(msg.inputId,u||'');
+               if(u) send(id,u); else fail(id,'the network has not been drawn yet');
              } else if(msg.mode==='canvas'){
                var cv=(root.tagName==='CANVAS')?root:root.querySelector('canvas');
-               if(!cv){send(msg.inputId,'');return;}
-               var url=''; try{url=cv.toDataURL('image/png');}catch(e){url='';}
-               send(msg.inputId,url);
+               if(!cv){fail(id,'the plot has no canvas yet');return;}
+               send(id,image(cv.toDataURL('image/png'),cv));
              } else if(msg.mode==='html2canvas'){
-               if(typeof html2canvas!=='function'){send(msg.inputId,'');return;}
+               if(typeof html2canvas!=='function'){fail(id,'html2canvas did not load');return;}
                var current=root.clientWidth||
                  (root.getBoundingClientRect&&root.getBoundingClientRect().width)||960;
                var scale=effectiveScale(current,msg);
@@ -446,12 +458,11 @@ box::use(
                                  onclone:function(doc){flatLeafletClone(doc,boxes);}})
                  .then(function(canvas){
                    unmarkLeaflet(root);
-                   var url='';
-                   try{url=encode(canvas,msg.format,msg.background);}catch(e){url='';}
-                   send(msg.inputId,url);
-                 }).catch(function(){unmarkLeaflet(root);send(msg.inputId,'');});
-             } else {send(msg.inputId,'');}
-           }catch(e){send(msg.inputId,'');}
+                   try{send(id,image(encode(canvas,msg.format,msg.background),canvas));}
+                   catch(e){fail(id,e);}
+                 }).catch(function(e){unmarkLeaflet(root);fail(id,e);});
+             } else {fail(id,'unknown capture mode '+msg.mode);}
+           }catch(e){fail(id,e);}
          });
        })();")
     )

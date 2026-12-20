@@ -25,7 +25,7 @@
 box::use(
   bslib,
   htmltools[HTML],
-  htmlwidgets[JS, onRender, saveWidget],
+  htmlwidgets[JS, onRender],
   leaflet,
   leaflet.extras[addFullscreenControl, addHeatmap],
   leaflet.minicharts[addMinicharts, clearMinicharts, updateMinicharts],
@@ -100,6 +100,7 @@ box::use(
       OSM_COPYRIGHT,
     ],
   app / logic / viz_helpers,
+  app / logic / viz_export[save_widget_html],
   app /
     logic /
     viz_layers[
@@ -5183,7 +5184,7 @@ server <- function(
         if (!is.null(shown) && nrow(shown) > 0) {
           m <- frame_coords(m, shown)
         }
-        saveWidget(m, file, selfcontained = TRUE)
+        save_widget_html(m, file)
       },
       # html2canvas re-rasterises the DOM at a multiple, so the overlays that
       # carry the data — markers, labels, legend, choropleth polygons — are

@@ -21,6 +21,17 @@ if (!is.character(browser_opt) || !nzchar(browser_opt)) {
 }
 rm(browser_opt)
 
+# Anything that draws with no device open (grid.grabExpr() under
+# ggplotify::as.ggplot() in the tree build, for one) makes R open the default
+# device, which outside an IDE is pdf("Rplots.pdf") in the working directory.
+# The installed desktop app runs from a read-only folder (Program Files), so
+# that fails with "cannot open file 'Rplots.pdf'" and the tree export with it
+# (PHYL-137). An in-memory PDF device draws the same and writes nothing.
+# Interactive sessions keep their own device (RStudio's plot pane, a window).
+if (!interactive()) {
+  options(device = function(...) grDevices::pdf(NULL))
+}
+
 # Allow absolute module imports (relative to the app root).
 options(box.path = getwd())
 

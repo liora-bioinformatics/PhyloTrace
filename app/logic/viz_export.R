@@ -22,7 +22,7 @@
 # also offer self-contained interactive HTML, which is the lossless option.
 
 box::use(
-  base64enc[base64decode],
+  base64enc[base64decode, base64encode],
   digest[digest],
   ggplot2[calc_element, ggplot_build, ggplot_gtable, ggsave, theme_get],
   grDevices[cairo_pdf, dev.cur, dev.off, dev.set, jpeg, png, tiff],
@@ -43,6 +43,8 @@ box::use(
   shinyWidgets[pickerInput, sliderTextInput],
   stats[setNames],
   svglite[svglite],
+  htmlwidgets[saveWidget],
+  tools[file_ext],
 )
 box::use(
   app / logic / viz_fit[PLOT_MAX_PX, PLOT_RES, canvas_px],
@@ -552,6 +554,80 @@ save_plot_export <- function(
     substring(hex, c(1L, 3L, 5L, 7L), c(2L, 4L, 6L, 8L)),
     base = 16L
   ))
+}
+
+#' Write an htmlwidget to one self-contained HTML file, without pandoc.
+#'
+#' `saveWidget(selfcontained = TRUE)` hands the inlining to pandoc, which ships
+#' with RStudio but not with the desktop builds, so there it failed outright
+#' (PHYL-138). This does what pandoc did: save the page with its library
+#' folder beside it, then replace every reference into that folder, and every
+#' `url()` inside its stylesheets, with a data URI.
+#'
+#' @param widget htmlwidget.
+#' @param file Character. Destination path.
+#' @param background Character. Page background colour.
+#' @export
+save_widget_html <- function(widget, file, background = "white") {
+  dir <- tempfile("widget")
+  dir.create(dir)
+  on.exit(unlink(dir, recursive = TRUE), add = TRUE)
+  page <- file.path(dir, "index.html")
+  saveWidget(widget, page, selfcontained = FALSE, libdir = "lib", background = background)
+  html <- paste(readLines(page, encoding = "UTF-8", warn = FALSE), collapse = "\n")
+  html <- .gsub_fn('(src|href)="(lib/[^"]+)"', html, function(m, g) {
+    paste0(g[2], '="', .data_uri(file.path(dir, g[3])), '"')
+  })
+  writeLines(html, file, useBytes = TRUE)
+  invisible(file)
+}
+
+.MIME <- c(
+  js = "application/javascript",
+  css = "text/css",
+  json = "application/json",
+  png = "image/png",
+  gif = "image/gif",
+  jpg = "image/jpeg",
+  jpeg = "image/jpeg",
+  svg = "image/svg+xml",
+  woff = "font/woff",
+  woff2 = "font/woff2",
+  ttf = "font/ttf",
+  eot = "application/vnd.ms-fontobject"
+)
+
+# A file as a data URI; a stylesheet has its own relative url()s inlined first.
+.data_uri <- function(path) {
+  ext <- tolower(file_ext(path))
+  if (identical(ext, "css")) {
+    css <- paste(readLines(path, encoding = "UTF-8", warn = FALSE), collapse = "\n")
+    css <- .gsub_fn("url\\((['\"]?)([^'\")]+)\\1\\)", css, function(m, g) {
+      target <- file.path(dirname(path), sub("[?#].*$", "", g[3]))
+      if (grepl("^(data:|[a-z]+:|//|#)", g[3]) || !file.exists(target)) {
+        return(m)
+      }
+      paste0('url("', .data_uri(target), '")')
+    })
+    bytes <- charToRaw(enc2utf8(css))
+  } else {
+    bytes <- readBin(path, "raw", file.size(path))
+  }
+  mime <- unname(.MIME[ext])
+  if (is.na(mime)) mime <- "application/octet-stream"
+  paste0("data:", mime, ";base64,", base64encode(bytes))
+}
+
+# gsub() with a function: `fn(match, groups)` returns each replacement, where
+# `groups` is the match followed by its capture groups.
+.gsub_fn <- function(pattern, x, fn) {
+  m <- gregexpr(pattern, x, perl = TRUE)
+  regmatches(x, m) <- list(vapply(
+    regmatches(x, m)[[1]],
+    function(s) fn(s, regmatches(s, regexec(pattern, s, perl = TRUE))[[1]]),
+    character(1)
+  ))
+  x
 }
 
 #' Decode a browser-captured data URI into an image file.

@@ -58,6 +58,7 @@ box::use(
       mapped_values,
       tree_level_colors,
     ],
+  app / logic / viz_export[save_widget_html],
   app / logic / viz_fit[MIN_PRINT_PT],
   app / logic / viz_legend[LEGEND_FULL_MAX, legend_fit, legend_key_budget],
 )
@@ -4138,5 +4139,6 @@ save_mst_html <- function(widget, file, background) {
   # Explicit dimensions would win over the fill policy.
   widget$width <- NULL
   widget$height <- NULL
-  visNetwork$visSave(widget, file = file, background = background)
+  # Not visNetwork::visSave(): that needs pandoc (see save_widget_html()).
+  save_widget_html(widget, file, background = background)
 }

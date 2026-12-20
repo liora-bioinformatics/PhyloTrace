@@ -1682,17 +1682,32 @@ server <- function(
       }
       export_ready(NULL)
       f <- tempfile(fileext = paste0(".", fmt))
+      # A req() with nothing to draw is the one expected failure; anything
+      # else is a real error, and its message is what the reader needs.
+      err <- NULL
       ok <- tryCatch(
         {
           exporter$save(f, fmt, opts)
           file.exists(f) && file.size(f) > 0
         },
-        error = function(e) FALSE
+        error = function(e) {
+          if (!inherits(e, "shiny.silent.error")) {
+            err <<- conditionMessage(e)
+          }
+          FALSE
+        }
       )
       if (!ok) {
         unlink(f)
+        if (!is.null(err)) {
+          message("Export failed (", fmt, "): ", err)
+        }
         showNotification(
-          "Nothing to export — this plot has no data to draw.",
+          if (is.null(err)) {
+            "Nothing to export — this plot has no data to draw."
+          } else {
+            paste("Export failed:", err)
+          },
           type = "error"
         )
         return(invisible(FALSE))
@@ -1745,10 +1760,18 @@ server <- function(
           }
           export_ready(NULL)
           f <- tempfile(fileext = paste0(".", fmt))
-          if (!write_data_uri(exporter$capture_data(), f)) {
+          data <- exporter$capture_data()
+          if (!write_data_uri(data, f)) {
             unlink(f)
+            # The capture handler sends "error:<reason>" when it fails.
+            why <- if (isTRUE(startsWith(data, "error:"))) {
+              sub("^error:", "", data)
+            } else {
+              "no image came back"
+            }
+            message("Export capture failed (", fmt, "): ", why)
             showNotification(
-              "The browser could not capture this plot. Try a smaller target width.",
+              paste("The browser could not capture this plot:", why),
               type = "error"
             )
             return()
@@ -1961,7 +1984,14 @@ server <- function(
       }
       pending(NULL)
 
-      thumb <- if (is.null(b64) || length(b64) != 1 || is.na(b64)) {
+      # "" or "error:<reason>" is a failed browser capture: no thumbnail.
+      thumb <- if (
+        is.null(b64) ||
+          length(b64) != 1 ||
+          is.na(b64) ||
+          !nzchar(b64) ||
+          startsWith(b64, "error:")
+      ) {
         NA_character_
       } else {
         # Client widgets return a full data URI; store just the base64 payload.

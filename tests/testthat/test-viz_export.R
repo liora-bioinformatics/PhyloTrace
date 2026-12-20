@@ -443,3 +443,18 @@ test_that("a fixed-size export describes the figure on screen", {
   expect_match(vector, "vector", fixed = TRUE)
   expect_false(grepl("Exactly as displayed", raster, fixed = TRUE))
 })
+
+test_that("an HTML export is one self-contained file and needs no pandoc", {
+  # The desktop builds ship no pandoc (PHYL-138): hide any installed one.
+  withr::local_envvar(RSTUDIO_PANDOC = "", PATH = "")
+  file <- withr::local_tempfile(fileext = ".html")
+  viz_export$save_widget_html(leaflet::addMarkers(leaflet::leaflet(), 0, 0), file)
+  html <- paste(readLines(file, warn = FALSE), collapse = "\n")
+  expect_false(grepl('(src|href)="lib/', html))
+  expect_match(html, 'src="data:application/javascript;base64,', fixed = TRUE)
+  # leaflet.css's images are inlined too, not left pointing at a folder.
+  css <- regmatches(html, regexpr('href="data:text/css;base64,[^"]+', html))
+  expect_false(grepl("url\\((['\"]?)images/", rawToChar(base64enc::base64decode(
+    sub('^href="data:text/css;base64,', "", css)
+  ))))
+})
