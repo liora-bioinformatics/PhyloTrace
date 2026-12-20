@@ -74,7 +74,12 @@ ui <- function(id) {
 
 # The plot miniature, or a neutral placeholder when no thumbnail was captured.
 .thumb_ui <- function(b64, ns) {
-  has_thumb <- !is.null(b64) && length(b64) == 1 && !is.na(b64) && nzchar(b64)
+  # Only a real PNG or JPEG (base64 of their signatures): a failed browser
+  # capture once stored "data:," here, which showed as a broken image (PHYL-133).
+  has_thumb <- !is.null(b64) &&
+    length(b64) == 1 &&
+    !is.na(b64) &&
+    grepl("^(iVBORw0KGgo|/9j/)", b64)
   inner <- if (has_thumb) {
     tags$img(
       src = paste0("data:image/png;base64,", b64),
