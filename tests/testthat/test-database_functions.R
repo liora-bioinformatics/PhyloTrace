@@ -286,6 +286,23 @@ test_that("remove_isolates never deletes the scheme reference", {
   expect_identical(q1(path, "SELECT COUNT(*) FROM mlst WHERE souche = 'A'"), 0L)
 })
 
+test_that("a failed remove_isolates raises and leaves every isolate in place", {
+  # PHYL-128: a failure inside the transaction used to come back as FALSE,
+  # which the browser read as success. It must raise, with the reason.
+  dir <- local_tempdir()
+  path <- full_db(dir)
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  DBI::dbExecute(
+    con,
+    "CREATE TRIGGER no_del BEFORE DELETE ON metadata BEGIN SELECT RAISE(ABORT, 'boom'); END"
+  )
+  DBI::dbDisconnect(con)
+  before <- isolate_footprint(path, "A")
+
+  expect_error(remove_isolates(path, "A"), "boom")
+  expect_identical(isolate_footprint(path, "A"), before)
+})
+
 test_that("remove_isolates handles multiple names and ignores unknown ones", {
   dir <- local_tempdir()
   path <- full_db(dir)

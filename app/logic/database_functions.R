@@ -809,7 +809,9 @@ append_amr_matrix <- function(meta, db_path, absent = NULL) {
 #' @param db_path Character path to the SQLite database file.
 #' @param isolates Character vector of isolate IDs/names to remove.
 #' @param keep_alleles Logical; if `TRUE`, orphan allele sequences are kept for matching.
-#' @return Invisible logical `TRUE` on successful deletion transaction, `FALSE` otherwise.
+#' @return Invisible `TRUE` once the isolates are gone, `FALSE` if there was
+#'   nothing to remove. Any failure rolls the transaction back and re-raises the
+#'   error, so callers never mistake a failed delete for a successful one.
 #' @export
 remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
   isolates <- setdiff(unique(isolates[!is.na(isolates)]), REF_SOUCHE)
@@ -824,7 +826,7 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
   placeholders <- paste(rep("?", length(isolates)), collapse = ", ")
 
   dbBegin(con)
-  ok <- tryCatch(
+  tryCatch(
     {
       if ("mlst" %in% tables) {
         dbExecute(
@@ -862,28 +864,55 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
           params = as.list(isolates)
         )
       }
-      TRUE
+      # A damaged index can let a DELETE "succeed" without removing the rows,
+      # so check before committing rather than trusting the statements.
+      left <- 0L
+      for (tc in list(c("mlst", "souche"), c("metadata", "isolate"))) {
+        if (tc[1] %in% tables) {
+          left <- left + dbGetQuery(
+            con,
+            sprintf(
+              "SELECT COUNT(*) AS n FROM %s WHERE %s IN (%s)",
+              tc[1], tc[2], placeholders
+            ),
+            params = as.list(isolates)
+          )$n
+        }
+      }
+      if (left > 0) {
+        stop(sprintf(
+          "%d row(s) of the selected isolates are still in the database after the delete",
+          left
+        ))
+      }
+      dbCommit(con)
     },
-    error = function(e) FALSE
+    error = function(e) {
+      try(dbRollback(con), silent = TRUE)
+      log_event(
+        "DB",
+        "remove-isolates",
+        sprintf(
+          "%d isolate(s) failed (rolled back): %s",
+          length(isolates),
+          conditionMessage(e)
+        )
+      )
+      stop(e)
+    }
   )
-  if (isTRUE(ok)) {
-    dbCommit(con)
-  } else {
-    dbRollback(con)
-  }
 
   log_event(
     "DB",
     "remove-isolates",
     sprintf(
-      "%d isolate(s) removed (keep_alleles=%s) %s",
+      "%d isolate(s) removed (keep_alleles=%s)",
       length(isolates),
-      keep_alleles,
-      if (isTRUE(ok)) "" else "failed (rolled back)"
+      keep_alleles
     )
   )
 
-  invisible(ok)
+  invisible(TRUE)
 }
 
 #' Update the Metadata Table

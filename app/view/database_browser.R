@@ -2099,7 +2099,8 @@ server <- function(
         "Removing isolates",
         remove_isolates(db_path(), isolates, keep_alleles = keep_alleles)
       )
-      if (db_failed(removed)) {
+      # FALSE: nothing removable was selected (e.g. only the scheme reference).
+      if (db_failed(removed) || !isTRUE(removed)) {
         return()
       }
       # Drop them from the "was already here" baseline too, so bringing the same
