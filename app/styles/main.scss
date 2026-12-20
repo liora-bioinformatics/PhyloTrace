@@ -5189,7 +5189,7 @@ html.fb-open {
     }
 
     :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating,
-    :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating > * {
+    :is(.fb-crumbs, .fb-places, .fb-status-slot).recalculating>* {
         opacity: 1;
     }
 }
@@ -5216,11 +5216,11 @@ html .shiny-bound-output[id^="app-typing-"] {
             display: none;
         }
 
-        > *:not(.recalculating) {
+        >*:not(.recalculating) {
             opacity: 1;
         }
 
-        &.html-widget-output > * {
+        &.html-widget-output>* {
             visibility: visible;
         }
     }
@@ -8230,6 +8230,28 @@ table.dataTable.overview-table thead>tr>th,
 
 .bslib-page-navbar .navbar,
 .bslib-page-dashboard .navbar {
-    box-shadow: 0 0 5px 0px black;
+    //box-shadow: 0 0 5px 0px black;
+    border-top: 1px solid var(--bs-emphasis-color);
+    border-bottom: 1px var(--bs-emphasis-color);
     z-index: 999;
+}
+
+.bslib-sidebar-layout>.sidebar {
+    border-right: 1px solid var(--bs-emphasis-color);
+}
+
+.bslib-sidebar-layout.sidebar-right>.sidebar {
+    border-left: 1px solid var(--bs-emphasis-color);
+}
+
+.navbar .nav-underline .nav-link,
+.navbar .nav-underline :where(ul.nav.navbar-nav > li)>a,
+.navbar .nav-underline .nav-tabs>li>a,
+.navbar .nav-underline .nav-pills>li>a {
+    padding-bottom: calc(var(--bs-navbar-padding-y, .5rem) * 1.5);
+    margin-bottom: calc(var(--bs-navbar-padding-y, .5rem) * -0.5);
+}
+
+.bslib-sidebar-layout>.main {
+    background: var(--bs-tertiary-bg);
 }
