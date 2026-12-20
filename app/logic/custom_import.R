@@ -27,7 +27,7 @@ box::use(
 
 box::use(
   app / logic / custom_fields,
-  app / logic / database_functions[metadata_columns],
+  app / logic / database_functions[metadata_columns, normalize_geo_values],
   app / logic / db_connect[connect],
   app / logic / db_sources[SOURCE_COL],
   app / logic / field_labels[
@@ -945,6 +945,12 @@ apply_import <- function(db_path, rows, plan) {
       stop(e)
     }
   )
+  # Imported countries, states and coordinates get the same canonical form
+  # as on database load; a state is read against its row's country, which a
+  # per-value check cannot see.
+  if (counts$metadata) {
+    normalize_geo_values(con)
+  }
 
   log_event(
     "DB",

@@ -2,10 +2,12 @@
 #
 # Geographic vocabulary and parsing shared by the metadata grid, the table
 # import, the database load and the Map: the controlled country list (Natural
-# Earth admin-0 units, see dev/build_countries.R) and free-form coordinates.
+# Earth admin-0 units, see dev/build_countries.R), state / province names
+# (admin-1, dev/build_admin1.R) and free-form coordinates.
 
 box::use(
-  stats[setNames],
+  sf[st_area, st_geometry],
+  stats[ave, setNames],
   stringi[stri_replace_all_regex, stri_trans_general, stri_trans_nfc, stri_trans_tolower],
   utils[read.csv],
 )
@@ -102,6 +104,63 @@ coerce_country <- function(v) {
     ))
   }
   list(ok = TRUE, value = hit, reason = "")
+}
+
+# --- states / provinces --------------------------------------------------------
+
+# Natural Earth admin-1 lookup (dev/build_admin1.R), "<adm0_a3> <folded
+# spelling>" -> region name, loaded on first use. A region is found by its
+# name, its ISO 3166-2 code ("US-NY") or that code's suffix ("NY"), which for
+# the US, Canada and Australia is the postal abbreviation.
+.states <- function() {
+  if (is.null(.vocab$states)) {
+    a <- readRDS(box::file("data", "admin1.rds"))
+    iso <- a$iso_3166_2
+    # Natural Earth gives some codes to several regions. One covering nearly
+    # all of the code's area takes it (New South Wales beside Lord Howe
+    # Island, both AU-NSW); otherwise it stays ambiguous (MG-M spans four
+    # Madagascar regions) and is dropped below.
+    shared <- which(nzchar(iso) & iso %in% iso[duplicated(iso)])
+    area <- as.numeric(st_area(st_geometry(a)[shared]))
+    minor <- area < 0.9 * ave(area, iso[shared], FUN = sum)
+    iso[shared[minor & ave(!minor, iso[shared], FUN = any)]] <- ""
+    has <- nzchar(iso)
+    iso <- iso[has]
+    # A spelling two regions of one country share is dropped, not guessed.
+    tier <- function(cc, spelling, name) {
+      d <- data.frame(key = paste(cc, .country_key(spelling)), name = name)
+      d <- unique(d[nzchar(spelling), ])
+      d[!d$key %in% d$key[duplicated(d$key)], ]
+    }
+    d <- rbind(
+      tier(a$adm0_a3, a$name, a$name),
+      tier(
+        rep(a$adm0_a3[has], 2),
+        c(iso, sub("^[^-]*-", "", iso)),
+        rep(a$name[has], 2)
+      )
+    )
+    # Names come first, so a name wins over a code folding to the same key.
+    d <- d[!duplicated(d$key), ]
+    .vocab$states <- setNames(d$name, d$key)
+  }
+  .vocab$states
+}
+
+#' Normalise State / Province Spellings to Their Natural Earth Name
+#'
+#' @param state Character vector of state or province spellings: name, ISO
+#'   3166-2 code ("US-NY") or its suffix ("NY").
+#' @param country Character vector, the same length: each state's country, in
+#'   any spelling `country_code()` reads. A state is only looked up within it.
+#' @return Character vector of admin-1 names, `NA` where the state or its
+#'   country is missing or not recognised.
+#' @export
+match_state <- function(state, country) {
+  cc <- country_code(country)
+  out <- unname(.states()[paste(cc, .country_key(state))])
+  out[is.na(state) | is.na(cc)] <- NA_character_
+  out
 }
 
 # --- coordinates ---------------------------------------------------------------

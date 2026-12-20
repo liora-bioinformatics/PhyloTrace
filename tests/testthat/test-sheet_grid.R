@@ -38,6 +38,27 @@ test_that("accepted values are written with each column's R type", {
   expect_identical(nrow(res$rejected), 0L)
 })
 
+test_that("a state is normalised against its row's country, also one pasted with it", {
+  df <- data.frame(
+    isolate = c("A", "B", "C"),
+    geo_loc_name_country = c("United States of America", "", "Canada"),
+    geo_loc_name_state_province = "",
+    stringsAsFactors = FALSE
+  )
+  res <- sheet_grid$apply_edits(
+    df,
+    .edits(
+      c(1, 2, 2, 3),
+      c("geo_loc_name_state_province", "geo_loc_name_country", "geo_loc_name_state_province",
+        "geo_loc_name_state_province"),
+      c("NY", "USA", "ca", "Atlantis")
+    ),
+    types = c(geo_loc_name_country = "country")
+  )
+  expect_identical(res$data$geo_loc_name_state_province, c("New York", "California", "Atlantis"))
+  expect_identical(nrow(res$rejected), 0L)
+})
+
 test_that("invalid values are rejected with a reason and leave the cell alone", {
   res <- sheet_grid$apply_edits(
     .grid(),

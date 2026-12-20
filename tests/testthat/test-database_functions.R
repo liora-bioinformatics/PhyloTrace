@@ -689,16 +689,18 @@ test_that("load_allele returns an allele's sequence with its hash", {
   expect_null(load_allele(path, 3L))
 })
 
-test_that("sync_metadata_table normalises country spellings and coordinates", {
+test_that("sync_metadata_table normalises countries, states and coordinates", {
   dir <- local_tempdir()
   path <- file.path(dir, "db.sqlite")
   meta <- meta_df(c("A", "B"))
   meta$geo_loc_name_country <- c("Deutschland", "Atlantis")
   meta$geo_loc_coordinates <- c("52,52; 13,40", "not a place")
+  meta$geo_loc_name_state_province <- c("BY", "BY")
   build_db(path, default_local(), metadata = meta)
 
   md <- sync_metadata_table(path)
   md <- md[order(md$isolate), ]
   expect_identical(md$geo_loc_name_country, c("Germany", "Atlantis"))
+  expect_identical(md$geo_loc_name_state_province, c("Bavaria", "BY"))
   expect_identical(md$geo_loc_coordinates, c("52.52, 13.4", "not a place"))
 })
