@@ -2632,6 +2632,12 @@ anim_timeline <- function(p, bins, zoom = NULL) {
   out
 }
 
+# A snapshot's saved date range as two Dates, or NULL when it holds none.
+saved_date_range <- function(x) {
+  dr <- tryCatch(as.Date(unlist(x)), error = function(e) NULL)
+  if (length(dr) == 2L && !anyNA(dr)) dr
+}
+
 # Frame the map on a coordinate set. When the points span an area this is a
 # plain fitBounds (or flyToBounds, for the animated Reset-view); but when every
 # point shares one location — a single isolate, or several co-located ones —
@@ -4335,6 +4341,14 @@ server <- function(
     # frame instead of the new isolates'.
     pending_fit <- shiny$reactiveVal(FALSE)
 
+    # A reopened plot's saved values, held by restore() for the Generate that
+    # redraws it, which spends them: that Generate keeps the saved date range
+    # and heat maximum rather than fitting them to the data again.
+    restored <- NULL
+    # A reopened plot's saved view (lng, lat, zoom), shown in place of the fit
+    # until the reader moves the map or a later Generate frames new data.
+    restored_view <- NULL
+
     # Whole-map render, from the barrier's inputs and nothing else;
     # date-filtering and widget assembly are delegated to the helpers.
     # While hidden (not yet generated — see the `generated` toggle below),
@@ -4373,7 +4387,14 @@ server <- function(
       # re-render until the user moves the map; otherwise keep their view
       # (zoom/center inputs are populated by Leaflet). Framed on all isolates
       # rather than the date window, so an animation does not jump around.
-      if (has_data && (refit || is.null(z) || is.null(ctr))) {
+      if (!is.null(restored_view)) {
+        m <- leaflet$setView(
+          m,
+          lng = restored_view$lng,
+          lat = restored_view$lat,
+          zoom = restored_view$zoom
+        )
+      } else if (has_data && (refit || is.null(z) || is.null(ctr))) {
         m <- frame_coords(m, shown)
       } else if (!is.null(z) && !is.null(ctr)) {
         m <- leaflet$setView(m, lng = ctr$lng, lat = ctr$lat, zoom = z)
@@ -4401,7 +4422,14 @@ server <- function(
     # first reported center instead raced the several re-renders one Generate
     # triggers: a pass could read a view reported before the fit landed and put
     # the map back on the previous data's frame.
-    shiny$observeEvent(input$map_user_view, pending_fit(FALSE), ignoreInit = TRUE)
+    shiny$observeEvent(
+      input$map_user_view,
+      {
+        pending_fit(FALSE)
+        restored_view <<- NULL
+      },
+      ignoreInit = TRUE
+    )
 
     # A new Show selection frames its isolates, as a Generate does.
     shiny$observeEvent(
@@ -4804,7 +4832,9 @@ server <- function(
     # Fit the date slider and the interval buttons to the chosen date variable:
     # the slider spans its dates (a bare year to 31 December), and the
     # intervals stop at its precision.
-    fit_time_controls <- function(coords) {
+    # `keep_range`, when given (a reopened plot's saved range), is the slider's
+    # value instead of the whole span; the bounds still span the data.
+    fit_time_controls <- function(coords, keep_range = NULL) {
       field <- shiny$isolate(date_field())
       values <- if (length(field) && field %in% names(coords)) coords[[field]]
       span <- date_extent(values)
@@ -4819,7 +4849,7 @@ server <- function(
         "map_daterange",
         min = span[[1]],
         max = span[[2]],
-        value = span
+        value = keep_range %||% span
       )
       # "Hour" only makes sense when the values carry a time of day —
       # filter_coords() works in whole days, so an Hour animation over
@@ -4869,17 +4899,22 @@ server <- function(
     # declared: the date range spans the data, and the heatmap's max intensity
     # is the busiest place's isolate count, so the slider spans a range where
     # moving it is visible instead of saturating everywhere.
-    fit_data_controls <- function(coords) {
+    # `keep` holds a reopened plot's saved values, which win over the fit.
+    fit_data_controls <- function(coords, keep = NULL) {
       if (is.null(coords) || !nrow(coords)) {
         return(invisible(NULL))
       }
-      fit_time_controls(coords)
+      fit_time_controls(coords, saved_date_range(keep$map_daterange))
       max_per_place <- max(table(coords$place))
+      heat_max <- suppressWarnings(as.numeric(keep$map_heat_max))
+      if (length(heat_max) != 1L || is.na(heat_max)) {
+        heat_max <- max_per_place
+      }
       shiny$updateSliderInput(
         session,
         "map_heat_max",
-        max = max(max_per_place, 10),
-        value = max_per_place
+        max = max(max_per_place, 10, heat_max),
+        value = heat_max
       )
     }
 
@@ -5011,14 +5046,16 @@ server <- function(
         "declined"
       }
       lookup_skip <<- NULL
+      keep <- restored
+      restored <<- NULL
 
       populate_metadata_selects(force_default = FALSE)
-      draw_generated(meta, skip)
+      draw_generated(meta, skip, keep)
     })
 
     # Geocodes `meta` (cache-first; nothing is sent when `skip_lookup` names
     # why not, see build_map_coords()) and draws the map from it.
-    draw_generated <- function(meta, skip_lookup = "") {
+    draw_generated <- function(meta, skip_lookup = "", keep = NULL) {
       # Started here rather than by the Generate click, as the other engines
       # do, so it never covers the consent dialog.
       viz_helpers$start_plot_loading(session)
@@ -5107,7 +5144,7 @@ server <- function(
             duration = 10
           )
         }
-        fit_data_controls(coords)
+        fit_data_controls(coords, keep)
       }
       map_coords(coords)
       map_regions(built$regions)
@@ -5117,7 +5154,11 @@ server <- function(
       map_generation(map_generation() + 1L)
       # Frame the view on this Generate's data, refitting even if the previous
       # map was left zoomed in on an earlier (e.g. single-isolate) selection.
-      pending_fit(TRUE)
+      # A reopened plot keeps its saved view instead (see restored_view).
+      pending_fit(is.null(keep))
+      if (is.null(keep)) {
+        restored_view <<- NULL
+      }
       # The setup sidebar collapses on Generate (parent), changing the map's
       # width — recompute the Leaflet size once the markers are drawn.
       nudge_resize(350)
@@ -5361,15 +5402,24 @@ server <- function(
         date_field_rebuild(shiny$isolate(date_field_rebuild()) + 1L)
       }
 
-      # Date-range slider: restore as Dates.
-      if (!is.null(vals$map_daterange)) {
-        dr <- tryCatch(
-          as.Date(unlist(vals$map_daterange)),
-          error = function(e) NULL
+      # Date range and heat maximum: applied by the Generate that follows,
+      # once the slider's bounds span the data (before then a saved range
+      # outside the placeholder bounds is clamped).
+      restored <<- vals
+
+      # The view the plot was saved at (Leaflet's own map_zoom/map_center
+      # inputs, which the snapshot collects with the rest of map_*).
+      ctr <- unlist(vals$map_center)
+      zoom <- suppressWarnings(as.numeric(vals$map_zoom))
+      if (
+        is.numeric(ctr) && all(c("lng", "lat") %in% names(ctr)) &&
+          length(zoom) == 1L && !is.na(zoom)
+      ) {
+        restored_view <<- list(
+          lng = ctr[["lng"]],
+          lat = ctr[["lat"]],
+          zoom = zoom
         )
-        if (!is.null(dr) && length(dr) == 2 && !any(is.na(dr))) {
-          shiny$updateSliderInput(session, "map_daterange", value = dr)
-        }
       }
     }
 

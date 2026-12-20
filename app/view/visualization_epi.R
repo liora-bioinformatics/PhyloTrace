@@ -818,6 +818,16 @@ server <- function(
     # Consumed on read.
     restore_interval <- shiny$reactiveVal(NULL)
 
+    # Set by a restore and spent by the next Generate, which then keeps the
+    # saved aspect ratio instead of refitting it (as the AMR engine's).
+    keep_layout <- FALSE
+    # A reopened plot's saved date window, as two Dates, applied to whatever
+    # bins the curve is drawn with (see the epi_bins() observer) -- they can be
+    # rebuilt more than once while a restored interval and date axis settle.
+    # Dropped once the reader takes over: a slider move, a reset, Auto-fit, or
+    # a Generate of their own.
+    restore_window <- NULL
+
     # Whether "Play" is running. Drives the tick loop, the button label, and
     # locking the date-range slider and its step buttons (a manual drag
     # mid-playback is indistinguishable server-side from a tick).
@@ -1286,6 +1296,7 @@ server <- function(
     # there is no value to send them: bumping their counter rebuilds both,
     # which re-applies the fit and rewinds the window to the whole span.
     reset_epi_settings <- function() {
+      restore_window <<- NULL
       annotations(epi_plot$empty_epi_annotations())
       anim_playing(FALSE)
       win_start_idx(0L)
@@ -1352,6 +1363,7 @@ server <- function(
         )
         return()
       }
+      restore_window <<- NULL
       refit_interval()
       # Text size is a bias on the fit, so re-solving the fit drops it: a
       # hand-set 160% left on a freshly fitted layout is not the engine's
@@ -1603,12 +1615,14 @@ server <- function(
       if (!identical(plot_type(), "Epi")) {
         return()
       }
-      draw_curve()
+      keep <- keep_layout
+      keep_layout <<- FALSE
+      draw_curve(refit = !keep)
     })
 
     # Bin the curve and publish it, or say why there is nothing to draw. Only
     # called from observeEvent handlers, which already run isolated.
-    draw_curve <- function() {
+    draw_curve <- function(refit = TRUE) {
       meta <- viz_metadata()
       if (is.null(meta) || !nrow(meta)) {
         shiny$showNotification("No isolate metadata to plot.", type = "warning")
@@ -1650,7 +1664,16 @@ server <- function(
 
       awaiting_dates <<- FALSE
       generated(TRUE)
-      refit_aspect()
+      # Not for the Generate redrawing a reopened plot, which keeps its ratio
+      # and its date window.
+      if (refit) {
+        restore_window <<- NULL
+        refit_aspect()
+      } else {
+        # The bins may already stand from before this Generate, in which case
+        # the epi_bins() observer does not run again to apply the window.
+        apply_restore_window(tryCatch(epi_bins(), error = function(e) NULL))
+      }
     }
 
     # --- playback ------------------------------------------------------------
@@ -1754,9 +1777,31 @@ server <- function(
     # revealed and stops any playback that was running against the old bins.
     shiny$observeEvent(epi_bins(), {
       anim_playing(FALSE)
-      win_start_idx(0L)
-      win_end_idx(0L)
+      if (!apply_restore_window(epi_bins())) {
+        win_start_idx(0L)
+        win_end_idx(0L)
+      }
     })
+
+    # A reopened plot's saved window, snapped to `bins` the way a drag is, for
+    # as long as the reader has not moved on (see restore_window). Whether
+    # there was one to apply.
+    apply_restore_window <- function(bins) {
+      win <- restore_window
+      if (is.null(win) || length(bins) < 2L) {
+        return(FALSE)
+      }
+      s <- max(1L, findInterval(win[1], bins))
+      e <- max(s, findInterval(win[2], bins))
+      win_start_idx(s)
+      win_end_idx(e)
+      shiny$updateSliderInput(
+        session,
+        "epi_daterange",
+        value = slider_bounds(s, e)
+      )
+      TRUE
+    }
 
     # Dragging either handle sets the window — but only when a tick isn't
     # already driving it, or the echo of our own update would fight the loop.
@@ -1771,6 +1816,7 @@ server <- function(
       if (!length(bins)) {
         return(invisible(NULL))
       }
+      restore_window <<- NULL
       vals <- input$epi_daterange
       # The bin a dropped handle lands *inside*. Nearest-bin-start would round
       # a right handle sitting on a bin's last day into the next bin.
@@ -2369,6 +2415,14 @@ server <- function(
       # Same catalogue a reset applies, holding saved values instead of the
       # coded ones.
       apply_controls(session, vals, EPI_CONTROLS)
+      keep_layout <<- TRUE
+      win <- tryCatch(
+        as.Date(unlist(vals$epi_daterange)),
+        error = function(e) NULL
+      )
+      if (length(win) == 2L && !anyNA(win)) {
+        restore_window <<- win
+      }
 
       # The mirrors are what the layout reads, and a restored slider reaches
       # them only via the browser's echo — which never arrives for a value that

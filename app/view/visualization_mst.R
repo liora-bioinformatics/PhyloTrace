@@ -1267,6 +1267,9 @@ server <- function(
       suppressWarnings(max(nchar(as.character(vals)), 1L))
     }
 
+    # Set by a restore and spent by the next Generate (see the tree's).
+    keep_layout <- FALSE
+
     # Solve every geometry control against the drawing the graph makes on this
     # canvas (mst_plot$mst_fit_drawing) and push the answers into the mirrors
     # and the sidebar.
@@ -1327,6 +1330,8 @@ server <- function(
         if (!isTRUE(generated()) && !isTRUE((generate() %||% 0L) > 0L)) {
           return()
         }
+        keep <- keep_layout
+        keep_layout <<- FALSE
 
         populate_metadata_selects()
 
@@ -1358,7 +1363,9 @@ server <- function(
           # No network will render, so the draw that normally ends the loading
           # overlay and the UI hold never comes — end both now.
           end_plot_loading()
-        } else {
+        } else if (!keep) {
+          # Not for the Generate redrawing a reopened plot: its restored
+          # sizes and spacing are the plot, and a fit would overwrite them.
           refit_layout(graph)
         }
         mst_obj(graph)
@@ -1818,6 +1825,7 @@ server <- function(
       # Same catalogue a reset applies, holding saved values instead of the
       # coded ones.
       apply_controls(session, vals, MST_CONTROLS)
+      keep_layout <<- TRUE
       # The mirrors are what the render reads, and a restored input reaches them
       # only via the browser's echo — which never arrives for a control whose
       # value did not change. Writing them here makes a restore take effect on

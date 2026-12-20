@@ -1433,3 +1433,60 @@ test_that("the OpenStreetMap basemap credits its contributors", {
   expect_match(widget_text(m), "OpenStreetMap</a> contributors", fixed = TRUE)
   expect_false(identical(m$x$options$attributionControl, FALSE))
 })
+
+test_that("a reopened map keeps its date range, heat maximum and view", {
+  # Generate fits the date range and heat maximum to the data and frames the
+  # view on it; the Generate that redraws a reopened plot keeps the saved ones
+  # (PHYL-136), and the next Generate fits again.
+  db <- file.path(local_tempdir(), "t.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B")))
+  meta <- data.frame(
+    isolate = c("A", "B", "C"),
+    sample_collection_date = c("2026-01-14", "2026-02-18", "2026-03-03"),
+    geo_loc_name_country = c("Germany", "Germany", "France"),
+    geo_loc_coordinates = c("52.5, 13.4", "48.1, 11.6", "48.857, 2.352"),
+    stringsAsFactors = FALSE
+  )
+  generate <- reactiveVal(NULL)
+
+  testServer(
+    visualization_map$server,
+    args = list(
+      db_path = reactive(db),
+      viz_metadata = reactive(meta),
+      generate = generate,
+      plot_type = reactive("Map")
+    ),
+    {
+      settle(session)
+      sent <- record_input_messages(session)
+      restore(list(
+        map_daterange = c("2026-02-01", "2026-02-28"),
+        map_heat_max = 7,
+        map_zoom = 9,
+        map_center = list(lng = 11.6, lat = 48.1)
+      ))
+      generate(1L)
+      settle(session)
+
+      # A slider's update travels as text; a Date one in epoch milliseconds.
+      heat <- function() as.numeric(sent()[["map_heat_max"]]$value)
+      dr <- sent()[["map_daterange"]]$value
+      expect_equal(
+        as.numeric(unlist(dr)),
+        as.numeric(as.Date(c("2026-02-01", "2026-02-28"))) * 86400000
+      )
+      expect_equal(heat(), 7)
+      # Plain state: read where restore() wrote it, not the test's copy.
+      view <- function() get("restored_view", environment(restore))
+      expect_identical(view(), list(lng = 11.6, lat = 48.1, zoom = 9))
+      expect_false(pending_fit())
+
+      generate(2L)
+      settle(session)
+      expect_null(view())
+      expect_true(pending_fit())
+      expect_equal(heat(), as.numeric(max(table(map_coords()$place))))
+    }
+  )
+})
