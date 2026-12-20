@@ -155,6 +155,19 @@ ui <- function(id) {
           overview_ui$fill_card(
             "Checks",
             shiny$uiOutput(ns("checks")),
+            shiny$div(
+              class = "mt-2",
+              shiny$actionButton(
+                ns("check_integrity"),
+                "Check Database Integrity",
+                icon = shiny$icon("stethoscope"),
+                class = "btn-sm",
+                title = paste(
+                  "Runs SQLite's full integrity check and compares the isolates",
+                  "of every table. Slow on a large database."
+                )
+              )
+            ),
             hint = overview_ui$CHECKS_HINT
           ),
           overview_ui$fill_card(
@@ -722,5 +735,7 @@ server <- function(
     isolates_server(input, output, session, overview)
     distribution_server(input, output, overview)
     diagnostics_server(input, output, overview)
+    # The check itself lives in app/view/db_integrity.R, mounted by main.R.
+    shiny$observeEvent(input$check_integrity, session$userData$check_db_integrity())
   })
 }

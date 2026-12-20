@@ -286,6 +286,23 @@ test_that("remove_isolates never deletes the scheme reference", {
   expect_identical(q1(path, "SELECT COUNT(*) FROM mlst WHERE souche = 'A'"), 0L)
 })
 
+test_that("a failed remove_isolates raises and leaves every isolate in place", {
+  # PHYL-128: a failure inside the transaction used to come back as FALSE,
+  # which the browser read as success. It must raise, with the reason.
+  dir <- local_tempdir()
+  path <- full_db(dir)
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  DBI::dbExecute(
+    con,
+    "CREATE TRIGGER no_del BEFORE DELETE ON metadata BEGIN SELECT RAISE(ABORT, 'boom'); END"
+  )
+  DBI::dbDisconnect(con)
+  before <- isolate_footprint(path, "A")
+
+  expect_error(remove_isolates(path, "A"), "boom")
+  expect_identical(isolate_footprint(path, "A"), before)
+})
+
 test_that("remove_isolates handles multiple names and ignores unknown ones", {
   dir <- local_tempdir()
   path <- full_db(dir)
@@ -689,16 +706,18 @@ test_that("load_allele returns an allele's sequence with its hash", {
   expect_null(load_allele(path, 3L))
 })
 
-test_that("sync_metadata_table normalises country spellings and coordinates", {
+test_that("sync_metadata_table normalises countries, states and coordinates", {
   dir <- local_tempdir()
   path <- file.path(dir, "db.sqlite")
   meta <- meta_df(c("A", "B"))
   meta$geo_loc_name_country <- c("Deutschland", "Atlantis")
   meta$geo_loc_coordinates <- c("52,52; 13,40", "not a place")
+  meta$geo_loc_name_state_province <- c("BY", "BY")
   build_db(path, default_local(), metadata = meta)
 
   md <- sync_metadata_table(path)
   md <- md[order(md$isolate), ]
   expect_identical(md$geo_loc_name_country, c("Germany", "Atlantis"))
+  expect_identical(md$geo_loc_name_state_province, c("Bavaria", "BY"))
   expect_identical(md$geo_loc_coordinates, c("52.52, 13.4", "not a place"))
 })

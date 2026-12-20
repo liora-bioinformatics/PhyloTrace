@@ -31,7 +31,7 @@ box::use(
       AMR_SECTIONS,
       MLST_COL_PREFIX,
     ],
-  app / logic / geo[format_coordinates, match_country, parse_coordinates],
+  app / logic / geo[format_coordinates, match_country, match_state, parse_coordinates],
   app / logic / logging[log_event],
   rlang[`%||%`],
 )
@@ -194,12 +194,15 @@ read_metadata_table <- function(db_path) {
 }
 
 # Rewrites recognised country spellings ("USA", "Deutschland", "DE") to their
-# canonical name, the one the grid offers and the choropleth joins on, and
+# canonical name, the one the grid offers and the choropleth joins on;
+# recognised states, read against their row's country ("NY" in a USA row), to
+# their Natural Earth admin-1 name, so geocoding gets a full name; and
 # readable coordinates to "lat, lon" decimal degrees. Unrecognised values are
 # kept exactly as typed, never blanked: the grid still shows them and the Map
 # reports them. Idempotent, so it runs on every sync and is a no-op once a
 # database holds only canonical values.
-.normalize_geo_values <- function(con) {
+#' @export
+normalize_geo_values <- function(con) {
   fields <- dbListFields(con, "metadata")
   distinct <- function(col) {
     dbGetQuery(
@@ -208,6 +211,20 @@ read_metadata_table <- function(db_path) {
     )$v
   }
   rewrites <- list()
+  # States first, matched by the country as stored now, before that country
+  # is itself rewritten below.
+  states <- data.frame(old = character(0), new = character(0), country = character(0))
+  if (all(c("geo_loc_name_state_province", "geo_loc_name_country") %in% fields)) {
+    p <- dbGetQuery(
+      con,
+      "SELECT DISTINCT geo_loc_name_state_province AS v, geo_loc_name_country AS c
+         FROM metadata
+        WHERE geo_loc_name_state_province IS NOT NULL AND geo_loc_name_country IS NOT NULL"
+    )
+    canon <- match_state(trimws(p$v), trimws(p$c))
+    change <- !is.na(canon) & canon != p$v
+    states <- data.frame(old = p$v[change], new = canon[change], country = p$c[change])
+  }
   if ("geo_loc_name_country" %in% fields) {
     v <- distinct("geo_loc_name_country")
     canon <- match_country(trimws(v))
@@ -223,7 +240,7 @@ read_metadata_table <- function(db_path) {
     change <- readable & canon != v
     rewrites$geo_loc_coordinates <- data.frame(old = v[change], new = canon[change])
   }
-  n <- sum(vapply(rewrites, nrow, integer(1)))
+  n <- nrow(states) + sum(vapply(rewrites, nrow, integer(1)))
   if (!n) {
     return(invisible(0L))
   }
@@ -231,6 +248,14 @@ read_metadata_table <- function(db_path) {
   dbBegin(con)
   tryCatch(
     {
+      if (nrow(states)) {
+        dbExecute(
+          con,
+          "UPDATE metadata SET geo_loc_name_state_province = ?
+            WHERE geo_loc_name_state_province = ? AND geo_loc_name_country = ?",
+          params = list(states$new, states$old, states$country)
+        )
+      }
       for (col in names(rewrites)) {
         r <- rewrites[[col]]
         if (nrow(r)) {
@@ -316,7 +341,7 @@ sync_metadata_table <- function(db_path) {
     for (col in setdiff(METADATA_COLS, dbListFields(con, "metadata"))) {
       dbExecute(con, sprintf('ALTER TABLE metadata ADD COLUMN "%s" TEXT', col))
     }
-    .normalize_geo_values(con)
+    normalize_geo_values(con)
 
     existing <- dbReadTable(con, "metadata")
     new_isolates <- setdiff(isolates, existing$isolate)
@@ -784,7 +809,9 @@ append_amr_matrix <- function(meta, db_path, absent = NULL) {
 #' @param db_path Character path to the SQLite database file.
 #' @param isolates Character vector of isolate IDs/names to remove.
 #' @param keep_alleles Logical; if `TRUE`, orphan allele sequences are kept for matching.
-#' @return Invisible logical `TRUE` on successful deletion transaction, `FALSE` otherwise.
+#' @return Invisible `TRUE` once the isolates are gone, `FALSE` if there was
+#'   nothing to remove. Any failure rolls the transaction back and re-raises the
+#'   error, so callers never mistake a failed delete for a successful one.
 #' @export
 remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
   isolates <- setdiff(unique(isolates[!is.na(isolates)]), REF_SOUCHE)
@@ -799,7 +826,7 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
   placeholders <- paste(rep("?", length(isolates)), collapse = ", ")
 
   dbBegin(con)
-  ok <- tryCatch(
+  tryCatch(
     {
       if ("mlst" %in% tables) {
         dbExecute(
@@ -837,28 +864,55 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
           params = as.list(isolates)
         )
       }
-      TRUE
+      # A damaged index can let a DELETE "succeed" without removing the rows,
+      # so check before committing rather than trusting the statements.
+      left <- 0L
+      for (tc in list(c("mlst", "souche"), c("metadata", "isolate"))) {
+        if (tc[1] %in% tables) {
+          left <- left + dbGetQuery(
+            con,
+            sprintf(
+              "SELECT COUNT(*) AS n FROM %s WHERE %s IN (%s)",
+              tc[1], tc[2], placeholders
+            ),
+            params = as.list(isolates)
+          )$n
+        }
+      }
+      if (left > 0) {
+        stop(sprintf(
+          "%d row(s) of the selected isolates are still in the database after the delete",
+          left
+        ))
+      }
+      dbCommit(con)
     },
-    error = function(e) FALSE
+    error = function(e) {
+      try(dbRollback(con), silent = TRUE)
+      log_event(
+        "DB",
+        "remove-isolates",
+        sprintf(
+          "%d isolate(s) failed (rolled back): %s",
+          length(isolates),
+          conditionMessage(e)
+        )
+      )
+      stop(e)
+    }
   )
-  if (isTRUE(ok)) {
-    dbCommit(con)
-  } else {
-    dbRollback(con)
-  }
 
   log_event(
     "DB",
     "remove-isolates",
     sprintf(
-      "%d isolate(s) removed (keep_alleles=%s) %s",
+      "%d isolate(s) removed (keep_alleles=%s)",
       length(isolates),
-      keep_alleles,
-      if (isTRUE(ok)) "" else "failed (rolled back)"
+      keep_alleles
     )
   )
 
-  invisible(ok)
+  invisible(TRUE)
 }
 
 #' Update the Metadata Table

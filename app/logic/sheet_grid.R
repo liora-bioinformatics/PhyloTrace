@@ -18,7 +18,11 @@ box::use(
     custom_fields[coerce_custom_value, custom_col, listed_levels],
   app / logic / field_labels[field_labels_for],
   app / logic / field_types[TYPE_LABELS],
+  app / logic / geo[match_state],
 )
+
+COUNTRY_COL <- "geo_loc_name_country"
+STATE_COL <- "geo_loc_name_state_province"
 
 # Undo steps kept per grid; the oldest are dropped beyond this.
 HISTORY_LIMIT <- 100L
@@ -173,6 +177,19 @@ apply_edits <- function(
       ok[[k]] <- isTRUE(res$ok)
       stored[[k]] <- as.character(res$value)
       reason[[k]] <- res$reason
+    }
+    # A state is read against its row's country, so it is free text to the
+    # type check and normalised here instead: "NY" in a USA row is stored as
+    # "New York". A country pasted in the same batch is the one it is read
+    # against; an unrecognised state is kept as typed.
+    st <- which(ok & edits$column == STATE_COL)
+    if (length(st) && COUNTRY_COL %in% names(df)) {
+      country <- as.character(df[[COUNTRY_COL]][edits$row[st]])
+      ce <- which(ok & edits$column == COUNTRY_COL)
+      m <- match(edits$row[st], edits$row[ce])
+      country[!is.na(m)] <- stored[ce][m[!is.na(m)]]
+      hit <- match_state(stored[st], country)
+      stored[st][!is.na(hit)] <- hit[!is.na(hit)]
     }
   }
   blank <- is.na(stored) | !nzchar(stored)

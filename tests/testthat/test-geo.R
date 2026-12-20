@@ -9,6 +9,25 @@ impl <- attr(geo, "namespace")
 
 # --- countries -----------------------------------------------------------------
 
+test_that("states resolve by name, ISO 3166-2 code or postal suffix within their country", {
+  got <- geo$match_state(
+    c("NY", " ny ", "US-NY", "new york", "CA", "ON", "Bavaria", "NSW", "Boeny"),
+    c("USA", "US", "United States", "USA", "USA", "Canada", "DE", "Australia", "Madagascar")
+  )
+  expect_identical(got, c(
+    rep("New York", 4), "California", "Ontario", "Bavaria", "New South Wales", "Boeny"
+  ))
+})
+
+test_that("states are not guessed without a country or across countries", {
+  got <- geo$match_state(
+    c("NY", "NY", NA, "CA", "MG-M", "Atlantis"),
+    c(NA, "Atlantis", "USA", "Canada", "Madagascar", "USA")
+  )
+  expect_identical(got, rep(NA_character_, 6))
+})
+
+
 test_that("country spellings, codes and languages resolve to one canonical name", {
   got <- geo$match_country(c(
     "Germany", "germany", " Deutschland ", "DE", "DEU", "Allemagne",

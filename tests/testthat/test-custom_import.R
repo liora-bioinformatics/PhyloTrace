@@ -1,5 +1,5 @@
 box::use(
-  DBI[dbConnect, dbDisconnect, dbExecute],
+  DBI[dbConnect, dbDisconnect, dbExecute, dbListFields],
   openxlsx[write.xlsx],
   RSQLite[SQLite],
   testthat[
@@ -467,6 +467,31 @@ test_that("importing into the country field stores canonical names and rejects u
     paste(unlist(problems), collapse = " "),
     "1 value\\(s\\) do not fit the existing country type"
   )
+})
+
+test_that("importing state abbreviations stores the full name of the row's country's state", {
+  path <- fixture()
+  con <- dbConnect(SQLite(), path)
+  if (!"geo_loc_name_state_province" %in% dbListFields(con, "metadata")) {
+    dbExecute(con, "ALTER TABLE metadata ADD COLUMN geo_loc_name_state_province TEXT")
+  }
+  dbDisconnect(con)
+  rows <- data.frame(
+    isolate = c("A", "B"),
+    country = c("USA", "USA"),
+    state = c("NY", "Atlantis"),
+    stringsAsFactors = FALSE
+  )
+  plan <- data.frame(
+    header = c("country", "state"),
+    action = "overwrite",
+    name = c("geo_loc_name_country", "geo_loc_name_state_province"),
+    type = NA_character_,
+    stringsAsFactors = FALSE
+  )
+  custom_import$apply_import(path, rows, plan)
+  meta <- qdf(path, "SELECT * FROM metadata ORDER BY isolate")
+  expect_identical(meta$geo_loc_name_state_province, c("New York", "Atlantis"))
 })
 
 test_that("importing coordinates stores them as decimal degrees", {
