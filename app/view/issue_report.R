@@ -54,6 +54,8 @@ server <- function(id) {
       showModal(modalDialog(
         title = if (is_error) "Report this error" else "Contact PhyloTrace support",
         easyClose = FALSE,
+        # Caps the dialog at the viewport and scrolls the body, keeping Send in view.
+        class = "info-modal",
         if (is_error) {
           div(class = "alert alert-danger py-2", r$message)
         },
@@ -72,12 +74,10 @@ server <- function(id) {
         p(
           class = "text-muted mb-0 mt-2",
           style = "font-size:0.8rem;",
-          "Logs and screenshot are sent to Liora Bioinformatics only if you click Send. ",
-          "Logs contain file names and app events but no sequence data; your home folder ",
-          "is masked. The report is used only to investigate your issue and reply to you. ",
-          "If you are offline, it is kept on this computer and sent the next time ",
-          "PhyloTrace starts. How we store and protect your data, and your rights under ",
-          "the GDPR, are described in our ",
+          "Logs (file names and app events, no sequence data, home folder masked) ",
+          "and the screenshot go to Liora Bioinformatics only when you click Send, ",
+          "solely to handle your request. Offline, the report is sent at next start. ",
+          "Storage, protection and your GDPR rights: see our ",
           tags$a(href = PRIVACY, target = "_blank", rel = "noopener noreferrer", "Privacy Policy"),
           "."
         ),
@@ -103,7 +103,10 @@ server <- function(id) {
         checkboxInput(ns("include_shot"), "Include screenshot", FALSE),
         tags$img(
           src = s,
-          style = "display:block;width:100%;border:1px solid var(--bs-border-color);"
+          style = paste(
+            "display:block;max-width:100%;max-height:12rem;margin:0 auto;",
+            "border:1px solid var(--bs-border-color);"
+          )
         )
       )
     })
