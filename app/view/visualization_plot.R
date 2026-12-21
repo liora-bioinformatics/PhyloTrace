@@ -838,20 +838,22 @@ server <- function(
     # Say it once, when it happens, rather than leaving the user to notice that
     # Generate has lit up. Fires only for a plot already on screen - before the
     # first Generate there is nothing to be out of date.
+    #
+    # Every open plot tab runs this observer and they all fire on the same
+    # removal, so the toast carries a fixed, un-namespaced id: each tab replaces
+    # the previous one and the user sees a single notice. Hence the generic
+    # wording - the per-tab detail is in each tab's sidebar (selection_info).
     reg(observeEvent(plot_missing(), {
-      n <- length(plot_missing())
-      if (!n) {
+      if (!length(plot_missing())) {
         return()
       }
       showNotification(
         tagList(
-          tags$strong(sprintf(
-            "%d isolate(s) in this plot were removed from the database.",
-            n
-          )),
+          tags$strong("Open plots show isolates removed from the database."),
           tags$br(),
-          "The plot still shows them."
+          "Press Generate in the affected plot tabs to update them."
         ),
+        id = "viz-plot-missing",
         type = "warning",
         duration = 12
       )
@@ -993,11 +995,18 @@ server <- function(
     # mid-run therefore computes the same correct tree it would have before
     # the run started; the new isolates join it once the run finishes and the
     # sidebar count updates (see plot_stale()).
+    #
+    # The exception is a plot that still draws removed isolates: that plot is
+    # wrong, not merely dated, so Generate is offered in warning colour. The
+    # sidebar selection has already dropped the removed names (see the
+    # reconcile observer above), so a press redraws without them.
     reg(observe({
-      pending <- isTRUE(pending_changes())
+      removed <- length(plot_missing()) > 0L
+      pending <- isTRUE(pending_changes()) || removed
       shinyjs::toggleState("generate", condition = pending)
       shinyjs::toggleClass("generate", "is-pending", condition = pending)
-      shinyjs::toggleClass("generate", "btn-primary", condition = pending)
+      shinyjs::toggleClass("generate", "btn-primary", condition = pending && !removed)
+      shinyjs::toggleClass("generate", "btn-warning", condition = removed)
     }))
 
     # ------------------------------------------------------ time filter ---
@@ -1423,7 +1432,10 @@ server <- function(
           icon("triangle-exclamation"),
           " ",
           if (missing_n) {
-            sprintf("%d isolate(s) in this plot were removed.", missing_n)
+            sprintf(
+              "%d isolate(s) in this plot were removed. Generate to update.",
+              missing_n
+            )
           },
           if (missing_n && new_n) " ",
           if (new_n) {

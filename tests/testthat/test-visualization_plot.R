@@ -121,6 +121,22 @@ test_that("isolates removed from the database are reported as missing", {
   }))
 })
 
+test_that("Generate after a removal redraws without the removed isolates", {
+  # Generate is offered (in warning colour) for exactly this case, so a press
+  # has to clear it.
+  with_tab(c("A", "B", "C"), quote({
+    session$setInputs(generate = 1)
+    session$flushReact()
+    pool_is(c("A"))
+    session$flushReact()
+    session$setInputs(generate = 2)
+    session$flushReact()
+
+    expect_identical(isolate(plot_missing()), character(0))
+    expect_identical(isolate(applied_metadata())$isolate, "A")
+  }))
+})
+
 test_that("new isolates count as stale for a plot drawn from the whole database", {
   # No explicit selection means "all isolates", so a newly typed isolate would
   # join the plot on the next Generate.

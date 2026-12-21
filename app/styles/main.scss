@@ -1880,6 +1880,12 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     }
 }
 
+// Same pulse in warning colour when the plot still draws removed isolates.
+#plot-setup .btn-warning.is-pending,
+.plot-setup .btn-warning.is-pending {
+    --bs-primary-bg-subtle: var(--bs-warning-bg-subtle);
+}
+
 // A disabled Generate should read as "nothing to apply", not as "broken".
 #plot-setup .btn#generate:disabled,
 .plot-setup .btn:disabled {
