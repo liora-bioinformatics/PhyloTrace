@@ -1638,5 +1638,39 @@
       "license": "CC BY 2.5",
       "source": "https://commons.wikimedia.org/wiki/File:Shewanella_oneidensis.png"
     }
+  },
+  {
+    "species": "Klebsiella_huaxiensis",
+    "abb": "Khuaxiensis",
+    "query_name": "Klebsiella huaxiensis",
+    "ncbi_taxid": 2153354,
+    "scientific_name": "Klebsiella huaxiensis",
+    "rank": "species",
+    "lineage": {
+      "phylum": "Pseudomonadota",
+      "class": "Gammaproteobacteria",
+      "order": "Enterobacterales",
+      "family": "Enterobacteriaceae",
+      "genus": "Klebsiella"
+    },
+    "summary": "Klebsiella huaxiensis is a Gram-negative, rod-shaped, facultatively anaerobic bacterium of the family Enterobacteriaceae, described in 2019 from human urine. It belongs to the Klebsiella oxytoca species complex and is only rarely reported from human samples. Routine identification reports it as K. oxytoca, so genomic methods such as cgMLST are needed to recognise it.",
+    "summary_source": "synthesized"
+  },
+  {
+    "species": "Klebsiella_spallanzanii",
+    "abb": "Kspallanzanii",
+    "query_name": "Klebsiella spallanzanii",
+    "ncbi_taxid": 2587528,
+    "scientific_name": "Klebsiella spallanzanii",
+    "rank": "species",
+    "lineage": {
+      "phylum": "Pseudomonadota",
+      "class": "Gammaproteobacteria",
+      "order": "Enterobacterales",
+      "family": "Enterobacteriaceae",
+      "genus": "Klebsiella"
+    },
+    "summary": "Klebsiella spallanzanii is a Gram-negative, rod-shaped, facultatively anaerobic bacterium of the family Enterobacteriaceae, described in 2019 from human urine, cow faeces and farm surfaces. It belongs to the Klebsiella oxytoca species complex, whose members are opportunistic pathogens. Routine identification reports it as K. oxytoca, so genomic methods such as cgMLST are needed to recognise it.",
+    "summary_source": "synthesized"
   }
 ]

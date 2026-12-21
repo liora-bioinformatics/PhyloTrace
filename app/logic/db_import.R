@@ -31,6 +31,7 @@ box::use(
   app / logic / database_functions[ISOLATE_KEYED_TABLES, load_db_species, sync_metadata_table],
   app / logic / db_compat[REF_SOUCHE, attach_ro, check_import_compatibility, connect_ro],
   app / logic / db_connect[connect],
+  app / logic / db_staging[staged_isolate_names],
   app / logic / db_sources[SOURCE_COL, db_uuid, register_source],
   app / logic / genome_hash[GENOME_HASHES_DDL],
   app / logic / logging[log_event],
@@ -182,6 +183,9 @@ isolate_profile_hashes <- function(db_path) {
 classify_isolate_collisions <- function(local_path, ext_path) {
   local <- isolate_profile_hashes(local_path)
   ext <- isolate_profile_hashes(ext_path)
+  # A staged isolate holds its name as firmly as a typed one: importing a
+  # second isolate under it would be read as one profile (see db_staging.R).
+  staged <- staged_isolate_names(local_path)
 
   if (!length(ext)) {
     return(data.frame(
@@ -194,7 +198,9 @@ classify_isolate_collisions <- function(local_path, ext_path) {
   status <- vapply(
     names(ext),
     function(nm) {
-      if (!nm %in% names(local)) {
+      if (nm %in% staged && !nm %in% names(local)) {
+        "name_clash"
+      } else if (!nm %in% names(local)) {
         "new"
       } else if (identical(unname(ext[[nm]]), unname(local[[nm]]))) {
         "identical_duplicate"
@@ -248,7 +254,12 @@ suggest_rename <- function(name, taken) {
 }
 
 # Validates resolution table actions, target identifier constraints, and collision rules.
-.validate_resolutions <- function(resolutions, local_isolates, ext_isolates) {
+.validate_resolutions <- function(
+  resolutions,
+  local_isolates,
+  ext_isolates,
+  staged_isolates = character(0)
+) {
   need <- c("ext_isolate", "action", "final_isolate")
   if (!all(need %in% names(resolutions))) {
     stop("`resolutions` needs columns: ", paste(need, collapse = ", "))
@@ -292,8 +303,16 @@ suggest_rename <- function(name, taken) {
     stop("Every imported isolate needs a non-empty name.")
   }
 
+  if (REF_SOUCHE %in% accepted$final_isolate) {
+    stop(
+      "'",
+      REF_SOUCHE,
+      "' is reserved for the scheme reference and cannot name an isolate."
+    )
+  }
+
   fresh <- accepted$action %in% c("add", "rename")
-  clash <- accepted$final_isolate[fresh] %in% local_isolates
+  clash <- accepted$final_isolate[fresh] %in% c(local_isolates, staged_isolates)
   if (any(clash)) {
     stop(
       "Target name(s) already in the database: ",
@@ -915,7 +934,12 @@ merge_databases <- function(
 
   local_isolates <- attr(compat, "local")$isolates
   ext_isolates <- attr(compat, "ext")$isolates
-  accepted <- .validate_resolutions(resolutions, local_isolates, ext_isolates)
+  accepted <- .validate_resolutions(
+    resolutions,
+    local_isolates,
+    ext_isolates,
+    staged_isolate_names(local_path)
+  )
 
   work <- paste0(local_path, ".import-work")
   if (file.exists(work)) {

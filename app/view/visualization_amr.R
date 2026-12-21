@@ -72,10 +72,11 @@ box::use(
   app /
     logic /
     mapping_engine[
-      aesthetic_block_reason,
+      apply_mapping_selection,
       assign_mapping_layer,
       granularity_profile,
       is_date_profile,
+      mapping_capacity,
       max_layers,
       rebalance_layers,
       set_layer_granularity
@@ -117,7 +118,6 @@ box::use(
       find_layer,
       layer_cards,
       layer_defaults,
-      layer_has_field,
       layer_id_source,
       normalize_layers
     ],
@@ -287,8 +287,8 @@ COND_HEATMAPS <- "input.amr_mode != 'prevalence'"
 # "Reset settings" and the Analysis restore -- see control_families() and the
 # reset reference at the top of viz_helpers.R.
 #
-# `amr_layer_add` is absent because it clears itself the moment it is picked
-# from. `amr_genes` is filed but carries no default: it is rendered server-side
+# `amr_layer_add` is absent because it is re-ticked from the strip list
+# whenever that changes. `amr_genes` is filed but carries no default: it is rendered server-side
 # from the database's own gene list, so a reset rebuilds it (genes_rebuild)
 # rather than sending it a value.
 AMR_CONTROLS <- control_families(
@@ -735,7 +735,17 @@ amr_controls <- function(ns) {
         # app/logic/mapping_engine.R decides the rest. Every variable this
         # database holds is offered, each carrying its own value count and
         # type, and each mapping becomes one colour strip beside the rows.
-        field_select(ns, "amr_layer_add", "Map a variable"),
+        # Several at once: tick, then confirm. Ticked = mapped, so unticking
+        # one and confirming removes its strip.
+        field_select(
+          ns,
+          "amr_layer_add",
+          "Map variables",
+          placeholder = "Pick variables ...",
+          multiple = TRUE,
+          max_values = max_layers(MEDIUM),
+          update_on = "close"
+        ),
         shiny$uiOutput(ns("amr_layers_ui"))
       ),
       # Colors -------------------------------------------------------------
@@ -1289,56 +1299,49 @@ server <- function(
     shiny$observe({
       prof <- profiles()
       shiny$req(nrow(prof))
-      update_field_select(session, "amr_layer_add", prof)
+      # Ticked = mapped, re-synced whenever the strips change anywhere (card
+      # delete, reset, a restored analysis), with the ceiling in the label.
+      layers <- amr_layers()
+      update_field_select(
+        session,
+        "amr_layer_add",
+        prof,
+        selected = vapply(layers, function(l) l$field, character(1)),
+        label = sprintf(
+          "Map variables (%d of %d)",
+          length(layers),
+          mapping_capacity(MEDIUM)
+        )
+      )
     })
 
-    # Picking a variable adds a strip; the engine decides its palette from the
-    # variable's own profile and from what the other strips already hold.
-    shiny$observeEvent(input$amr_layer_add, {
-      field <- input$amr_layer_add
-      shiny$req(nzchar(field %||% ""))
-      # Cleared straight away so the same variable can be re-picked after a
-      # delete, and so the selection cannot re-fire on a later flush.
-      updateVirtualSelect(
-        inputId = "amr_layer_add",
-        session = session,
-        selected = character(0)
-      )
-
+    # The picker's confirm button reports the whole ticked set (see
+    # app/js/virtual-select-popup-confirm.js); cancel reports nothing. The
+    # difference to what is mapped is applied as one batch, so the heatmap
+    # redraws once however many strips changed. The engine decides each
+    # strip's palette from the variable's own profile and the other strips.
+    shiny$observeEvent(input$amr_layer_add_confirm, {
       layers <- amr_layers()
-      if (layer_has_field(layers, field)) {
-        return()
-      }
-      if (length(layers) >= max_layers(MEDIUM)) {
+      res <- apply_mapping_selection(
+        layers,
+        unlist(input$amr_layer_add_confirm),
+        profiles(),
+        MEDIUM,
+        viz_metadata(),
+        new_id = next_layer_id
+      )
+      if (length(res$skipped)) {
         shiny$showNotification(
-          sprintf(
-            paste(
-              "%d annotation strips is the most the heatmap can show at once.",
-              "Remove one first."
-            ),
-            max_layers(MEDIUM)
+          paste(
+            "Not mapped, the heatmap has no room left for:",
+            paste(res$skipped, collapse = ", ")
           ),
           type = "warning"
         )
-        return()
       }
-      prof <- profile_for(profiles(), field)
-      layer <- assign_mapping_layer(
-        prof,
-        layers,
-        next_layer_id(),
-        MEDIUM,
-        viz_metadata()[[field]]
-      )
-      if (is.null(layer)) {
-        shiny$showNotification(
-          aesthetic_block_reason(prof, NULL, MEDIUM) %||%
-            "That variable cannot be mapped.",
-          type = "warning"
-        )
-        return()
+      if (!identical(res$layers, layers)) {
+        amr_layers(res$layers)
       }
-      amr_layers(c(layers, list(layer)))
     })
 
     # One delegated handler per action rather than one observer per row: an

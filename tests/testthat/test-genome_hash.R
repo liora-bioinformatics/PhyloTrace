@@ -86,6 +86,28 @@ test_that("the digest ignores headers, wrapping, case and contig order", {
   expect_identical(a$algorithm, GENOME_HASH_ALGORITHM)
 })
 
+test_that("normalization pins the digest across case, N, CRLF and stray characters", {
+  # The expected value was computed before .normalize() switched regex engines
+  # (PHYL-146). Any change here silently re-identifies every stored assembly.
+  dir <- local_tempdir()
+  pinned <- "o1i4kUBxHB8Cf8YJ_rlAEycCBmyW4GOO"
+
+  plain <- fasta(dir, "plain.fa", c(">c1", C1, ">c2", C2))
+
+  messy <- file.path(dir, "messy.fa")
+  writeBin(charToRaw(paste0(paste(c(
+    ">x",
+    "acgt-acgt nnnn*GGGG",
+    "cccc1aaaa.tttt",
+    ">y",
+    "tttt\tGGGGCCCC",
+    "aaaacgtacgtaggca"
+  ), collapse = "\r\n"), "\r\n")), messy)
+
+  expect_identical(genome_digest(plain)$genome_digest, pinned)
+  expect_identical(genome_digest(messy)$genome_digest, pinned)
+})
+
 test_that("a single changed base changes the digest", {
   dir <- local_tempdir()
   mutated <- paste0(substr(C1, 1, 27), "A")

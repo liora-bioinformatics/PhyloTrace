@@ -590,3 +590,107 @@ test_that("a granularity given for a non-date is ignored", {
   )
   expect_null(layer$granularity)
 })
+
+# --- Batch selection (multi-select picker) ------------------------------------
+
+# A profile frame of several fields, as the picker's choices would carry.
+profs_of <- function(...) {
+  specs <- list(...)
+  do.call(rbind, lapply(names(specs), function(f) {
+    s <- specs[[f]]
+    prof(s$levels, field = f, continuous = s$continuous)
+  }))
+}
+
+id_source <- function() {
+  n <- 0L
+  function() {
+    n <<- n + 1L
+    paste0("L", n)
+  }
+}
+
+fields_of <- function(layers) vapply(layers, function(l) l$field, character(1))
+
+test_that("capacity is the medium's ceiling less the channels switched off", {
+  expect_identical(mapping_engine$mapping_capacity("tree"), 13L)
+  expect_identical(mapping_engine$mapping_capacity("tree", "tiplab_color"), 12L)
+  expect_identical(mapping_engine$mapping_capacity("amr"), 10L)
+  expect_identical(mapping_engine$mapping_capacity("mst"), 1L)
+})
+
+test_that("a batch adds every ticked field, in order, with distinct palettes", {
+  p <- profs_of(a = list(levels = 4), b = list(levels = 8), c = list(levels = 20))
+  res <- mapping_engine$apply_mapping_selection(
+    list(), c("a", "b", "c"), p, new_id = id_source()
+  )
+  expect_identical(fields_of(res$layers), c("a", "b", "c"))
+  expect_length(res$skipped, 0)
+  pals <- unlist(lapply(res$layers, function(l) l$palette))
+  expect_identical(anyDuplicated(pals), 0L)
+  expect_identical(res$layers[[1]]$aesthetic, "tippoint_shape")
+})
+
+test_that("an unchanged selection is a no-op, returning the same list", {
+  p <- profs_of(a = list(levels = 4), b = list(levels = 8))
+  first <- mapping_engine$apply_mapping_selection(
+    list(), c("a", "b"), p, new_id = id_source()
+  )$layers
+  again <- mapping_engine$apply_mapping_selection(
+    first, c("b", "a"), p, new_id = function() stop("no id should be minted")
+  )
+  expect_identical(again$layers, first)
+})
+
+test_that("unticking removes the layer, edits and all, and keeps the rest", {
+  p <- profs_of(a = list(levels = 4), b = list(levels = 8))
+  ls <- mapping_engine$apply_mapping_selection(
+    list(), c("a", "b"), p, new_id = id_source()
+  )$layers
+  ls[[2]]$auto <- FALSE
+  res <- mapping_engine$apply_mapping_selection(ls, "a", p, new_id = id_source())
+  expect_identical(fields_of(res$layers), "a")
+  res <- mapping_engine$apply_mapping_selection(ls, "b", p, new_id = id_source())
+  expect_identical(res$layers[[1]], ls[[2]])
+  expect_length(
+    mapping_engine$apply_mapping_selection(ls, NULL, p, new_id = id_source())$layers,
+    0
+  )
+})
+
+test_that("past the cap, what fits is added and the rest is named", {
+  specs <- stats::setNames(
+    rep(list(list(levels = 20)), 12),
+    sprintf("f%02d", 1:12)
+  )
+  p <- do.call(profs_of, specs)
+  res <- mapping_engine$apply_mapping_selection(
+    list(), p$field, p, medium = "amr", new_id = id_source()
+  )
+  expect_length(res$layers, 10)
+  expect_identical(res$skipped, p$label[11:12])
+})
+
+test_that("an ungroupable field is skipped, not mapped", {
+  p <- profs_of(a = list(levels = 4), u = list(levels = 40))
+  res <- mapping_engine$apply_mapping_selection(
+    list(), c("a", "u"), p, new_id = id_source()
+  )
+  expect_identical(fields_of(res$layers), "a")
+  expect_identical(res$skipped, p$label[p$field == "u"])
+})
+
+test_that("channels switched off lower the ceiling", {
+  # One narrow variable for shape; the rest only fit colour or a strip.
+  specs <- stats::setNames(
+    c(list(list(levels = 4)), rep(list(list(levels = 20)), 13)),
+    sprintf("f%02d", 1:14)
+  )
+  p <- do.call(profs_of, specs)
+  res <- mapping_engine$apply_mapping_selection(
+    list(), p$field, p, off = "tiplab_color", new_id = id_source()
+  )
+  expect_length(res$layers, 12)
+  expect_length(res$skipped, 2)
+  expect_false(any(vapply(res$layers, function(l) l$aesthetic, "") == "tiplab_color"))
+})
