@@ -181,6 +181,22 @@ descriptions <- c(
     "as cgMLST are used to resolve the constituent species, which routine",
     "tests cannot separate."
   ),
+  "Klebsiella_huaxiensis" = paste(
+    "Klebsiella huaxiensis is a Gram-negative, rod-shaped, facultatively",
+    "anaerobic bacterium of the family Enterobacteriaceae, described in 2019",
+    "from human urine. It belongs to the Klebsiella oxytoca species complex",
+    "and is only rarely reported from human samples. Routine identification",
+    "reports it as K. oxytoca, so genomic methods such as cgMLST are needed",
+    "to recognise it."
+  ),
+  "Klebsiella_spallanzanii" = paste(
+    "Klebsiella spallanzanii is a Gram-negative, rod-shaped, facultatively",
+    "anaerobic bacterium of the family Enterobacteriaceae, described in 2019",
+    "from human urine, cow faeces and farm surfaces. It belongs to the",
+    "Klebsiella oxytoca species complex, whose members are opportunistic",
+    "pathogens. Routine identification reports it as K. oxytoca, so genomic",
+    "methods such as cgMLST are needed to recognise it."
+  ),
   "Klebsiella_pneumoniae/variicola/quasipneumoniae" = paste(
     "The Klebsiella pneumoniae complex (K. pneumoniae sensu lato) groups",
     "closely related, Gram-negative, encapsulated rods of the family",

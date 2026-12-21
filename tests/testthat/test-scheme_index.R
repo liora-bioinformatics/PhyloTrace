@@ -56,6 +56,8 @@ test_that("a species finds schemes whose provider declares it as a taxon", {
   # PubMLST's K. oxytoca schemes are designed for the whole species complex.
   hits <- scheme_index$schemes_for_species("Klebsiella michiganensis")
   expect_true("pubmlst_koxytoca_seqdef/2" %in% hits$source_id)
+  # Species declared only as taxa of a cgMLST scheme are in the catalog too.
+  expect_true(all(c("Klebsiella huaxiensis", "Klebsiella spallanzanii") %in% species_catalog()$label))
   # A renamed species finds its scheme under the current NCBI name too.
   hits <- scheme_index$schemes_for_species("Mycoplasmopsis bovis")
   expect_true("pubmlst_mbovis_seqdef/1" %in% hits$source_id)
