@@ -252,6 +252,29 @@ read_metadata_table <- function(db_path) {
   invisible(n)
 }
 
+# One `metadata` row per isolate, enforced by the database rather than only by
+# the code paths that append rows. Created here because every database load
+# runs sync_metadata_table(), so tables written without it (dbWriteTable(),
+# an export, a merge into an empty database) gain it on their next load. A table
+# that already holds a duplicate keeps loading: the failure is logged, and the
+# index is retried on every sync.
+.ensure_isolate_index <- function(con) {
+  tryCatch(
+    dbExecute(
+      con,
+      "CREATE UNIQUE INDEX IF NOT EXISTS ux_metadata_isolate ON metadata (isolate)"
+    ),
+    error = function(e) {
+      log_event(
+        "DB",
+        "metadata",
+        paste("unique isolate index not created:", conditionMessage(e))
+      )
+    }
+  )
+  invisible(NULL)
+}
+
 #' Construct or Synchronize Metadata Table
 #'
 #' Ensures the `metadata` table exists in the database, with every built-in
@@ -317,6 +340,7 @@ sync_metadata_table <- function(db_path) {
       dbExecute(con, sprintf('ALTER TABLE metadata ADD COLUMN "%s" TEXT', col))
     }
     .normalize_geo_values(con)
+    .ensure_isolate_index(con)
 
     existing <- dbReadTable(con, "metadata")
     new_isolates <- setdiff(isolates, existing$isolate)
@@ -342,6 +366,7 @@ sync_metadata_table <- function(db_path) {
   metadata <- .blank_metadata_rows(isolates, organism, called_at_for(isolates))
 
   dbWriteTable(con, "metadata", metadata)
+  .ensure_isolate_index(con)
   log_event(
     "DB",
     "metadata",
@@ -918,7 +943,8 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
 #' @param db_path Character path to the SQLite database file.
 #' @param edits Data frame with one row per edited cell: `isolate`, `column`
 #'   (a `metadata` column name) and `value` (the new value). Rows naming an
-#'   isolate or a column the database does not have are silently skipped -
+#'   isolate or a column the database does not have, or the `isolate` key
+#'   itself, are silently skipped -
 #'   this function never creates a metadata row or column, only updates
 #'   existing cells (see `sync_metadata_table()` for creation).
 #' @return Invisible integer count of cells actually written.
@@ -942,7 +968,10 @@ save_metadata_table <- function(db_path, edits) {
   known_cols <- dbListFields(con, "metadata")
   known_isolates <- dbGetQuery(con, "SELECT isolate FROM metadata")$isolate
   edits <- edits[
-    edits$column %in% known_cols & edits$isolate %in% known_isolates,
+    # The key is never edited here: renaming it in `metadata` alone would
+    # detach the row from the isolate's allele calls in `mlst`.
+    edits$column %in% setdiff(known_cols, "isolate") &
+      edits$isolate %in% known_isolates,
     ,
     drop = FALSE
   ]

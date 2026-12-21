@@ -1462,6 +1462,13 @@ server <- function(
                 var raw = api.cell(td[0]).data();
                 raw = (raw === null || raw === undefined) ? '' : String(raw).trim();
                 if (!raw) return;
+                // A date known only to the month or year has no native-input
+                // form; edit it as text rather than invent a day for it.
+                if (/^\\d{4}(-\\d{1,2})?$/.test(raw)) {
+                  this.type = 'text';
+                  this.value = raw;
+                  return;
+                }
                 var d = new Date(raw);
                 if (!isNaN(d.getTime())) this.value = d.toISOString().split('T')[0];
               });

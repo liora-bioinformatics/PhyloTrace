@@ -71,7 +71,7 @@
       "commercial_use": "Data submitted up to 2024-12-31 may be used with citation; data from 2025 on is limited to non-commercial academic research and public-health surveillance unless licensed. rMLST is academic only.",
       "listing": {
         "method": "automated",
-        "reason": "Scheme metadata (database and scheme names, locus counts, page links) is read from rest.pubmlst.org with written permission. rMLST is never listed. The scheme pages under /bigsdb, which robots.txt disallows, are not opened by this tool or by the weekly link check."
+        "reason": "Scheme metadata (database and scheme names, locus counts, the taxa a scheme is designed for, page links) is read from rest.pubmlst.org with written permission. rMLST is never listed. The scheme pages under /bigsdb, which robots.txt disallows, are not opened by this tool or by the weekly link check."
       },
       "permission": {
         "needed": true,
