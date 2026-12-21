@@ -65,6 +65,8 @@ box::use(
     updatePickerInput,
     pickerOptions,
     updateRadioGroupButtons,
+    virtualSelectInput,
+    updateVirtualSelect,
   ],
   shinyjs[runjs],
   DT[DTOutput, renderDT, datatable, dataTableProxy, selectRows, JS],
@@ -595,15 +597,22 @@ ui <- function(id, plot_type) {
             accordion_panel(
               "Save Analysis",
               icon = icon("floppy-disk"),
-              pickerInput(
+              virtualSelectInput(
                 ns("save_target"),
                 "Save in analysis group",
-                choices = list(),
-                options = pickerOptions(
-                  title = "Choose an analysis group",
-                  size = 10,
-                  container = "body"
-                )
+                choices = NULL,
+                selected = character(0),
+                search = TRUE,
+                searchPlaceholderText = "Search analysis groups ...",
+                placeholder = "Choose an analysis group",
+                # Defaults to TRUE for a single select, which would pick the
+                # first Analysis's "+ New plot" the moment the choices land.
+                autoSelectFirstOption = FALSE,
+                optionsCount = 8,
+                dropboxWrapper = "body",
+                showDropboxAsPopup = TRUE,
+                popupDropboxBreakpoint = "10000px",
+                width = "100%"
               ),
               shinyjs::hidden(div(
                 id = ns("save_no_analysis"),
@@ -1923,8 +1932,8 @@ server <- function(
 
     # Keep the picker in sync with the coordinator's choices, preserving the
     # current selection when still valid. Otherwise nothing is selected and the
-    # picker shows its title: character(0) clears the <select>, so it does not
-    # fall back to its first option (an Analysis's "+ New plot").
+    # picker shows its placeholder: character(0) clears the value, so it does
+    # not fall back to its first option (an Analysis's "+ New plot").
     reg(observe({
       ch <- picker_choices()
       valid <- unlist(ch, use.names = FALSE)
@@ -1936,7 +1945,12 @@ server <- function(
         isolate(input$save_target)
       }
       sel <- if (!is.null(cur) && cur %in% valid) cur else character(0)
-      updatePickerInput(session, "save_target", choices = ch, selected = sel)
+      updateVirtualSelect(
+        "save_target",
+        session = session,
+        choices = ch,
+        selected = sel
+      )
       shinyjs::toggle("save_no_analysis", condition = !length(valid))
     }))
 
@@ -2421,9 +2435,9 @@ server <- function(
       shinyjs::delay(150, {
         if (!is.null(preset$save_target)) {
           accordion_panel_open("setup_accordion", "Save Analysis")
-          updatePickerInput(
-            session,
+          updateVirtualSelect(
             "save_target",
+            session = session,
             choices = isolate(picker_choices()),
             selected = preset$save_target
           )
