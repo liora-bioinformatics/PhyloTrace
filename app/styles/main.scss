@@ -6043,6 +6043,15 @@ html .shiny-bound-output[id^="app-typing-"] {
 // option list's max-height inline-set to the whole list's height, thousands
 // of px, so `size` never applies and the menu runs off the bottom of the
 // window. `!important` beats that inline style; the list scrolls inside.
+//
+// The outer menu's own inline max-height (also from `size`) is released, so
+// the `.inner` cap is the only height limit. With both, the outer box clipped
+// at `size` rows while the taller inner list never got a scrollbar, leaving
+// the lower options unreachable (PB-84).
+.bootstrap-select .dropdown-menu {
+    max-height: none !important;
+}
+
 .bootstrap-select .dropdown-menu .inner {
     max-height: min(24rem, 60vh) !important;
     overflow-y: auto !important;
@@ -6702,6 +6711,12 @@ table.dataTable thead>tr>th.sorting {
     .text-muted {
         white-space: nowrap;
     }
+}
+
+// A shorter cap for the wizard's menus, so a wide table's column list stays
+// inside the content-sized dialog.
+.table-import-modal .bs-container .dropdown-menu .inner {
+    max-height: min(15rem, 40vh) !important;
 }
 
 .table-import-section {
