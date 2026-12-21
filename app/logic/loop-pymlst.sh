@@ -107,10 +107,14 @@ process_genome() {
         (( amr_jobs < 1 )) && amr_jobs=1
         
         echo "AMR: screening $strain_name"
-        if timeout -k 30 1200 "$CONDA" run --no-capture-output -n "$AMR_ENV" \
-                abritamr run -c "$file" -px "$amr_prefix" \
+        # Run from the AMR dir: abritamr writes its logs to the working
+        # directory, which is the database folder here (PB-53).
+        local amr_file
+        amr_file=$(realpath -- "$file")
+        if (cd "$AMR_OUT" && timeout -k 30 1200 "$CONDA" run --no-capture-output -n "$AMR_ENV" \
+                abritamr run -c "$amr_file" -px "$amr_prefix" \
                 ${AMR_SPECIES:+--species "$AMR_SPECIES"} --jobs "$amr_jobs" \
-                >/dev/null 2>&1 </dev/null; then
+                >/dev/null 2>&1 </dev/null); then
             local n_amr=0
             if [[ -f "$amr_prefix/amrfinder.out" ]]; then
                 n_amr=$(($(wc -l < "$amr_prefix/amrfinder.out") - 1))
@@ -144,7 +148,7 @@ while getopts "d:i:c:e:s:m:M:V:I:C:A:p:o:" opt; do
         C) CLA_COVERAGE="$OPTARG" ;;
         A) AMR_ENV="$OPTARG" ;;
         p) AMR_SPECIES="$OPTARG" ;;
-        o) AMR_OUT="$OPTARG" ;;
+        o) AMR_OUT=$(realpath -m -- "$OPTARG") ;;
         *) usage ;;
     esac
 done
@@ -214,9 +218,13 @@ echo "MAFFT version: $("$CONDA" run -n "$env" mafft --version 2>&1 | head -1 | a
 if [[ -n "$AMR_OUT" && -n "$AMR_ENV" ]]; then
     echo "------------------------------------------------"
     echo "AMR screening enabled (env: $AMR_ENV, species: ${AMR_SPECIES:-none/fallback})"
+    # Importing abritamr opens its log files in the working directory too.
+    (
+    cd "$AMR_OUT" || exit
     echo "AMR abritamr version: $("$CONDA" run -n "$AMR_ENV" abritamr --version 2>/dev/null | awk '{print $NF}')"
     echo "AMR finder version: $("$CONDA" run -n "$AMR_ENV" amrfinder --version 2>/dev/null | tr -d '\r')"
     echo "AMR database version: $("$CONDA" run -n "$AMR_ENV" python -c "import abritamr, os; d = os.path.join(os.path.dirname(abritamr.__file__), 'db', 'amrfinderplus', 'data'); print(sorted(os.listdir(d))[-1])" 2>/dev/null)"
+    )
 fi
 
 # ==============================================================================

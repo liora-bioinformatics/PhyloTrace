@@ -656,6 +656,45 @@ test_that("a strain pyMLST did not add skips classical MLST and AMR (PB-62)", {
   expect_true(is.na(res$amr_status))
 })
 
+test_that("abritamr logs land in the AMR dir, not the database folder (PB-53)", {
+  dir <- local_tempdir()
+  amr_out <- file.path(dir, "amr")
+  dir.create(amr_out)
+  genome <- file.path(dir, "g1.fna")
+  writeLines(c(">c1", "ACGT"), genome)
+  # Like abritamr, every AMR env call drops a log into its working directory.
+  fake_conda <- file.path(dir, "conda")
+  writeLines(
+    c(
+      "#!/bin/bash",
+      "[[ \" $* \" == *' -n amrenv '* ]] && touch abritamr.log",
+      "exit 0"
+    ),
+    fake_conda
+  )
+  Sys.chmod(fake_conda, "0755")
+
+  run(
+    pymlst$bash_exe(),
+    c(
+      SCRIPT,
+      impl$typing_args(
+        file.path(dir, "x.db"),
+        "g1.fna",
+        0.95,
+        0.9,
+        amr_env = "amrenv",
+        amr_out = amr_out
+      )
+    ),
+    wd = dir,
+    env = c("current", CONDA_EXE = fake_conda),
+    error_on_status = FALSE
+  )
+  expect_false(file.exists(file.path(dir, "abritamr.log")))
+  expect_true(file.exists(file.path(amr_out, "abritamr.log")))
+})
+
 test_that("a scheme folder without allele files builds nothing", {
   dir <- local_tempdir()
   scheme_dir <- file.path(dir, "c.db.scheme")
