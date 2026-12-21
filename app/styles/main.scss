@@ -5617,7 +5617,7 @@ html .shiny-bound-output[id^="app-typing-"] {
         >* {
             flex: 1 1 auto;
             min-height: 0;
-            padding: 0.5rem 0 0.5rem 0 !important;
+            padding: 0.25rem 0 0 0 !important;
         }
     }
 }
@@ -8247,9 +8247,8 @@ table.dataTable.overview-table thead>tr>th,
 
 .bslib-page-navbar .navbar,
 .bslib-page-dashboard .navbar {
-    //box-shadow: 0 0 5px 0px black;
     border-top: 1px solid var(--bs-emphasis-color);
-    border-bottom: 1px var(--bs-emphasis-color);
+    border-bottom: 1px solid var(--bs-emphasis-color);
     z-index: 999;
 }
 
@@ -8265,10 +8264,15 @@ table.dataTable.overview-table thead>tr>th,
 .navbar .nav-underline :where(ul.nav.navbar-nav > li)>a,
 .navbar .nav-underline .nav-tabs>li>a,
 .navbar .nav-underline .nav-pills>li>a {
-    padding-bottom: calc(var(--bs-navbar-padding-y, .5rem) * 1.5);
-    margin-bottom: calc(var(--bs-navbar-padding-y, .5rem) * -0.5);
+    padding-bottom: calc(var(--bs-navbar-padding-y, .5rem) * 1);
 }
 
 .bslib-sidebar-layout>.main {
     background: var(--bs-tertiary-bg);
+}
+
+.bootstrap-select>.dropdown-toggle {
+    border: 1px solid var(--bs-border-color);
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
 }
