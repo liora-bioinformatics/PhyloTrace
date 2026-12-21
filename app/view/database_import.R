@@ -77,6 +77,7 @@ box::use(
       list_imported_sets,
       resolve_profile,
       stage_profile_set,
+      staged_isolate_names,
       taken_isolate_names
     ],
   app / logic / field_labels[field_labels_for],
@@ -581,11 +582,14 @@ server <- function(
       cl$isolate[cl$status == "name_clash"]
     })
 
-    # Returns list of existing local isolate names
+    # Names a rename must avoid: local isolates and staged ones
     local_isolates <- reactive({
       local_token()
-      db_events$depend(db_rev, "isolates")
-      guard_db_read("Loading the isolate list", existing_strains(db_path()))
+      db_events$depend(db_rev, "isolates", "staged")
+      guard_db_read(
+        "Loading the isolate list",
+        union(existing_strains(db_path()), staged_isolate_names(db_path()))
+      )
     })
 
     # Assembled from the per-isolate controls; the isolates the user never sees

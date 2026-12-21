@@ -1103,15 +1103,11 @@ server <- function(
       if (layer_has_field(layers, field)) {
         return()
       }
+      # One variable at a time: a new pick replaces the current mapping. The
+      # old one is only dropped here, locally, so a pick that cannot be mapped
+      # leaves it in place.
       if (length(layers) >= max_layers(MEDIUM)) {
-        shiny$showNotification(
-          paste(
-            "An epi curve can split by only one variable at a time. Remove",
-            "the current mapping first."
-          ),
-          type = "warning"
-        )
-        return()
+        layers <- list()
       }
       prof <- profile_for(profiles(), field)
       layer <- assign_mapping_layer(

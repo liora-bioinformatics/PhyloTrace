@@ -1101,15 +1101,11 @@ server <- function(
       ) {
         return()
       }
+      # One variable at a time: a new pick replaces the current mapping. The
+      # old one is only dropped here, locally, so a pick that cannot be mapped
+      # leaves it in place.
       if (length(layers) >= max_layers(MEDIUM)) {
-        shiny$showNotification(
-          paste(
-            "An MST node can show only one mapped variable at a time. Remove",
-            "it first."
-          ),
-          type = "warning"
-        )
-        return()
+        layers <- list()
       }
       prof <- profile_for(profiles(), field)
       layer <- assign_mapping_layer(

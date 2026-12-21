@@ -246,6 +246,39 @@ test_that("in_date_range keeps a bare year whose year overlaps the window", {
   expect_null(date_bins$date_extent(c(NA, "junk")))
 })
 
+test_that("a year-month spans its month and is never split into weeks or days", {
+  x <- c("2009-08", "2009-02-14", "2013", "2024/2")
+  expect_identical(
+    date_bins$parse_dates(x),
+    as.Date(c("2009-08-01", "2009-02-14", "2013-01-01", "2024-02-01"))
+  )
+  expect_identical(
+    date_bins$date_period_end(x),
+    as.Date(c("2009-08-31", "2009-02-14", "2013-12-31", "2024-02-29"))
+  )
+  expect_identical(date_bins$month_only(x), c(TRUE, FALSE, FALSE, TRUE))
+  expect_identical(
+    date_bins$floor_date_bin(x, "week"),
+    as.Date(c(NA, "2009-02-09", NA, NA))
+  )
+  expect_identical(
+    date_bins$floor_date_bin(x, "month"),
+    as.Date(c("2009-08-01", "2009-02-01", NA, "2024-02-01"))
+  )
+})
+
+test_that("a column known at most to the month groups by month or year", {
+  x <- c("2009-08", "2009-09", "2013")
+  expect_identical(date_bins$date_precision(x), "month")
+  expect_identical(date_bins$date_precision(c(x, "2009-08-01")), "day")
+  expect_identical(
+    unname(date_bins$available_granularities(x)),
+    c("month", "year")
+  )
+  out <- date_bins$bin_date_values(x, "day")
+  expect_identical(levels(out), c("2009-08", "2009-09"))
+})
+
 # --- timeline fields --------------------------------------------------------
 
 test_that("timeline_fields lists date and year variables, collection date first", {

@@ -206,6 +206,41 @@ db_amr_organism <- function(db_path) {
   }
 }
 
+#' Tool and Database Versions of the Last AMR Screen
+#'
+#' @description The versions the most recently typed, screened isolate was
+#'   stamped with in `typing_provenance`. They are only known after a run.
+#'
+#' @param db_path Character path to the database.
+#'
+#' @return List of `abritamr`, `amrfinder` and `db` (each `NA` when unknown).
+#' @export
+last_amr_versions <- function(db_path) {
+  row <- tryCatch(
+    {
+      con <- connect(db_path, synchronous = NULL)
+      on.exit(dbDisconnect(con))
+      dbGetQuery(
+        con,
+        "SELECT amr_abritamr_version, amr_amrfinder_version,
+                amr_amrfinder_db_version
+         FROM typing_provenance
+         WHERE amr_amrfinder_db_version IS NOT NULL
+         ORDER BY typed_at DESC LIMIT 1"
+      )
+    },
+    error = function(e) NULL
+  )
+  pick <- function(col) {
+    if (is.null(row) || !nrow(row)) NA_character_ else as.character(row[[col]][1])
+  }
+  list(
+    abritamr = pick("amr_abritamr_version"),
+    amrfinder = pick("amr_amrfinder_version"),
+    db = pick("amr_amrfinder_db_version")
+  )
+}
+
 # Pull abritamr / AMRFinder / DB versions from typing-log sentinel lines.
 # Missing lines become NA. Mirrors pymlst$parse_tool_meta().
 #' @export

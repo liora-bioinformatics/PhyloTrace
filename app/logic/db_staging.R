@@ -32,7 +32,7 @@ box::use(
 )
 
 box::use(
-  app / logic / db_connect[connect],
+  app / logic / db_connect[compact, connect],
   app / logic / db_compat[REF_SOUCHE, connect_ro],
   app / logic / profile_io[norm_locus],
   app / logic / logging[log_event],
@@ -433,13 +433,33 @@ taken_isolate_names <- function(db_path) {
   on.exit(dbDisconnect(con), add = TRUE)
 
   local <- dbGetQuery(con, "SELECT DISTINCT souche FROM mlst")$souche
-  staged <- if ("imported_profiles" %in% dbListTables(con)) {
-    dbGetQuery(con, "SELECT DISTINCT isolate FROM imported_profiles")$isolate
-  } else {
-    character(0)
-  }
+  # "ref" is pyMLST's scheme reference: never a free name.
+  unique(c(setdiff(local, REF_SOUCHE), .staged_names(con), REF_SOUCHE))
+}
 
-  unique(c(setdiff(local, REF_SOUCHE), staged))
+#' Staged Isolate Names
+#'
+#' Isolate names held by staged profile sets. Typing and database merges check
+#' these too: a staged isolate and a typed one of the same name would be read
+#' as one profile row by `load_allele_profile()`.
+#'
+#' @param db_path Path to SQLite database file.
+#' @return Character vector, empty when the file or the staging tables are absent.
+#' @export
+staged_isolate_names <- function(db_path) {
+  if (!length(db_path) || is.na(db_path) || !file.exists(db_path)) {
+    return(character(0))
+  }
+  con <- connect_ro(db_path)
+  on.exit(dbDisconnect(con), add = TRUE)
+  .staged_names(con)
+}
+
+.staged_names <- function(con) {
+  if (!"imported_profiles" %in% dbListTables(con)) {
+    return(character(0))
+  }
+  dbGetQuery(con, "SELECT DISTINCT isolate FROM imported_profiles")$isolate
 }
 
 #' Stage Resolved Profile Set
@@ -686,6 +706,7 @@ delete_imported_set <- function(db_path, set_id) {
     }
   )
   log_event("DB", "delete-imported-set", sprintf("set_id=%s", set_id))
+  compact(con)
   invisible(TRUE)
 }
 

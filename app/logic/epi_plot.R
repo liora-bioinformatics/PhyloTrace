@@ -152,8 +152,9 @@ exact_bin_widths <- function(dates, interval) {
 #' @return String representing selected interval name.
 #' @export
 epi_default_interval <- function(dates, max_bars = EPI_MAX_BARS) {
-  # Bare years cannot be split finer, however few bars that would make.
-  if (identical(date_precision(dates), "year")) {
+  # Bare years (or months) cannot be split finer, however few bars that would make.
+  precision <- date_precision(dates)
+  if (identical(precision, "year")) {
     return("year")
   }
   d <- parse_dates(dates)
@@ -162,6 +163,9 @@ epi_default_interval <- function(dates, max_bars = EPI_MAX_BARS) {
     return(EPI_INTERVAL_FALLBACK)
   }
   intervals <- unname(EPI_INTERVALS)
+  if (identical(precision, "month")) {
+    intervals <- c("month", "year")
+  }
   # Pick the finest interval that fits within max_bars limit
   for (iv in intervals) {
     if (isTRUE(.n_slots(d, iv) <= max_bars)) {

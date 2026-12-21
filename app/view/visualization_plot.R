@@ -31,6 +31,8 @@ box::use(
     div,
     icon,
     actionButton,
+    textInput,
+    updateTextInput,
     downloadHandler,
     showNotification,
     tags,
@@ -63,6 +65,8 @@ box::use(
     updatePickerInput,
     pickerOptions,
     updateRadioGroupButtons,
+    virtualSelectInput,
+    updateVirtualSelect,
   ],
   shinyjs[runjs],
   DT[DTOutput, renderDT, datatable, dataTableProxy, selectRows, JS],
@@ -92,6 +96,8 @@ box::use(
       write_data_uri
     ],
   app / logic / analysis_store,
+  app / logic / ui_hold[hold_on_click, hold_until, release_ui],
+  app / logic / viz_layers[default_save_name],
   app / view / visualization_mst,
   app / view / visualization_tree,
   app / view / visualization_map,
@@ -502,6 +508,33 @@ parse_static <- function(raw) {
 .THUMB_W <- 480L
 .THUMB_H <- 320L
 
+# Saving a plot holds the UI under this key (namespaced per tab) until the save
+# is written. The hold's failsafe outlasts the thumbnail timeout, so a capture
+# that never answers is given up on before the UI frees itself.
+SAVE_HOLD_KEY <- "plot-save"
+SAVE_HOLD_MS <- 30000L
+THUMB_TIMEOUT_MS <- 25000L
+
+# The name a new saved plot is stored under: the typed one, whitespace
+# collapsed and capped so dashboard cards keep their shape, or the default.
+.save_name <- function(typed, default, max_chars = 100L) {
+  x <- gsub("\\s+", " ", trimws(paste(typed %||% "", collapse = " ")))
+  if (!nzchar(x)) default else substr(x, 1L, max_chars)
+}
+
+.save_message <- function(name, group, overwrite = FALSE) {
+  where <- if (length(group) == 1L && !is.na(group)) {
+    sprintf(" the analysis group \u201c%s\u201d", group)
+  } else {
+    " its analysis group"
+  }
+  if (overwrite) {
+    sprintf("Updated \u201c%s\u201d in%s.", name, where)
+  } else {
+    sprintf("Saved \u201c%s\u201d to%s.", name, where)
+  }
+}
+
 #' The tab's full inner layout: setup sidebar on the left, the engine's own
 #' control panel and plot area (its whole `layout_sidebar`) on the right.
 #' @export
@@ -559,27 +592,47 @@ ui <- function(id, plot_type) {
             # Save the currently displayed plot into an Analysis on the dashboard.
             # The picker's grouped choices are the Analyses (each with a "New plot"
             # entry) and the plots already saved in them; picking a plot overwrites
-            # it, picking "New plot" adds one.
+            # it (keeping its name), picking "New plot" adds one under the name in
+            # the field below. Save stays disabled until a target is picked.
             accordion_panel(
               "Save Analysis",
               icon = icon("floppy-disk"),
-              pickerInput(
+              virtualSelectInput(
                 ns("save_target"),
                 "Save in analysis group",
-                choices = list(),
-                options = pickerOptions(
-                  title = "No analysis",
-                  size = 10,
-                  container = "body"
-                )
-              ),
-              actionButton(
-                ns("save_plot"),
-                "Save",
-                icon = icon("floppy-disk"),
+                choices = NULL,
+                selected = character(0),
+                search = TRUE,
+                searchPlaceholderText = "Search analysis groups ...",
+                placeholder = "Choose an analysis group",
+                # Defaults to TRUE for a single select, which would pick the
+                # first Analysis's "+ New plot" the moment the choices land.
+                autoSelectFirstOption = FALSE,
+                optionsCount = 8,
+                dropboxWrapper = "body",
+                showDropboxAsPopup = TRUE,
+                popupDropboxBreakpoint = "10000px",
                 width = "100%"
               ),
-              uiOutput(ns("save_status"))
+              shinyjs::hidden(div(
+                id = ns("save_no_analysis"),
+                class = "small text-muted mb-2",
+                "Create an analysis group on the Analysis dashboard first."
+              )),
+              shinyjs::hidden(div(
+                id = ns("save_name_wrap"),
+                textInput(ns("save_name"), "Plot name", width = "100%")
+              )),
+              hold_on_click(
+                shinyjs::disabled(actionButton(
+                  ns("save_plot"),
+                  "Save",
+                  icon = icon("floppy-disk"),
+                  width = "100%"
+                )),
+                key = ns(SAVE_HOLD_KEY),
+                max_ms = SAVE_HOLD_MS
+              )
             )
           ),
           if (is.function(spec$setup_ui)) {
@@ -838,20 +891,22 @@ server <- function(
     # Say it once, when it happens, rather than leaving the user to notice that
     # Generate has lit up. Fires only for a plot already on screen - before the
     # first Generate there is nothing to be out of date.
+    #
+    # Every open plot tab runs this observer and they all fire on the same
+    # removal, so the toast carries a fixed, un-namespaced id: each tab replaces
+    # the previous one and the user sees a single notice. Hence the generic
+    # wording - the per-tab detail is in each tab's sidebar (selection_info).
     reg(observeEvent(plot_missing(), {
-      n <- length(plot_missing())
-      if (!n) {
+      if (!length(plot_missing())) {
         return()
       }
       showNotification(
         tagList(
-          tags$strong(sprintf(
-            "%d isolate(s) in this plot were removed from the database.",
-            n
-          )),
+          tags$strong("Open plots show isolates removed from the database."),
           tags$br(),
-          "The plot still shows them."
+          "Press Generate in the affected plot tabs to update them."
         ),
+        id = "viz-plot-missing",
         type = "warning",
         duration = 12
       )
@@ -993,11 +1048,18 @@ server <- function(
     # mid-run therefore computes the same correct tree it would have before
     # the run started; the new isolates join it once the run finishes and the
     # sidebar count updates (see plot_stale()).
+    #
+    # The exception is a plot that still draws removed isolates: that plot is
+    # wrong, not merely dated, so Generate is offered in warning colour. The
+    # sidebar selection has already dropped the removed names (see the
+    # reconcile observer above), so a press redraws without them.
     reg(observe({
-      pending <- isTRUE(pending_changes())
+      removed <- length(plot_missing()) > 0L
+      pending <- isTRUE(pending_changes()) || removed
       shinyjs::toggleState("generate", condition = pending)
       shinyjs::toggleClass("generate", "is-pending", condition = pending)
-      shinyjs::toggleClass("generate", "btn-primary", condition = pending)
+      shinyjs::toggleClass("generate", "btn-primary", condition = pending && !removed)
+      shinyjs::toggleClass("generate", "btn-warning", condition = removed)
     }))
 
     # ------------------------------------------------------ time filter ---
@@ -1423,7 +1485,10 @@ server <- function(
           icon("triangle-exclamation"),
           " ",
           if (missing_n) {
-            sprintf("%d isolate(s) in this plot were removed.", missing_n)
+            sprintf(
+              "%d isolate(s) in this plot were removed. Generate to update.",
+              missing_n
+            )
           },
           if (missing_n && new_n) " ",
           if (new_n) {
@@ -1871,8 +1936,6 @@ server <- function(
       ignoreInit = TRUE
     ))
 
-    NONE_TARGET <- "none"
-
     # A target to adopt as soon as the choices contain it. Saving into an
     # Analysis's "+ New plot" writes a row whose id doesn't exist in the
     # picker yet, so the retarget can't be done by writing input$save_target
@@ -1880,8 +1943,9 @@ server <- function(
     preferred_target <- reactiveVal(NULL)
 
     # Keep the picker in sync with the coordinator's choices, preserving the
-    # current selection when still valid and defaulting to "None" (the
-    # picker's resting state, which must always resolve to a real choice).
+    # current selection when still valid. Otherwise nothing is selected and the
+    # picker shows its placeholder: character(0) clears the value, so it does
+    # not fall back to its first option (an Analysis's "+ New plot").
     reg(observe({
       ch <- picker_choices()
       valid <- unlist(ch, use.names = FALSE)
@@ -1892,8 +1956,44 @@ server <- function(
       } else {
         isolate(input$save_target)
       }
-      sel <- if (!is.null(cur) && cur %in% valid) cur else NONE_TARGET
-      updatePickerInput(session, "save_target", choices = ch, selected = sel)
+      sel <- if (!is.null(cur) && cur %in% valid) cur else character(0)
+      updateVirtualSelect(
+        "save_target",
+        session = session,
+        choices = ch,
+        selected = sel
+      )
+      shinyjs::toggle("save_no_analysis", condition = !length(valid))
+    }))
+
+    # Save only with a target; the name field only for a new plot (an
+    # overwrite keeps the saved plot's name).
+    reg(observe({
+      t <- input$save_target %||% ""
+      shinyjs::toggleState("save_plot", condition = grepl("^(analysis|plot):", t))
+      shinyjs::toggle("save_name_wrap", condition = startsWith(t, "analysis:"))
+    }))
+
+    # The name a new saved plot gets when the field is left blank. Follows the
+    # engine's live snapshot, which is also what a save stores.
+    default_name <- reactive({
+      default_save_name(
+        plot_type,
+        tryCatch(eng$snapshot(), error = function(e) list())
+      )
+    })
+
+    # Same pattern as the creator form's name field: every default this field
+    # was filled with counts as untouched, so it follows the default; a name the
+    # user typed is never overwritten.
+    issued_save_names <- character(0)
+    reg(observe({
+      nm <- default_name()
+      cur <- trimws(isolate(input$save_name) %||% "")
+      if (!identical(cur, nm) && (!nzchar(cur) || cur %in% issued_save_names)) {
+        issued_save_names <<- union(issued_save_names, nm)
+        updateTextInput(session, "save_name", value = nm)
+      }
     }))
 
     # The Analysis currently targeted by the picker (a "plot:" target resolves
@@ -1976,6 +2076,22 @@ server <- function(
     # Holds the snapshot while an async client thumbnail is captured; NULL when
     # idle, which also guards against overlapping saves.
     pending <- reactiveVal(NULL)
+    save_seq <- 0L
+
+    # The save's UI hold. Map and MST hand the thumbnail to the browser, so the
+    # server goes idle (and the gesture shield drops) before the save is done:
+    # the save holds under its own key instead, from the click (hold_on_click
+    # on Save) or from here (the coordinator's "Save and close", the overwrite
+    # confirmation), until its completion callback runs. Wraps `on_done` so
+    # every exit releases.
+    save_hold_key <- session$ns(SAVE_HOLD_KEY)
+    held <- function(on_done) {
+      release <- hold_until(save_hold_key, SAVE_HOLD_MS)
+      function(ok) {
+        release()
+        if (is.function(on_done)) on_done(ok)
+      }
+    }
 
     finalize_save <- function(b64) {
       p <- pending()
@@ -2033,8 +2149,12 @@ server <- function(
         # easy to trip now that a tab sticks around to be saved repeatedly.
         preferred_target(paste0("plot:", new_id))
         db_events$bump(db_rev, "analyses")
+        group <- tryCatch(
+          analysis_store$get_analysis(db_path(), p$analysis_id)$name,
+          error = function(e) NULL
+        )
         showNotification(
-          "Plot saved to the Analysis dashboard.",
+          .save_message(p$name, group, overwrite = !is.null(p$plot_id)),
           type = "message"
         )
       } else {
@@ -2069,14 +2189,14 @@ server <- function(
         }
         target_plot_id <- pid
         name <- if (is.null(existing)) {
-          isolate(tab_name())
+          .save_name(isolate(input$save_name), isolate(default_name()))
         } else {
           existing$name
         }
       } else {
         analysis_id <- as.integer(parts[2])
         target_plot_id <- NULL
-        name <- isolate(tab_name())
+        name <- .save_name(isolate(input$save_name), isolate(default_name()))
       }
 
       # If the target Analysis fixes an isolate selection, the plot is saved
@@ -2118,7 +2238,10 @@ server <- function(
         na = "null"
       )
 
+      save_seq <<- save_seq + 1L
+      seq <- save_seq
       pending(list(
+        seq = seq,
         inputs_json = as.character(inputs_json),
         plot_type = plot_type,
         analysis_id = analysis_id,
@@ -2144,6 +2267,14 @@ server <- function(
         finalize_save(b64)
       } else if (!is.null(eng$request_thumb)) {
         eng$request_thumb()
+        # A capture that never answers (tab closed, widget gone) would leave
+        # the save pending for good, blocking every later one: give up on the
+        # thumbnail and store the plot without it.
+        shinyjs::delay(THUMB_TIMEOUT_MS, {
+          if (identical(isolate(pending())$seq, seq)) {
+            finalize_save(NA_character_)
+          }
+        })
       } else {
         finalize_save(NA_character_)
       }
@@ -2156,11 +2287,9 @@ server <- function(
     # Shared entry point for both the Save button and the coordinator's
     # "Save and close". Validates, confirms a destructive overwrite, then saves.
     request_save <- function(target, on_done = NULL) {
-      done <- function(ok) if (is.function(on_done)) on_done(ok)
+      done <- held(on_done)
 
-      if (
-        is.null(target) || !nzchar(target) || identical(target, NONE_TARGET)
-      ) {
+      if (is.null(target) || !nzchar(target)) {
         showNotification("Pick an Analysis to save into.", type = "warning")
         return(done(FALSE))
       }
@@ -2181,6 +2310,8 @@ server <- function(
           return(done(FALSE))
         }
         pending_save_target(list(target = target, on_done = on_done))
+        # The hold would block the modal too; Overwrite takes it out again.
+        release_ui(save_hold_key)
         showModal(modalDialog(
           title = "Overwrite saved plot?",
           paste0(
@@ -2191,17 +2322,21 @@ server <- function(
           ),
           footer = tagList(
             actionButton(ns("cancel_overwrite_save"), "Cancel"),
-            actionButton(
-              ns("confirm_overwrite_save"),
-              "Overwrite",
-              class = "btn-danger"
+            hold_on_click(
+              actionButton(
+                ns("confirm_overwrite_save"),
+                "Overwrite",
+                class = "btn-danger"
+              ),
+              key = save_hold_key,
+              max_ms = SAVE_HOLD_MS
             )
           ),
           easyClose = TRUE
         ))
       } else {
         # A new plot in an Analysis is purely additive — nothing to confirm.
-        perform_save(target, on_done)
+        perform_save(target, done)
       }
     }
 
@@ -2212,7 +2347,7 @@ server <- function(
       t <- pending_save_target()
       pending_save_target(NULL)
       req(t)
-      perform_save(t$target, t$on_done)
+      perform_save(t$target, held(t$on_done))
     }))
 
     # Cancelling has to report back too, or a "Save and close" that the user
@@ -2238,14 +2373,6 @@ server <- function(
         ignoreInit = TRUE
       ))
     }
-
-    output$save_status <- renderUI({
-      if (!is.null(pending())) {
-        div(class = "small text-muted mt-2", "Saving…")
-      } else {
-        NULL
-      }
-    })
 
     # ----------------------------------------------------------- restore ---
     # Apply a saved snapshot to this tab's controls, then let the input
@@ -2327,9 +2454,9 @@ server <- function(
       shinyjs::delay(150, {
         if (!is.null(preset$save_target)) {
           accordion_panel_open("setup_accordion", "Save Analysis")
-          updatePickerInput(
-            session,
+          updateVirtualSelect(
             "save_target",
+            session = session,
             choices = isolate(picker_choices()),
             selected = preset$save_target
           )
@@ -2353,7 +2480,6 @@ server <- function(
         "selection_info",
         "sel_table",
         "sel_count",
-        "save_status",
         "export_hint"
       )) {
         try(outputOptions(output, o, suspend = TRUE), silent = TRUE)
