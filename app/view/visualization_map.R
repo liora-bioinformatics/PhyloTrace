@@ -1782,25 +1782,46 @@ choropleth_state <- function(coords, o, full_coords = NULL, shapes = NULL) {
     # region with zero isolates permanently printing "0 isolates" all over an
     # otherwise empty map just adds noise.
     pinned = isTRUE(o$region_permanent) & !is.na(n) & n > 0,
-    legend_range = if (any(!is.na(domain_n))) domain_range
+    legend_range = if (any(!is.na(domain_n))) domain_range,
+    # The palette `fill` came from, on the scale the fill used (log1p counts
+    # under Log), so the legend colours a count exactly as the map does.
+    pal = pal
   )
 }
 
-# The choropleth legend for the state choropleth_state() returned.
+# Legend counts for a log-scaled count range `r`: its ends plus the round
+# 1-2-5 steps between them. A step too close below the top end (within a
+# factor 1.5) is dropped, so 10 and 11 don't print on top of each other.
+log_legend_breaks <- function(r) {
+  nice <- c(1, 2, 5) * rep(10^(0:6), each = 3)
+  c(r[1], nice[nice > r[1] & nice < r[2] / 1.5], r[2])
+}
+
+# The choropleth legend for the state choropleth_state() returned. Raw draws
+# the continuous gradient over the count range; Log can't (leaflet would space
+# its ticks linearly against a log-spaced fill), so it lists swatches at round
+# counts instead, each coloured by the fill's own palette.
 choropleth_legend <- function(m, st, o) {
   if (!isTRUE(o$legend) || is.null(st$legend_range)) {
     return(m)
   }
-  lpal <- suppressWarnings(leaflet$colorNumeric(
-    viz_helpers$resolve_gradient_palette(o$region_scale),
-    domain = st$legend_range,
-    na.color = "#f0f0f0"
-  ))
+  if (identical(o$region_transform, "Log")) {
+    breaks <- log_legend_breaks(st$legend_range)
+    return(leaflet$addLegend(
+      m,
+      layerId = LEGEND_ID,
+      position = o$legend_pos,
+      colors = st$pal(log1p(breaks)),
+      labels = format(breaks, big.mark = ",", trim = TRUE),
+      title = "Isolate count (log scale)",
+      opacity = 1
+    ))
+  }
   leaflet$addLegend(
     m,
     layerId = LEGEND_ID,
     position = o$legend_pos,
-    pal = lpal,
+    pal = st$pal,
     values = st$legend_range,
     title = "Isolate count",
     opacity = 1,

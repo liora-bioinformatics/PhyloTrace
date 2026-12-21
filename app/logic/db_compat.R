@@ -181,9 +181,19 @@ describe_db <- function(db_path) {
     name <- first_value("SELECT value FROM scheme_overview WHERE key = 'Name'")
     if (!is.na(name)) out$scheme <- name
   }
-  if ("metadata" %in% tables) {
-    n <- tryCatch(dbGetQuery(con, "SELECT COUNT(*) AS n FROM metadata")$n, error = function(e) NA)
-    out$isolates <- as.integer(n %||na% NA_integer_)
+  # Same source as overview_common::database_isolates() (not imported: that
+  # module imports this one): metadata when present, else the typed strains in
+  # mlst. A database without either holds no isolates yet.
+  count_sql <- if ("metadata" %in% tables) {
+    "SELECT COUNT(*) FROM metadata WHERE isolate != ?"
+  } else if ("mlst" %in% tables) {
+    "SELECT COUNT(DISTINCT souche) FROM mlst WHERE souche != ?"
+  }
+  out$isolates <- if (is.null(count_sql)) {
+    0L
+  } else {
+    n <- tryCatch(dbGetQuery(con, count_sql, params = list(REF_SOUCHE))[[1]], error = function(e) NULL)
+    as.integer(n %||na% NA_integer_)
   }
   out
 }
