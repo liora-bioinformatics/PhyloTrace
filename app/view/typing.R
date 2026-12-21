@@ -72,6 +72,7 @@ box::use(
   app / logic / db_connect[LIVE_BUSY_TIMEOUT_MS],
   app / logic / db_events,
   app / logic / db_guard[guard_db_read],
+  app / logic / db_staging[staged_isolate_names],
   app / logic / app_meta[APP_VERSION],
   app / logic / database_functions[load_db_scheme_overview, sync_metadata_table],
   app / logic / functions[render_info],
@@ -1489,10 +1490,15 @@ server <- function(
     # to the isolate pool from elsewhere - removing isolates in the Database
     # Browser used to leave this list claiming they were still present, so a
     # re-type of a removed isolate was flagged as a duplicate that no longer was.
+    # Staged (imported, not merged) isolate names count too: pyMLST would accept
+    # one, but distance calculations would then read both as one profile.
     existing <- reactive({
       Typing$refresh
-      db_events$depend(db_rev, "isolates")
-      guard_db_read("Loading the isolate list", existing_strains(db_path()))
+      db_events$depend(db_rev, "isolates", "staged")
+      guard_db_read(
+        "Loading the isolate list",
+        union(existing_strains(db_path()), staged_isolate_names(db_path()))
+      )
     })
 
     # The classical MLST scheme stored in the loaded database, NULL without one.
