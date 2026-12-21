@@ -1782,25 +1782,46 @@ choropleth_state <- function(coords, o, full_coords = NULL, shapes = NULL) {
     # region with zero isolates permanently printing "0 isolates" all over an
     # otherwise empty map just adds noise.
     pinned = isTRUE(o$region_permanent) & !is.na(n) & n > 0,
-    legend_range = if (any(!is.na(domain_n))) domain_range
+    legend_range = if (any(!is.na(domain_n))) domain_range,
+    # The palette `fill` came from, on the scale the fill used (log1p counts
+    # under Log), so the legend colours a count exactly as the map does.
+    pal = pal
   )
 }
 
-# The choropleth legend for the state choropleth_state() returned.
+# Legend counts for a log-scaled count range `r`: its ends plus the round
+# 1-2-5 steps between them. A step too close below the top end (within a
+# factor 1.5) is dropped, so 10 and 11 don't print on top of each other.
+log_legend_breaks <- function(r) {
+  nice <- c(1, 2, 5) * rep(10^(0:6), each = 3)
+  c(r[1], nice[nice > r[1] & nice < r[2] / 1.5], r[2])
+}
+
+# The choropleth legend for the state choropleth_state() returned. Raw draws
+# the continuous gradient over the count range; Log can't (leaflet would space
+# its ticks linearly against a log-spaced fill), so it lists swatches at round
+# counts instead, each coloured by the fill's own palette.
 choropleth_legend <- function(m, st, o) {
   if (!isTRUE(o$legend) || is.null(st$legend_range)) {
     return(m)
   }
-  lpal <- suppressWarnings(leaflet$colorNumeric(
-    viz_helpers$resolve_gradient_palette(o$region_scale),
-    domain = st$legend_range,
-    na.color = "#f0f0f0"
-  ))
+  if (identical(o$region_transform, "Log")) {
+    breaks <- log_legend_breaks(st$legend_range)
+    return(leaflet$addLegend(
+      m,
+      layerId = LEGEND_ID,
+      position = o$legend_pos,
+      colors = st$pal(log1p(breaks)),
+      labels = format(breaks, big.mark = ",", trim = TRUE),
+      title = "Isolate count (log scale)",
+      opacity = 1
+    ))
+  }
   leaflet$addLegend(
     m,
     layerId = LEGEND_ID,
     position = o$legend_pos,
-    pal = lpal,
+    pal = st$pal,
     values = st$legend_range,
     title = "Isolate count",
     opacity = 1,
@@ -4682,15 +4703,11 @@ server <- function(
       if (layer_has_field(layers, field)) {
         return()
       }
+      # One variable at a time: a new pick replaces the current mapping. The
+      # old one is only dropped here, locally, so a pick that cannot be mapped
+      # leaves it in place.
       if (length(layers) >= max_layers(MEDIUM)) {
-        shiny$showNotification(
-          paste(
-            "A map can show only one variable at a time. Remove the current",
-            "mapping first."
-          ),
-          type = "warning"
-        )
-        return()
+        layers <- list()
       }
       prof <- profile_for(profiles(), field)
       layer <- assign_mapping_layer(
@@ -4929,8 +4946,11 @@ server <- function(
         error = function(e) as.POSIXct(character(0), tz = "UTC")
       )
       has_time <- any(!is.na(ts) & format(ts, "%H:%M:%S") != "00:00:00")
-      interval_choices <- if (identical(date_precision(values), "year")) {
+      precision <- date_precision(values)
+      interval_choices <- if (identical(precision, "year")) {
         "Year"
+      } else if (identical(precision, "month")) {
+        c("Month", "Year")
       } else if (has_time) {
         c("Hour", "Day", "Week", "Month", "Year")
       } else {
@@ -5499,6 +5519,9 @@ server <- function(
         list(
           selector = paste0("#", ns("map")),
           mode = "html2canvas",
+          # Twice the card's width is plenty: a 1:1 copy of a maximised
+          # map is several MB of base64 for a 480 px preview.
+          targetPx = 960L,
           inputId = session$ns("thumb_data")
         )
       )

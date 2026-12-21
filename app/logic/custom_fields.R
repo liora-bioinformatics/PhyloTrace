@@ -606,17 +606,23 @@ coerce_custom_value <- function(value, type, levels = NULL) {
       }
     },
     date = {
-      # as.Date() alone accepts trailing junk ("2024-01-01x") and would store
-      # its prefix, so the shape is checked first.
-      parsed <- if (grepl("^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$", v)) {
-        suppressWarnings(as.Date(v, format = "%Y-%m-%d"))
+      # A date may be known only to the month or year ("2009-08", "2013"),
+      # kept at that precision. as.Date() alone accepts trailing junk
+      # ("2024-01-01x") and would store its prefix, so the shape is checked
+      # first; missing parts are filled with 1 only to validate.
+      parts <- if (grepl("^[0-9]{4}(-[0-9]{1,2}){0,2}$", v)) strsplit(v, "-")[[1]] else character(0)
+      parsed <- if (length(parts)) {
+        suppressWarnings(as.Date(
+          paste(c(parts, rep("1", 3L - length(parts))), collapse = "-"),
+          format = "%Y-%m-%d"
+        ))
       } else {
         as.Date(NA)
       }
       if (is.na(parsed)) {
-        bad("Dates must be written as YYYY-MM-DD.")
+        bad("Dates must be written as YYYY-MM-DD, YYYY-MM or YYYY.")
       } else {
-        ok(format(parsed, "%Y-%m-%d"))
+        ok(format(parsed, c("%Y", "%Y-%m", "%Y-%m-%d")[[length(parts)]]))
       }
     },
     year = {

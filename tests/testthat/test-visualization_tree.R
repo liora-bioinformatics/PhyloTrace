@@ -169,24 +169,29 @@ test_that("adding a mapping layer redraws once, and only when it changes", {
       session$flushReact()
       draws <- 0L
 
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       expect_identical(draws, 1L)
       expect_identical(length(tree_opts()$layers), 1L)
       expect_equal(tree_opts()$layers[[1]]$field, "purpose")
 
-      # Re-picking the same variable is not a second mapping, and so not a
-      # second draw.
-      session$setInputs(nj_layer_add = "purpose")
+      # Confirming the same set again is a no-op, and so not a second draw.
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       expect_identical(draws, 1L)
 
       # A column with a different value per isolate groups nothing, so it has
       # no aesthetic to take and adds no layer — and still must not redraw.
-      session$setInputs(nj_layer_add = "ward")
+      session$setInputs(nj_layer_add_confirm = c("purpose", "ward"))
       session$flushReact()
       expect_identical(draws, 1L)
       expect_identical(length(tree_opts()$layers), 1L)
+
+      # Unticking everything and confirming removes the mapping.
+      session$setInputs(nj_layer_add_confirm = list())
+      session$flushReact()
+      expect_identical(draws, 2L)
+      expect_identical(length(tree_opts()$layers), 0L)
     }
   )
 })
@@ -209,7 +214,7 @@ test_that("a mapping layer can be removed again", {
       set_tree_inputs(session)
       session$flushReact()
 
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       id <- tree_opts()$layers[[1]]$id
 
@@ -342,7 +347,7 @@ test_that("a mapping re-fits the layout, like a heatmap does", {
       settle(session)
 
       sent <- record_input_messages(session)
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       settle(session)
 
       # The fit sends its answer unconditionally, so the message is the proof
@@ -516,13 +521,13 @@ test_that("a mapping is offered every column, and picks the aesthetic itself", {
 
       # Four levels fits the six-shape ceiling, so it takes the scarce
       # aesthetic and leaves the colours free.
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       expect_equal(tree_opts()$layers[[1]]$aesthetic, "tippoint_shape")
 
       # Twenty levels cannot be shapes and would be noise as text colour, so it
       # goes to a strip with a generated palette — no ColorBrewer overflow.
-      session$setInputs(nj_layer_add = "country")
+      session$setInputs(nj_layer_add_confirm = c("purpose", "country"))
       session$flushReact()
       expect_equal(tree_opts()$layers[[2]]$aesthetic, "tile")
       expect_equal(tree_opts()$layers[[2]]$palette, "viridis")
@@ -577,7 +582,7 @@ test_that("the tip points have no controls of their own", {
       set_tree_inputs(session)
       expect_false(tree_opts()$tippoint_show)
 
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       expect_equal(tree_opts()$layers[[1]]$aesthetic, "tippoint_shape")
       expect_true(tree_opts()$tippoint_show)
@@ -714,7 +719,7 @@ test_that("the canvas grows for what is drawn beside the tree", {
       expect_equal(bare$canvas_in, impl$TREE_PANEL_IN)
 
       # A mapping adds a legend, and a tile strip beside the tips.
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       mapped <- plot_canvas()
       expect_gt(mapped$canvas_in, bare$canvas_in)
@@ -773,7 +778,7 @@ test_that("the canvas cannot grow without limit", {
     ),
     {
       set_tree_inputs(session)
-      session$setInputs(nj_layer_add = "v")
+      session$setInputs(nj_layer_add_confirm = "v")
       session$flushReact()
       expect_lte(
         plot_canvas()$canvas_in,
@@ -1390,9 +1395,8 @@ test_that("every control the sidebar renders is in the reset catalogue", {
       # renderUI mount points that do not end in _ui.
       "nj_heatmap_none",
       "nj_heatmap_shared",
-      # Every adder clears itself the moment it is picked from, and its
-      # choices are rebuilt from the list it adds to — so there is no value
-      # for a catalogue to restore.
+      # Both adders are rebuilt from the list they add to (the mapping picker
+      # re-ticked from it) — so there is no value for a catalogue to restore.
       "nj_layer_add",
       "nj_heatmap_add",
       "nj_parentnode",
@@ -1430,7 +1434,7 @@ test_that("Reset settings discards nothing until it is confirmed", {
   db <- amr_fixture_db(dir)
   testServer(visualization_tree$server, args = amr_args(db), {
     set_tree_inputs(session)
-    session$setInputs(nj_layer_add = "purpose", nj_heatmap_add = "AMR")
+    session$setInputs(nj_layer_add_confirm = "purpose", nj_heatmap_add = "AMR")
     session$flushReact()
     expect_length(nj_layers(), 1L)
     expect_length(nj_heatmaps(), 1L)
@@ -1508,7 +1512,7 @@ test_that("Auto-fit re-solves the geometry and leaves the rest alone", {
     {
       set_tree_inputs(session)
       generate(1L)
-      session$setInputs(nj_layer_add = "purpose")
+      session$setInputs(nj_layer_add_confirm = "purpose")
       session$flushReact()
       fit <- isolate(fitted$nj_aspect_ratio)
 

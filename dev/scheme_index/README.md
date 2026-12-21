@@ -24,7 +24,7 @@ test makes sure only providers marked `automated` there can be.
 | EnteroBase | curated by hand | Its terms exclude business use of the service; reading it for a commercial product needs a licence from the University of Warwick (not requested). Two of its databases are hosted by the DSMZ. |
 
 From PubMLST and Institut Pasteur only scheme metadata is read: database and
-scheme names, locus counts and page links - never alleles, profiles or isolate
+scheme names, locus counts, declared taxa and page links - never alleles, profiles or isolate
 data. EnteroBase's schemes are entered by hand in `curation.csv`
 (`source = manual`) and checked like any other row.
 
@@ -51,6 +51,15 @@ changes`, when a listing changed:
   app's index until you have checked the new values and set `include` again.
 - **Schemes a provider no longer lists** get `listed = no` and drop out of the
   app's index.
+- **Declared taxa** (`taxa`, `;`-separated) are the species a provider says a
+  scheme is designed for - PubMLST's scheme metadata (`ncbi_taxon`), e.g. the
+  whole *Klebsiella oxytoca* complex for its K. oxytoca cgMLST. They come with
+  the scheme details already read, so cost no extra request, and are updated
+  in place without review: they change which species find a scheme in the app,
+  never what it links to. A species finds a scheme through its curated
+  `species` or any of its taxa, which also covers renamed species (*Mycoplasma
+  bovis* and *Mycoplasmopsis bovis*). Institut Pasteur's API, cgMLST.org and
+  Chewie-NS declare no taxa.
 
 ## Reviewing a pull request
 

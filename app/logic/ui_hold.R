@@ -17,6 +17,12 @@
 #   operation that starts after the server has already answered (a phase driven
 #   by later() or invalidateLater()).
 #
+# The rule for every handler: the gesture shield (busy-shield.js) only lasts
+# until R goes idle. A handler that returns before its work is done (it hands
+# off to the browser, to later() or to a background process) must hold under
+# its own key until that work ends. `hold_until()` makes that one line: it
+# holds now and returns the release for the completion callback to call.
+#
 # Every operation uses its own key. Holds are counted per key in the browser, so
 # one operation's release cannot end another's hold.
 
@@ -83,4 +89,18 @@ with_ui_hold <- function(
   hold_ui(key, max_ms, session)
   on.exit(release_ui(key, session), add = TRUE)
   expr
+}
+
+#' Hold the UI under `key` and return a function that releases it. For work
+#' that finishes after the handler has returned: call the result from the
+#' completion callback. The session is captured here, so the release also works
+#' from a later() callback, which has no default reactive domain.
+#' @export
+hold_until <- function(
+  key,
+  max_ms = NULL,
+  session = getDefaultReactiveDomain()
+) {
+  hold_ui(key, max_ms, session)
+  function() release_ui(key, session)
 }

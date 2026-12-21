@@ -146,6 +146,8 @@ test_that("guess_type prefers yes/no words, numbers, dates, then categories", {
   expect_identical(g(c("0", "1", "1")), "integer")
   expect_identical(g(c("1.5", "2")), "numeric")
   expect_identical(g(c("2024-01-01")), "date")
+  # Mixed precision (PHYL-143) is still a date, not text.
+  expect_identical(g(c("2009-08-01", "2009-08", "2013")), "date")
   # Four-digit numbers: years when plausible as such or when the header says so.
   expect_identical(g(c("2019", "2021")), "year")
   expect_identical(g(c("2019.0", "2021")), "year")

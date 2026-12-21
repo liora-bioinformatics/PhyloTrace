@@ -182,6 +182,27 @@ test_that("removing an isolate drops its analysis-result rows too", {
   }
 })
 
+test_that("removing isolates gives the freed space back to the file (PB-45)", {
+  # SQLite keeps deleted pages inside the file; without a VACUUM the database
+  # stays as large as before even once every isolate is gone.
+  path <- file.path(withr::local_tempdir(), "db.db")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  seed_results(path, "A")
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  DBI::dbExecute(
+    con,
+    "INSERT INTO classical_mlst (isolate, sequence) VALUES (?, ?)",
+    params = list(rep("A", 200), rep(strrep("ACGT", 2500), 200))
+  )
+  DBI::dbDisconnect(con)
+  before <- file.size(path)
+
+  remove_isolates(path, "A")
+
+  expect_lt(file.size(path), before / 4)
+  expect_identical(q1(path, "PRAGMA freelist_count"), 0L)
+})
+
 test_that("remove_isolates copes with a database missing the optional tables", {
   # A database that never ran classical MLST / AMR / custom variables must not
   # trip the prune loop.
@@ -458,6 +479,37 @@ test_that("sync_metadata_table completes a table exported with only some columns
   expect_true(is.na(md$sample_collection_date[md$isolate == "A"]))
 })
 
+test_that("sync_metadata_table enforces one metadata row per isolate", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df("A"))
+  sync_metadata_table(path)
+
+  expect_identical(
+    q1(path, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'metadata'"),
+    "ux_metadata_isolate"
+  )
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  expect_error(
+    DBI::dbExecute(con, "INSERT INTO metadata (isolate) VALUES ('A')"),
+    "UNIQUE"
+  )
+})
+
+test_that("a table already holding a duplicate still syncs", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "A")))
+
+  md <- sync_metadata_table(path)
+  expect_setequal(unique(md$isolate), c("A", "B"))
+  expect_equal(
+    q1(path, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'ux_metadata_isolate'"),
+    0L
+  )
+})
+
 # ---------------------------------------------------------------------------
 # save_metadata_table(): a tidy isolate/column/value diff, one UPDATE per
 # cell - not a whole-table read-diff-overwrite.
@@ -577,6 +629,17 @@ test_that("NA overwrites an existing value", {
   )
   expect_identical(n, 1L)
   expect_true(is.na(read_metadata_table(path)$geo_loc_name_country))
+})
+
+test_that("save_metadata_table never renames an isolate", {
+  # The key lives in mlst too; renaming only the metadata row would orphan it.
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+
+  n <- save_metadata_table(path, cell_edit("A", "isolate", "Z"))
+  expect_identical(n, 0L)
+  expect_setequal(read_metadata_table(path)$isolate, c("A", "B"))
 })
 
 test_that("save_metadata_table never creates the table, unlike the old overwrite", {

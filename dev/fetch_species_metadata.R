@@ -97,8 +97,9 @@ ncbi_taxonomy <- function(name) {
 
 # --- catalogue rule ---------------------------------------------------------
 # The catalogue holds every species (or species group) with at least one
-# cgMLST or wgMLST scheme in the app's scheme index; classical MLST is
-# optional. A species already covered by a catalogue group gets no entry of
+# cgMLST or wgMLST scheme in the app's scheme index, either as the scheme's
+# species or as a taxon its provider declares it for (`taxa`); classical MLST
+# is optional. A species already covered by a catalogue group gets no entry of
 # its own, and a genus-wide scheme only adds "<Genus> spp" where the genus has
 # no species entry - the app suggests genus-wide schemes for every species of
 # the genus anyway.
@@ -110,7 +111,11 @@ split_label <- function(label) {
 }
 
 missing_entries <- function(records, index) {
-  core <- sort(unique(index$species[index$type %in% c("cgMLST", "wgMLST")]))
+  is_core <- index$type %in% c("cgMLST", "wgMLST")
+  # Species a provider declares a scheme is designed for (`taxa`, PubMLST)
+  # count like the scheme's own species.
+  taxa <- unlist(strsplit(index$taxa[is_core & !is.na(index$taxa)], ";", fixed = TRUE))
+  core <- sort(unique(c(index$species[is_core], taxa[nzchar(taxa)])))
   labels <- vapply(records, function(r) sub(" \\(.*\\)$", "", gsub("_", " ", r$species)), "")
   parsed <- lapply(labels, split_label)
   covered <- unlist(lapply(parsed, function(p) tolower(paste(p$genus, p$epithets))))

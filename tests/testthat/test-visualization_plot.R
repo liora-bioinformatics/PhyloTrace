@@ -10,6 +10,10 @@ box::use(
   ],
 )
 box::use(
+  withr[local_tempdir],
+)
+box::use(
+  app / logic / analysis_store,
   app / logic / viz_export,
   app / view / visualization_plot,
 )
@@ -118,6 +122,22 @@ test_that("isolates removed from the database are reported as missing", {
 
     expect_identical(sort(isolate(plot_missing())), c("B", "C"))
     expect_true(isolate(plot_stale()))
+  }))
+})
+
+test_that("Generate after a removal redraws without the removed isolates", {
+  # Generate is offered (in warning colour) for exactly this case, so a press
+  # has to clear it.
+  with_tab(c("A", "B", "C"), quote({
+    session$setInputs(generate = 1)
+    session$flushReact()
+    pool_is(c("A"))
+    session$flushReact()
+    session$setInputs(generate = 2)
+    session$flushReact()
+
+    expect_identical(isolate(plot_missing()), character(0))
+    expect_identical(isolate(applied_metadata())$isolate, "A")
   }))
 })
 
@@ -429,5 +449,90 @@ test_that("an engine that holds Generate back leaves the tab untouched until it 
     # The engine can offer Generate again with nothing changed in the sidebar.
     needs(TRUE)
     expect_true(isolate(pending_changes()))
+  }))
+})
+
+# --- Save to Analysis -------------------------------------------------------
+
+test_that(".save_name trims, collapses and caps a typed name, else the default", {
+  expect_identical(impl$.save_name(NULL, "Map"), "Map")
+  expect_identical(impl$.save_name("   ", "Map"), "Map")
+  expect_identical(impl$.save_name("  My \t  plot ", "Map"), "My plot")
+  expect_identical(nchar(impl$.save_name(strrep("x", 300), "Map")), 100L)
+})
+
+test_that("the save notification names the plot and the analysis group", {
+  expect_identical(
+    impl$.save_message("Map - Country", "Outbreak 2026"),
+    "Saved \u201cMap - Country\u201d to the analysis group \u201cOutbreak 2026\u201d."
+  )
+  expect_identical(
+    impl$.save_message("Map", "G", overwrite = TRUE),
+    "Updated \u201cMap\u201d in the analysis group \u201cG\u201d."
+  )
+})
+
+# A tab on a real database holding one Analysis, so a save is written.
+with_save_tab <- function(expr) {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  analysis_store$ensure_schema(path)
+  aid <- analysis_store$add_analysis(path, "Outbreak 2026")
+  testServer(
+    visualization_plot$server,
+    args = list(
+      plot_type = "AMR",
+      name = "AMR 1",
+      viz_metadata = reactive(meta_for(c("A", "B"))),
+      db_path = reactive(path)
+    ),
+    {
+      session$flushReact()
+      saved_names <- function() analysis_store$list_plots(path, aid)$name
+      eval(expr)
+    }
+  )
+}
+
+test_that("a blank name saves under the default, not the tab's name", {
+  with_save_tab(quote({
+    session$setInputs(save_target = paste0("analysis:", aid), save_name = " ")
+    session$setInputs(save_plot = 1)
+    expect_identical(saved_names(), "AMR")
+  }))
+})
+
+test_that("a typed name is saved trimmed", {
+  with_save_tab(quote({
+    session$setInputs(
+      save_target = paste0("analysis:", aid),
+      save_name = "  Resistance   overview "
+    )
+    session$setInputs(save_plot = 1)
+    expect_identical(saved_names(), "Resistance overview")
+  }))
+})
+
+test_that("an overwrite keeps the stored plot's name", {
+  with_save_tab(quote({
+    session$setInputs(save_target = paste0("analysis:", aid), save_name = "First")
+    session$setInputs(save_plot = 1)
+    pid <- isolate(plot_id())
+
+    session$setInputs(save_target = paste0("plot:", pid), save_name = "Second")
+    session$setInputs(save_plot = 2)
+    session$setInputs(confirm_overwrite_save = 1)
+    expect_identical(saved_names(), "First")
+    expect_identical(isolate(plot_id()), pid)
+  }))
+})
+
+test_that("Save and close without a target reports failure and saves nothing", {
+  with_save_tab(quote({
+    result <- NULL
+    session$returned$save_now(function(ok) result <<- ok)
+    expect_false(result)
+    expect_identical(saved_names(), character(0))
   }))
 })

@@ -36,6 +36,15 @@ function addConfirmButton(container, instance) {
   function confirmAndClose() {
     confirming.add(container);
     instance.closeDropbox();
+    // Also report the confirmed selection as an event, `<id>_confirm`. The
+    // input's own value is no use as a trigger for a picker the server keeps
+    // in step with its state: Shiny never re-sends a value equal to the last
+    // one sent, and a refill of the choices resets the value to empty.
+    if (window.Shiny && container.id) {
+      Shiny.setInputValue(container.id + "_confirm", selectedValuesArray(instance) || [], {
+        priority: "event",
+      });
+    }
   }
 
   confirmButton.addEventListener("click", confirmAndClose);

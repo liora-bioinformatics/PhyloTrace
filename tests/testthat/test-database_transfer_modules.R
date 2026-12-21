@@ -17,6 +17,8 @@ box::use(
 box::use(
   app / view / database_export,
   app / view / database_import,
+  app / logic / custom_fields[create_custom_field, delete_custom_field],
+  app / logic / db_events,
   app / logic / db_import[isolate_profile_hashes],
   app / logic / mlst_scheme[mlst_scheme_info, store_mlst_scheme],
 )
@@ -87,6 +89,32 @@ test_that("export module previews and writes the chosen subset", {
   expect_false(
     "sample_collected_by" %in%
       names(qdf(dest, "SELECT * FROM metadata LIMIT 0"))
+  )
+})
+
+test_that("the export preview drops a custom variable deleted meanwhile", {
+  dir <- local_tempdir()
+  src <- file.path(dir, "source.db")
+  build_db(src, default_local(), metadata = meta_df(c("A", "B")))
+  field_id <- create_custom_field(src, "Lineage", "text")
+  bus <- db_events$new_bus()
+
+  testServer(
+    database_export$server,
+    args = list(db_path = reactive(src), db_rev = bus),
+    {
+      selected_isolates("A")
+      session$setInputs(custom_fields = "Lineage")
+      expect_identical(preview()$custom_fields, "Lineage")
+
+      # Deleting the last variable removes the picker, which leaves the
+      # input holding its old value.
+      delete_custom_field(src, field_id)
+      db_events$bump(bus, "custom_fields")
+      session$flushReact()
+      expect_identical(selected_custom(), character(0))
+      expect_identical(preview()$custom_fields, character(0))
+    }
   )
 })
 
