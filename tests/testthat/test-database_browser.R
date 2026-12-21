@@ -647,3 +647,23 @@ test_that("the grid is client-side and windowed, its first column pinned by clas
     expect_match(opts$initComplete, "App.attachGridWindow(api)", fixed = TRUE)
   })
 })
+
+test_that("removing every isolate empties the grid and its selection read-out", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+
+  testServer(database_browser$server, args = list(db_path = reactive(path)), {
+    session$flushReact()
+    session$setInputs(selection_mode = "on", metadata_table_rows_selected = 1:2)
+    expect_match(format(output$selection_stats_ui$html), "isolates selected")
+
+    session$setInputs(confirm_remove = 1)
+    session$flushReact()
+
+    expect_null(State$data)
+    expect_null(output$selection_stats_ui$html)
+  })
+
+  expect_equal(nrow(read_metadata_table(path)), 0L)
+})
