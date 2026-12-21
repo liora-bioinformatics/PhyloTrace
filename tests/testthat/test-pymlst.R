@@ -608,6 +608,54 @@ test_that("the script reports wgMLST add's exit status after allele calling", {
   expect_identical(res$status, "Error")
 })
 
+test_that("a strain pyMLST did not add skips classical MLST and AMR (PB-62)", {
+  dir <- local_tempdir()
+  genome <- file.path(dir, "g1.fna")
+  writeLines(c(">c1", "ACGT"), genome)
+  cla_db <- file.path(dir, "c.db")
+  file.create(cla_db)
+  calls <- file.path(dir, "calls")
+  fake_conda <- file.path(dir, "conda")
+  writeLines(
+    c(
+      "#!/bin/bash",
+      sprintf("echo \"$*\" >> '%s'", calls),
+      "if [[ \"$4\" == wgMLST && \"$5\" == add ]]; then",
+      "  echo 'Error: No path was found for the core genome'",
+      "  exit 1",
+      "fi",
+      "exit 0"
+    ),
+    fake_conda
+  )
+  Sys.chmod(fake_conda, "0755")
+
+  out <- run(
+    pymlst$bash_exe(),
+    c(
+      SCRIPT,
+      impl$typing_args(
+        file.path(dir, "x.db"),
+        genome,
+        0.95,
+        0.9,
+        cla_db = cla_db,
+        amr_env = "amr",
+        amr_out = file.path(dir, "amr")
+      )
+    ),
+    wd = dir,
+    env = c("current", CONDA_EXE = fake_conda),
+    error_on_status = FALSE
+  )
+  expect_false(any(grepl("claMLST search|abritamr run", readLines(calls))))
+  lines <- strsplit(out$stdout, "\n", fixed = TRUE)[[1]]
+  res <- pymlst$parse_typing_log(lines, "g1")
+  expect_identical(res$status, "Incompatible")
+  expect_true(is.na(res$cla_status))
+  expect_true(is.na(res$amr_status))
+})
+
 test_that("a scheme folder without allele files builds nothing", {
   dir <- local_tempdir()
   scheme_dir <- file.path(dir, "c.db.scheme")

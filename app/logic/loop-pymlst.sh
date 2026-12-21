@@ -71,6 +71,16 @@ process_genome() {
     # the app that allele calling is over and whether the save succeeded.
     echo "cgMLST exit: $cg_rc"
 
+    # A strain pyMLST did not add (no core genes matched, already in the
+    # database, any other error) never becomes an isolate, so the app stores
+    # nothing for it. Classical MLST and AMR results would only be shown, not
+    # kept, and the AMR screen can take minutes: skip both.
+    if (( cg_rc != 0 )); then
+        echo "Strain elapsed: $(( $(date +%s) - strain_start ))"
+        echo "Strain finished: $(date +%H:%M:%S)"
+        return
+    fi
+
     # --- Step 2: Classical MLST (Best-Effort) ---
     # Searched at its own thresholds, not the allele-calling pair: seven loci
     # sought from one fixed reference allele each tolerate a divergent reference
