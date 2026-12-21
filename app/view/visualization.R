@@ -448,6 +448,14 @@ box::use(
                send(id,image(cv.toDataURL('image/png'),cv));
              } else if(msg.mode==='html2canvas'){
                if(typeof html2canvas!=='function'){fail(id,'html2canvas did not load');return;}
+               // html2canvas holds the main thread for its DOM clone, so a wait
+               // cursor still pending behind the hold's 250 ms delay would only
+               // paint once the capture is over. Show it now and let one frame
+               // paint before starting.
+               var docEl=document.documentElement;
+               if(docEl.classList.contains('pt-busy-hold')) docEl.classList.add('pt-busy-hold-visible');
+               requestAnimationFrame(function(){setTimeout(function(){
+               try{
                var current=root.clientWidth||
                  (root.getBoundingClientRect&&root.getBoundingClientRect().width)||960;
                var scale=effectiveScale(current,msg);
@@ -461,6 +469,8 @@ box::use(
                    try{send(id,image(encode(canvas,msg.format,msg.background),canvas));}
                    catch(e){fail(id,e);}
                  }).catch(function(e){unmarkLeaflet(root);fail(id,e);});
+               }catch(e){fail(id,e);}
+               },0);});
              } else {fail(id,'unknown capture mode '+msg.mode);}
            }catch(e){fail(id,e);}
          });
@@ -612,11 +622,10 @@ server <- function(
       visualization_plot$plot_type_meta[[pt %||% "MST"]]$min_isolates %||% 1L
     }
 
-    # Grouped Save-target choices: an ungrouped "None" entry (the plot isn't
-    # part of any Analysis — the default) followed by one optgroup per
-    # Analysis, each led by a "New plot" entry (value "analysis:<id>") and its
-    # saved plots (value "plot:<id>"). One read here feeds every tab's picker.
-    NONE_TARGET <- "none"
+    # Grouped Save-target choices: one optgroup per Analysis, each led by a
+    # "New plot" entry (value "analysis:<id>") and its saved plots (value
+    # "plot:<id>"). No Analysis, no choices. One read here feeds every tab's
+    # picker.
     # Every Analysis with its saved plots, one list_plots() frame per
     # Analysis. Read once per `analyses` revision for both its readers: the
     # Save picker below and the creator form's name suggestion.
@@ -642,9 +651,8 @@ server <- function(
     picker_choices <- reactive({
       saved <- saved_plots()
       df_a <- saved$analyses
-      none_entry <- list("None (not part of an Analysis)" = NONE_TARGET)
       if (!nrow(df_a)) {
-        return(none_entry)
+        return(list())
       }
       groups <- lapply(seq_len(nrow(df_a)), function(i) {
         ch <- c("+ New plot" = paste0("analysis:", df_a$id[i]))
@@ -654,7 +662,7 @@ server <- function(
         }
         ch
       })
-      c(none_entry, stats::setNames(groups, df_a$name))
+      stats::setNames(groups, df_a$name)
     })
 
     # ------------------------------------------------------- tab registry --
