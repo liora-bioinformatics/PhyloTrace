@@ -32,6 +32,9 @@ DATE_TYPES <- c("date", "datetime", "year")
 # A bare four-digit year ("2024"): a date recorded only to the year.
 .YEAR_RE <- "^[0-9]{4}$"
 
+# A year and month ("2024-03", "2024/3"): a date recorded only to the month.
+.MONTH_RE <- "^[0-9]{4}[-/][0-9]{1,2}$"
+
 #' Which values are recorded only to the year
 #'
 #' A bare year ("2021") is a date known to the year, not 1 January of it. Every
@@ -49,13 +52,29 @@ year_only <- function(x) {
   !is.na(v) & grepl(.YEAR_RE, v)
 }
 
+#' Which values are recorded only to the month
+#'
+#' The month counterpart of `year_only()`: "2021-03" is March 2021, not its
+#' first day, and is never placed in a week or day.
+#'
+#' @param x Raw column values.
+#' @return Logical vector, `FALSE` for missing values and for `Date` input.
+#' @export
+month_only <- function(x) {
+  if (inherits(x, c("Date", "POSIXt"))) {
+    return(rep(FALSE, length(x)))
+  }
+  v <- trimws(as.character(x))
+  !is.na(v) & grepl(.MONTH_RE, v)
+}
+
 #' Safely Parse Input to Date Vector
 #'
 #' Parses each value on its own, so one unreadable entry never blanks the rest
 #' (`as.Date()` on a character vector errors, or returns all NA, when its first
 #' value fits no format). Accepts ISO dates (`-` or `/` separated; a time of
-#' day is dropped) and bare years, which are anchored at 1 January — see
-#' `date_period_end()` for where such a year ends.
+#' day is dropped), year-months and bare years, which are anchored at the first
+#' day of their month or year — see `date_period_end()` for where they end.
 #'
 #' @param x Vector of date strings, timestamps, or raw input.
 #' @return Vector of `Date` values with unparseable entries set to NA.
@@ -74,6 +93,10 @@ parse_dates <- function(x) {
     ymd <- chartr("/", "-", sub("[ T].*$", "", v[day]))
     out[day] <- as.Date(ymd, format = "%Y-%m-%d")
   }
+  month <- month_only(v)
+  if (any(month)) {
+    out[month] <- as.Date(paste0(chartr("/", "-", v[month]), "-01"), format = "%Y-%m-%d")
+  }
   year <- year_only(v)
   if (any(year)) {
     out[year] <- as.Date(paste0(v[year], "-01-01"), format = "%Y-%m-%d")
@@ -83,7 +106,8 @@ parse_dates <- function(x) {
 
 #' Last Day Each Date Value Covers
 #'
-#' A full date covers itself; a bare year runs to 31 December. With
+#' A full date covers itself; a year-month runs to its last day and a bare year
+#' to 31 December. With
 #' `parse_dates()` (the first day) this is the period a value stands for.
 #'
 #' @param x Raw column values.
@@ -94,6 +118,11 @@ date_period_end <- function(x) {
   year <- year_only(x) & !is.na(out)
   if (any(year)) {
     out[year] <- as.Date(paste0(format(out[year], "%Y"), "-12-31"), format = "%Y-%m-%d")
+  }
+  month <- month_only(x) & !is.na(out)
+  if (any(month)) {
+    # First of the next month, minus a day: day 1 + 31 always lands in it.
+    out[month] <- as.Date(format(out[month] + 31, "%Y-%m-01")) - 1
   }
   out
 }
@@ -130,32 +159,44 @@ date_extent <- function(x) {
 
 #' Precision a Date Column Is Recorded At
 #'
-#' "year" when every readable value is a bare year, otherwise "day". A column
-#' mixing both is "day"; its year-only values drop out of finer groupings (see
-#' `floor_date_bin()`) rather than being pinned to 1 January.
+#' The finest precision any readable value carries: "year" when every one is a
+#' bare year, "month" when none is finer than a month, otherwise "day". Values
+#' coarser than the column's precision drop out of finer groupings (see
+#' `floor_date_bin()`) rather than being pinned to the first day.
 #'
 #' @param x Raw column values.
-#' @return "day" or "year".
+#' @return "day", "month" or "year".
 #' @export
 date_precision <- function(x) {
   readable <- !is.na(parse_dates(x))
-  if (any(readable) && all(year_only(x)[readable])) "year" else "day"
+  if (!any(readable)) {
+    return("day")
+  }
+  year <- year_only(x)[readable]
+  if (all(year)) {
+    "year"
+  } else if (all(year | month_only(x)[readable])) {
+    "month"
+  } else {
+    "day"
+  }
 }
 
 #' Granularities a Date Column Can Be Grouped By
 #'
 #' Nothing finer than the column's own precision: a year cannot be split into
-#' months.
+#' months, nor a month into weeks.
 #'
 #' @param x Raw column values.
 #' @return Named subset of `DATE_GRANULARITIES`.
 #' @export
 available_granularities <- function(x) {
-  if (identical(date_precision(x), "year")) {
-    DATE_GRANULARITIES["Year"]
-  } else {
+  switch(
+    date_precision(x),
+    year = DATE_GRANULARITIES["Year"],
+    month = DATE_GRANULARITIES[c("Month", "Year")],
     DATE_GRANULARITIES
-  }
+  )
 }
 
 #' Whether a granularity actually asks for binning.
@@ -179,8 +220,9 @@ is_binned <- function(granularity) {
 #'
 #' Truncates input dates to the start of the specified temporal interval.
 #' ISO-8601 week starts on Monday. Unparseable dates return NA, and so does a
-#' bare year floored to anything finer than a year: which month or week it
-#' fell in is unknown, and 1 January would be a fabricated answer.
+#' bare year floored to anything finer than a year, or a year-month to a week
+#' or day: which month or week it fell in is unknown, and the first day would
+#' be a fabricated answer.
 #'
 #' @param dates Vector of dates or date-like character strings.
 #' @param interval String; target bin width ("day", "week", "month", "year").
@@ -199,6 +241,9 @@ floor_date_bin <- function(dates, interval = "day") {
   )
   if (!identical(interval, "year")) {
     out[year_only(dates)] <- NA
+  }
+  if (interval %in% c("day", "week")) {
+    out[month_only(dates)] <- NA
   }
   out
 }
@@ -237,8 +282,9 @@ bin_labels <- function(floored, interval) {
 #' chronologically — every engine's discrete path (legend, pie, palette) then
 #' treats it as the category it now is.
 #'
-#' A column recorded only to the year is always grouped by year, whatever finer
-#' interval is asked for (a layer saved before the column held bare years).
+#' A column recorded only to the year (or month) is always grouped by year (or
+#' at least month), whatever finer interval is asked for (a layer saved before
+#' the column held such values).
 #'
 #' @param x Raw column values, typically character out of SQLite.
 #' @param granularity One of `DATE_GRANULARITIES`, or NULL/"none" for no binning.
@@ -248,8 +294,11 @@ bin_date_values <- function(x, granularity = NULL) {
   if (!is_binned(granularity)) {
     return(parse_dates(x))
   }
-  if (identical(date_precision(x), "year")) {
+  precision <- date_precision(x)
+  if (identical(precision, "year")) {
     granularity <- "year"
+  } else if (identical(precision, "month") && granularity %in% c("day", "week")) {
+    granularity <- "month"
   }
   floored <- floor_date_bin(x, granularity)
   present <- sort(unique(floored[!is.na(floored)]))

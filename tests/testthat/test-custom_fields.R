@@ -123,6 +123,11 @@ test_that("coerce_custom_value canonicalises per type and rejects the rest", {
   expect_false(ok("21.07.2026", "date"))
   expect_false(ok("2026-13-01", "date"))
   expect_false(ok("2026-07-21x", "date"))
+  # Known only to the month or year: kept at that precision.
+  expect_identical(value("2009-8", "date"), "2009-08")
+  expect_identical(value("2013", "date"), "2013")
+  expect_false(ok("2009-13", "date"))
+  expect_false(ok("2009-08-", "date"))
 
   expect_identical(value("2024", "year"), "2024")
   expect_identical(value("2024.0", "year"), "2024")
