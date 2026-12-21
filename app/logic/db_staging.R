@@ -32,7 +32,7 @@ box::use(
 )
 
 box::use(
-  app / logic / db_connect[connect],
+  app / logic / db_connect[compact, connect],
   app / logic / db_compat[REF_SOUCHE, connect_ro],
   app / logic / profile_io[norm_locus],
   app / logic / logging[log_event],
@@ -686,6 +686,7 @@ delete_imported_set <- function(db_path, set_id) {
     }
   )
   log_event("DB", "delete-imported-set", sprintf("set_id=%s", set_id))
+  compact(con)
   invisible(TRUE)
 }
 

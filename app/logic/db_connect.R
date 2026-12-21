@@ -4,8 +4,9 @@
 # connection arrives with its lock wait armed.
 
 box::use(
-  DBI[dbConnect, dbExecute],
+  DBI[dbConnect, dbExecute, dbGetQuery],
   RSQLite[SQLite],
+  app / logic / logging[log_event],
 )
 
 #' How long a statement waits for another writer's lock, in milliseconds.
@@ -96,4 +97,40 @@ connect <- function(db_path, ..., create = FALSE) {
     )
   )
   con
+}
+
+#' Give Freed Space Back to the File System
+#'
+#' SQLite keeps the pages a `DELETE` frees inside the file for reuse, so
+#' removing every isolate leaves the database as large as before. `VACUUM`
+#' rewrites the file without them. Runs only when at least `min_free` of the
+#' pages are free, so a small delete does not pay for rewriting the whole file.
+#'
+#' Best effort: the delete has already committed, and `VACUUM` fails while
+#' another connection (e.g. a typing run) holds the file. A failure is logged
+#' and left for the next delete to retry.
+#'
+#' @param con Open DBI connection, outside any transaction.
+#' @param min_free Fraction of free pages that triggers the rewrite.
+#' @return Invisible `TRUE` if the file was vacuumed.
+#' @export
+compact <- function(con, min_free = 0.25) {
+  # ponytail: fixed threshold; switch to PRAGMA auto_vacuum = INCREMENTAL if
+  # rewriting the whole file after a large delete is ever too slow.
+  pages <- dbGetQuery(con, "PRAGMA page_count")[[1]]
+  free <- dbGetQuery(con, "PRAGMA freelist_count")[[1]]
+  if (!pages || free / pages < min_free) {
+    return(invisible(FALSE))
+  }
+  tryCatch(
+    {
+      dbExecute(con, "VACUUM")
+      log_event("DB", "vacuum", sprintf("%d of %d page(s) freed", free, pages))
+      invisible(TRUE)
+    },
+    error = function(e) {
+      log_event("DB", "vacuum", sprintf("skipped: %s", conditionMessage(e)))
+      invisible(FALSE)
+    }
+  )
 }
