@@ -4925,8 +4925,11 @@ server <- function(
         error = function(e) as.POSIXct(character(0), tz = "UTC")
       )
       has_time <- any(!is.na(ts) & format(ts, "%H:%M:%S") != "00:00:00")
-      interval_choices <- if (identical(date_precision(values), "year")) {
+      precision <- date_precision(values)
+      interval_choices <- if (identical(precision, "year")) {
         "Year"
+      } else if (identical(precision, "month")) {
+        c("Month", "Year")
       } else if (has_time) {
         c("Hour", "Day", "Week", "Month", "Year")
       } else {

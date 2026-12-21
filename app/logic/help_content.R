@@ -45,7 +45,7 @@ box::use(
   text = "Anything",
   integer = "42, -3",
   numeric = "12.5 — with a point, no thousands separators",
-  date = "YYYY-MM-DD, e.g. 2024-03-15",
+  date = "YYYY-MM-DD, e.g. 2024-03-15 — or YYYY-MM / YYYY when only the month or year is known",
   year = "Four digits, e.g. 2024 — for dates only known to the year",
   boolean = "yes or no (y/n, true/false and 1/0 are read as well)",
   category = "One of a list of allowed values you define"

@@ -558,8 +558,9 @@ update_scale_select <- function(session, id, choices, selected = NULL) {
 #'   whatever `values` warrants.
 #' @param label Character. Control label.
 #' Only intervals at or above the column's own precision are offered: a column
-#' of bare years groups by year and nothing else, and has no "Exact date" — a
-#' continuous scale would place every year on its 1 January.
+#' of bare years groups by year and nothing else, and neither it nor a column of
+#' year-months has "Exact date" — a continuous scale would place every value on
+#' its first day.
 #'
 #' @param allow_none Logical. Offer the ungrouped option (a continuous scale).
 #' @param values The column's own values, for that starting interval.
@@ -568,7 +569,7 @@ update_scale_select <- function(session, id, choices, selected = NULL) {
 granularity_select <- function(ns, id, selected = NULL, label = "Group dates by",
                                allow_none = TRUE, values = NULL) {
   choices <- as.list(available_granularities(values))
-  if (allow_none && !identical(date_precision(values), "year")) {
+  if (allow_none && identical(date_precision(values), "day")) {
     choices <- c(setNames(list(DATE_GRANULARITY_NONE), "Exact date"), choices)
   }
   # Nothing chosen yet: start at the interval the dates themselves warrant
