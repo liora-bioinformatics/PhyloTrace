@@ -11,7 +11,10 @@ box::use(
     dbListTables,
   ],
   openssl[base64_encode, sha256, sha512],
-  parallel[detectCores, mccollect, mclapply, mcparallel],
+  # mcparallel/mccollect don't exist on Windows, so they can't be imported by
+  # name (box checks names at load time); .can_fork() reaches them via
+  # parallel:: and only on Unix.
+  parallel[detectCores, mclapply],
   stats[setNames],
 )
 box::use(
@@ -411,7 +414,7 @@ HASH_WORKER_RESERVE <- 2L
   ok <- .Platform$OS.type == "unix" &&
     !hostile_frontend &&
     tryCatch(
-      isTRUE(mccollect(mcparallel(TRUE))[[1L]]),
+      isTRUE(parallel::mccollect(parallel::mcparallel(TRUE))[[1L]]),
       error = function(e) FALSE,
       warning = function(e) FALSE
     )
