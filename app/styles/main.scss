@@ -85,27 +85,126 @@ html.pt-busy-hold {
 
 // Loading splash screen (waiterShowOnLoad overlay) ----------------------------
 
-@keyframes waiter-fade-in {
-    from {
-        opacity: 0;
+// Start-up splash (waiterShowOnLoad in app/main.R). Mirrors the desktop
+// launcher's splash in electron/main.js, so keep the two in step.
+// While the splash is up, the half-built page underneath is slightly wider
+// than the window (1456 px in a 1440 px window), so the browser drew a
+// horizontal scrollbar across the bottom of the splash. No page scrollbars
+// until the splash is gone (app.min.js removes it once Shiny is idle).
+html:has(.pt-splash) {
+    overflow: hidden;
+}
+
+.pt-splash {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    color: #fff;
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.4; // explicit, as in the launcher (no Bootstrap there)
+    padding: 0 24px;
+}
+
+// As in the launcher: the Liora logo small in the top-left corner, the
+// PhyloTrace wordmark leading the centred column.
+.pt-splash-logo {
+    position: fixed;
+    top: 28px;
+    left: 32px;
+    display: block;
+    width: min(150px, 22vw);
+    height: auto;
+}
+
+.pt-splash-name {
+    display: block;
+    width: min(900px, 85vw);
+    height: auto;
+}
+
+.pt-splash-tagline {
+    font-size: 14px;
+    opacity: 0.75;
+    margin-top: 6px;
+}
+
+.pt-splash-version {
+    font-size: 12px;
+    opacity: 0.6;
+    margin-top: 4px;
+    letter-spacing: 0.04em;
+}
+
+// "Unstable" mark while a release is tested by hand (APP_UNSTABLE in
+// app/logic/app_meta.R). Same look as the launcher's splash (electron/main.js).
+.pt-unstable-badge {
+    margin-top: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #ffc107;
+
+    span {
+        display: block;
+        margin-top: 2px;
+        font-weight: 400;
+        letter-spacing: normal;
+        text-transform: none;
+        color: #fff;
+        opacity: 0.75;
+    }
+}
+
+.pt-unstable-nav {
+    cursor: help;
+}
+
+.pt-splash-status {
+    margin-top: 40px;
+    font-size: 13px;
+    opacity: 0.8;
+}
+
+.pt-splash-dots {
+    margin-bottom: 10px;
+
+    i {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        margin: 0 3px;
+        border-radius: 50%;
+        background: #fff;
+        opacity: 0.25;
+        animation: pt-splash-dot 1.2s infinite ease-in-out;
     }
 
-    to {
+    i:nth-child(2) {
+        animation-delay: 0.2s;
+    }
+
+    i:nth-child(3) {
+        animation-delay: 0.4s;
+    }
+}
+
+@keyframes pt-splash-dot {
+    40% {
         opacity: 1;
     }
 }
 
-.waiter-splash {
-    text-align: center;
-}
-
-.waiter-splash-title {
-    font-family: monospace;
-    font-size: 3em;
-    margin-top: 20px;
-    opacity: 0;
-    animation: waiter-fade-in 0.8s ease-in forwards;
-    animation-delay: 0.6s;
+.pt-splash-footer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 20px;
+    font-size: 11px;
+    line-height: 1.6;
+    opacity: 0.55;
+    padding: 0 16px;
 }
 
 // Custom classes
@@ -678,7 +777,7 @@ $viz-tile-row-gap: 0.85rem;
     flex: 1 1 auto;
     overflow-y: auto;
     min-height: 0;
-    padding: 1rem;
+    padding: 1rem 0 1rem 0;
 }
 
 .btn-group label {
@@ -2021,7 +2120,7 @@ table.dataTable>tbody>tr.selected>* {
     // bootstrap variable so the pinned column tracks light/dark automatically.
     table.dataTable thead tr>.dtfc-fixed-left,
     table.dataTable tbody tr>.dtfc-fixed-left {
-        background-color: var(--bs-body-bg);
+        background-color: var(--bs-tertiary-bg);
     }
 }
 
@@ -2075,7 +2174,7 @@ table.dataTable>tbody>tr.selected>* {
     position: sticky;
     left: 0;
     z-index: 3;
-    background-color: var(--bs-body-bg);
+    background-color: var(--bs-tertiary-bg);
 }
 
 // Rows whose isolate was typed into this database during the current session
@@ -2988,9 +3087,9 @@ $session-new-tint: 20%;
 .edit-table table.dataTable td,
 .isolate-selection-table table.dataTable th,
 .edit-table table.dataTable th {
-    font-size: 0.8em !important;
-    border-bottom: 1px solid #ddd;
-    border-right: 1px solid #ddd;
+    font-size: .8em !important;
+    border-bottom: 1px solid var(--bs-border-color);
+    border-right: 1px solid var(--bs-border-color);
 }
 
 .datatables {
@@ -3196,7 +3295,10 @@ td {
 }
 
 .datatables .dataTables_wrapper div.dataTables_info {
-    padding-top: 1rem;
+    padding-top: 0.25rem;
+    padding-left: 1rem;
+    padding-bottom: 0.25rem;
+    font-size: .72rem;
 }
 
 // Vertical space saving measures for isolate selection tables that are rendered within
@@ -3822,24 +3924,6 @@ table.dataTable thead>tr>th.sorting {
 
 .loci-allele-actions .btn {
     width: 30%;
-}
-
-.input-group.sF-filenaming input.sF-filename.form-control {
-    border-radius: 4px !important;
-    font-size: 1em;
-}
-
-.sF-filetype {
-    align-self: anchor-center;
-    margin-left: 5px !important;
-}
-
-.sF-modal .modal-content {
-    overflow-x: hidden !important;
-}
-
-#filenameWarn {
-    display: none;
 }
 
 // color-coded nucleotide viewer.
@@ -5923,10 +6007,6 @@ html .shiny-bound-output[id^="app-typing-"] {
 }
 
 
-.sF-breadcrumps {
-    width: fit-content !important;
-}
-
 .progress-bar-striped {
     background-image: var(--bs-primary-rgb);
 }
@@ -6028,36 +6108,6 @@ html .shiny-bound-output[id^="app-typing-"] {
 
 [data-bs-theme="dark"] .ad-plot-box {
     box-shadow: 0 1px 3px rgb(255 255 255 / 25%);
-}
-
-[data-bs-theme="dark"] .sF-fileList.sF-detail .sF-file-header {
-    background: var(--bs-tertiary-bg);
-    color: var(--bs-body-color);
-}
-
-[data-bs-theme="dark"] .sF-fileList.sF-detail .sF-file-header>div>div+div::before {
-    background-image: linear-gradient(var(--bs-tertiary-bg), var(--bs-border-color));
-}
-
-// Navbar
-#navbar-title {
-    display: flex;
-}
-
-#navbar-title img {
-    margin-right: 5px;
-    margin-top: -2px;
-    height: 2em;
-}
-
-#navbar-title>div {
-    font-family: monospace;
-    margin-top: 1px;
-    font-variant-caps: all-petite-caps;
-}
-
-.navbar-brand {
-    display: block;
 }
 
 // Typing-in-progress indicator: a nav_item that renders nothing (see
@@ -8275,4 +8325,17 @@ table.dataTable.overview-table thead>tr>th,
     border: 1px solid var(--bs-border-color);
     background-color: var(--bs-body-bg);
     color: var(--bs-body-color);
+}
+
+[data-bs-theme="dark"] :where(.navbar) {
+    background-color: #0B2545;
+}
+
+[data-bs-theme="light"] :where(.navbar),
+:where(.navbar) {
+    background-color: #E8F1FB;
+}
+
+.table>:not(caption)>*>* {
+    background-color: var(--bs-tertiary-bg);
 }
