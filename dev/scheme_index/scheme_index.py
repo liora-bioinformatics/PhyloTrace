@@ -16,11 +16,11 @@ rebuilds the index:
 * a scheme a provider no longer lists is marked ``listed = no`` and drops out of
   the app's index.
 
-Only scheme metadata is read - names, locus counts and page addresses - never
-alleles, profiles or locus tables. Each source is switched on in config.json
-only where its operator permits automated listing; robots.txt is checked before
-every host and a disallowed path stops that source. Requests are sequential,
-paced and identify the maintainer. cgMLST.org, Chewie-NS, PubMLST and
+Only scheme metadata is read - names, locus counts, declared taxa and page
+addresses - never alleles, profiles or locus tables. Each source is switched
+on in config.json only where its operator permits automated listing;
+robots.txt is checked before every host and a disallowed path stops that
+source. Requests are sequential, paced and identify the maintainer. cgMLST.org, Chewie-NS, PubMLST and
 Institut Pasteur are read; EnteroBase is not, and its rows are curated by hand
 (``source = manual``). Hand-entered PubMLST and Pasteur rows from before those
 providers allowed automated listing stay until a read row replaces them.
@@ -52,9 +52,9 @@ INDEX = ROOT / "app" / "logic" / "data" / "scheme_index.csv"
 
 CURATION_FIELDS = [
     "source", "source_id", "status", "listed", "provider", "species", "type",
-    "scheme", "loci", "url", "note", "first_seen",
+    "scheme", "loci", "url", "note", "first_seen", "taxa",
 ]
-INDEX_FIELDS = ["species", "type", "provider", "scheme", "loci", "url", "note", "source_id"]
+INDEX_FIELDS = ["species", "type", "provider", "scheme", "loci", "url", "note", "source_id", "taxa"]
 STATUSES = {"include", "exclude", "pending"}
 TYPES = {"cgMLST", "wgMLST", "MLST"}
 PROVIDERS = HERE / "providers.json"
@@ -163,6 +163,26 @@ def guess_type(name):
     return ""
 
 
+def format_taxa(ncbi_taxon):
+    """Species a BIGSdb scheme declares it is designed for, as "A b;A c".
+
+    Read from the scheme's ``ncbi_taxon`` metadata (PubMLST): species keep
+    their name, a genus becomes "Genus spp"; other ranks and names that are not
+    plain "Genus epithet" are left out. Empty when the provider declares none.
+    """
+    out = []
+    for taxon in ncbi_taxon or []:
+        name = re.sub(r"\s+", " ", str(taxon.get("name", ""))).strip()
+        rank = taxon.get("rank")
+        if rank == "genus":
+            name += " spp"
+        elif rank != "species":
+            continue
+        if SPECIES_RE.match(name) and name not in out:
+            out.append(name)
+    return ";".join(out)
+
+
 def clean_species(name):
     """Best species guess from a provider's label ("Brucella spp." -> "Brucella spp")."""
     name = re.sub(r"\(.*?\)", " ", html.unescape(name))
@@ -265,6 +285,7 @@ def parse_bigsdb_schemes(db_description, db_page, schemes, details):
             "type": kind,
             "loci": loci,
             "url": db_page,
+            "taxa": format_taxa(detail.get("ncbi_taxon")),
         })
     return rows
 
@@ -355,7 +376,7 @@ def merge(curation, source, found, today):
                 "source": source, "source_id": sid, "status": "pending", "listed": "yes",
                 "provider": source, "species": entry["species"], "type": entry["type"],
                 "scheme": entry["scheme"], "loci": str(entry["loci"]), "url": entry["url"],
-                "note": "", "first_seen": today,
+                "note": "", "first_seen": today, "taxa": entry.get("taxa", ""),
             }
             curation.append(row)
             changes["new"].append(row)
@@ -371,6 +392,12 @@ def merge(curation, source, found, today):
                 diffs.append((field, row.get(field, ""), value))
                 row[field] = value
                 needs_review |= field in REVIEWED_FIELDS
+        # Declared taxa only widen or narrow which species find the scheme -
+        # no link changes - so they are taken over without review, and an
+        # empty list clears them. Sources without taxa leave the field alone.
+        if "taxa" in entry and row.get("taxa", "") != entry["taxa"]:
+            diffs.append(("taxa", row.get("taxa", ""), entry["taxa"]))
+            row["taxa"] = entry["taxa"]
         if needs_review and row.get("status") == "include":
             row["status"] = "pending"
             changes["review"].append((row, diffs))
@@ -416,6 +443,9 @@ def row_problems(r):
         problems.append(f"{tag}: species '{r['species']}' is not 'Genus epithet[/epithet]'")
     if not url_ok(r["url"], r["provider"]):
         problems.append(f"{tag}: url must be a plain https address on the provider's own host")
+    bad_taxa = [t for t in r.get("taxa", "").split(";") if t and not SPECIES_RE.match(t)]
+    if bad_taxa:
+        problems.append(f"{tag}: taxa {bad_taxa} are not 'Genus epithet' (separate them with ';')")
     if r["loci"] and not r["loci"].isdigit():
         problems.append(f"{tag}: loci must be a whole number")
     return problems

@@ -36,7 +36,8 @@ TYPE_ORDER <- c("cgMLST", "wgMLST", "MLST")
 #'   `NA` when not recorded), `url` (the provider's page for the scheme), `note`
 #'   and `source_id` (the scheme's id at the provider, e.g.
 #'   `pubmlst_listeria_seqdef/3`; used by `scheme_guide` to build download
-#'   commands).
+#'   commands) and `taxa` (species the provider declares the scheme is designed
+#'   for, `;`-separated, `""` when none; PubMLST's scheme metadata).
 #'
 #' @return Data frame.
 #' @export
@@ -50,6 +51,7 @@ scheme_index <- function() {
       na.strings = ""
     )
     index$loci <- suppressWarnings(as.integer(index$loci))
+    index$taxa[is.na(index$taxa)] <- ""
     .cache$index <- index
   }
   .cache$index
@@ -78,7 +80,9 @@ covers <- function(index_species, genus, epithets) {
 #'
 #' @description Matches a species or species group against the index. A group
 #'   finds every scheme naming one of its species, and genus-wide schemes
-#'   (`Salmonella spp`) are found for every species of the genus.
+#'   (`Salmonella spp`) are found for every species of the genus. A scheme is
+#'   also found for every species its provider declares in `taxa` (PubMLST's
+#'   Klebsiella oxytoca scheme for Klebsiella michiganensis).
 #'
 #' @param species Character species name, e.g. `"Klebsiella pneumoniae"`.
 #' @param type Character scheme types to keep (`"cgMLST"`, `"wgMLST"`,
@@ -95,7 +99,12 @@ schemes_for_species <- function(species, type = NULL) {
   if (is.na(parts$genus)) {
     return(index[0, , drop = FALSE])
   }
-  hits <- index[covers(index$species, parts$genus, parts$epithets), , drop = FALSE]
+  by_taxa <- vapply(
+    strsplit(index$taxa, ";", fixed = TRUE),
+    function(taxa) any(covers(taxa, parts$genus, parts$epithets)),
+    logical(1)
+  )
+  hits <- index[covers(index$species, parts$genus, parts$epithets) | by_taxa, , drop = FALSE]
   if (!is.null(type)) {
     hits <- hits[hits$type %in% type, , drop = FALSE]
   }
