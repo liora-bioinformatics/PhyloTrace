@@ -735,12 +735,19 @@ server <- function(
       )
     })
 
-    observeEvent(metadata_base(), {
-      State$data <- metadata_base()
-      State$metadata_dirty <- NULL
-      State$custom_dirty <- NULL
-      State$pending <- FALSE
-    })
+    # ignoreNULL = FALSE: removing the last isolate turns metadata_base() NULL,
+    # and the grid must follow it, or the removed rows linger in State$data
+    # (and in the selection read-out that reads it).
+    observeEvent(
+      metadata_base(),
+      {
+        State$data <- metadata_base()
+        State$metadata_dirty <- NULL
+        State$custom_dirty <- NULL
+        State$pending <- FALSE
+      },
+      ignoreNULL = FALSE
+    )
 
     # Columns the user can toggle: everything except the always-visible
     # `isolate`. Choice *values* are the raw column names (stable across

@@ -182,6 +182,27 @@ test_that("removing an isolate drops its analysis-result rows too", {
   }
 })
 
+test_that("removing isolates gives the freed space back to the file (PB-45)", {
+  # SQLite keeps deleted pages inside the file; without a VACUUM the database
+  # stays as large as before even once every isolate is gone.
+  path <- file.path(withr::local_tempdir(), "db.db")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  seed_results(path, "A")
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  DBI::dbExecute(
+    con,
+    "INSERT INTO classical_mlst (isolate, sequence) VALUES (?, ?)",
+    params = list(rep("A", 200), rep(strrep("ACGT", 2500), 200))
+  )
+  DBI::dbDisconnect(con)
+  before <- file.size(path)
+
+  remove_isolates(path, "A")
+
+  expect_lt(file.size(path), before / 4)
+  expect_identical(q1(path, "PRAGMA freelist_count"), 0L)
+})
+
 test_that("remove_isolates copes with a database missing the optional tables", {
   # A database that never ran classical MLST / AMR / custom variables must not
   # trip the prune loop.

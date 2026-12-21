@@ -21,7 +21,7 @@ box::use(
     dbWriteTable
   ],
   app / logic / db_compat[REF_SOUCHE],
-  app / logic / db_connect[connect],
+  app / logic / db_connect[compact, connect],
   app / logic / db_sources[SOURCE_COL, SOURCE_LOCAL],
   app /
     logic /
@@ -911,6 +911,7 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
       keep_alleles
     )
   )
+  compact(con)
 
   invisible(TRUE)
 }

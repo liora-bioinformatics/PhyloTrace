@@ -3444,7 +3444,11 @@ server <- function(
         )
       }
 
-      added <- sum(results$status == "Added")
+      # cg_outcome, not status: a run terminated during classical MLST / AMR
+      # leaves a genome "Running" although `wgMLST add` already put it in the
+      # database. Counting status alone missed it, so the metadata sync, the
+      # db_rev bump and the reload prompt below never fired (PB-44).
+      added <- sum(cg_outcome(results) == "Added")
       duplicate <- sum(results$status == "Duplicate")
       failed <- sum(results$status %in% c("Incompatible", "Error"))
       log_typing(
