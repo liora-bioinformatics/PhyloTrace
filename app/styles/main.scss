@@ -1837,7 +1837,12 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     object-fit: cover;
 }
 
+// A plain div, not the img the rule above was written for: it has to centre
+// its own icon, or the icon sits in the card's top-left corner (PB-41).
 .ad-plot-thumb-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     color: var(--bs-secondary-color);
     font-size: 2rem;
     opacity: 0.5;

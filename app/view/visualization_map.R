@@ -5519,6 +5519,9 @@ server <- function(
         list(
           selector = paste0("#", ns("map")),
           mode = "html2canvas",
+          # Twice the card's width is plenty: a 1:1 copy of a maximised
+          # map is several MB of base64 for a 480 px preview.
+          targetPx = 960L,
           inputId = session$ns("thumb_data")
         )
       )

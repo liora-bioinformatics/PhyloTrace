@@ -2108,6 +2108,13 @@ server <- function(
           !nzchar(b64) ||
           startsWith(b64, "error:")
       ) {
+        # Say why, rather than leave an empty card to be found later (PB-41).
+        if (is.character(b64) && length(b64) == 1 && isTRUE(startsWith(b64, "error:"))) {
+          showNotification(
+            paste0("No preview image could be captured: ", sub("^error:", "", b64)),
+            type = "warning"
+          )
+        }
         NA_character_
       } else {
         # Client widgets return a full data URI; store just the base64 payload.
