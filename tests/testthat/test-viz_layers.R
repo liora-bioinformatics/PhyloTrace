@@ -149,3 +149,40 @@ test_that("layer ids are never reused", {
   nxt <- viz_layers$layer_id_source(counter)
   expect_identical(c(nxt(), nxt(), nxt()), c("L1", "L2", "L3"))
 })
+
+# --- default_save_name ------------------------------------------------------
+
+test_that("default_save_name names the one mapped variable, else just the type", {
+  lay <- function(field) list(field = field)
+  name <- viz_layers$default_save_name
+
+  expect_identical(name("Map", list()), "Map")
+  expect_identical(name("Map", list(.layers = list())), "Map")
+  expect_identical(
+    name("Map", list(.layers = list(lay("geo_loc_name_country")))),
+    "Map - Country"
+  )
+  # The same field twice is still one variable.
+  expect_identical(
+    name("MST", list(.layers = list(lay("source"), lay("source")))),
+    "MST - Source"
+  )
+  expect_identical(
+    name("MST", list(.layers = list(lay("source"), lay("organism")))),
+    "MST"
+  )
+  expect_identical(
+    name("Epi", list(.layers = list(lay(NA_character_), lay("source")))),
+    "Epi - Source"
+  )
+  # A Tree's AMR heatmap panels count too, under their title.
+  heat <- list(element = "AMR", title = "AMR genes")
+  expect_identical(
+    name("Tree", list(.layers = list(), .heatmaps = list(heat))),
+    "Tree - AMR genes"
+  )
+  expect_identical(
+    name("Tree", list(.layers = list(lay("source")), .heatmaps = list(heat))),
+    "Tree"
+  )
+})
