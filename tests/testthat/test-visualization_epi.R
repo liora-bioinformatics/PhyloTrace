@@ -179,17 +179,16 @@ test_that("a mapping re-splits the curve without another Generate", {
       map_variable(session, "organism")
       expect_identical(sort(unique(epi_data()$stratum)), c("E. coli", "S. enterica"))
 
-      # A second variable is refused rather than composited: one channel.
+      # A second variable replaces the first rather than being composited:
+      # one channel.
       map_variable(session, "geo_loc_name_country")
       expect_identical(length(epi_layers()), 1L)
-      expect_identical(epi_layers()[[1]]$field, "organism")
+      expect_identical(epi_layers()[[1]]$field, "geo_loc_name_country")
+      expect_identical(sort(unique(epi_data()$stratum)), c("France", "Germany"))
 
       # Removing the mapping puts the single series back.
       session$setInputs(epi_layer_delete = epi_layers()[[1]]$id)
       expect_identical(unique(epi_data()$stratum), epi_plot$EPI_ALL_LABEL)
-
-      map_variable(session, "geo_loc_name_country")
-      expect_identical(sort(unique(epi_data()$stratum)), c("France", "Germany"))
     }
   )
 })

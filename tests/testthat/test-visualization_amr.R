@@ -582,7 +582,7 @@ test_that("mapping a variable adds an annotation strip keyed by isolate", {
 
       expect_identical(anno_layers(), list())
 
-      session$setInputs(amr_layer_add = "geo_loc_name_country")
+      session$setInputs(amr_layer_add_confirm = "geo_loc_name_country")
       session$flushReact()
 
       layers <- anno_layers()
@@ -610,13 +610,12 @@ test_that("the same variable cannot be mapped twice", {
     ),
     {
       set_default_inputs(session)
-      session$setInputs(amr_layer_add = "geo_loc_name_country")
+      session$setInputs(amr_layer_add_confirm = "geo_loc_name_country")
       session$flushReact()
       id <- amr_layers()[[1]]$id
 
-      # The picker clears itself after an add, so re-picking the same field is
-      # what a second click looks like from here.
-      session$setInputs(amr_layer_add = "geo_loc_name_country")
+      # Confirming the same set again is not a second strip.
+      session$setInputs(amr_layer_add_confirm = "geo_loc_name_country")
       session$flushReact()
       expect_identical(length(amr_layers()), 1L)
 
@@ -758,7 +757,7 @@ test_that("the snapshot carries the strips and restore brings them back", {
     ),
     {
       set_default_inputs(session)
-      session$setInputs(amr_layer_add = "geo_loc_name_country")
+      session$setInputs(amr_layer_add_confirm = "geo_loc_name_country")
       session$flushReact()
 
       saved <- snapshot()$.layers
@@ -1224,7 +1223,7 @@ test_that("every control the sidebar renders is in the reset catalogue", {
     drop = c(
       "auto_fit",
       "reset_settings",
-      # Clears itself the moment it is picked from.
+      # Re-ticked from the strip list, so nothing for a catalogue to restore.
       "amr_layer_add"
     )
   )
@@ -1296,7 +1295,7 @@ test_that("a reset clears the mapping strips and the panel colours", {
       set_default_inputs(session)
       generate(1L)
       session$flushReact()
-      session$setInputs(amr_layer_add = "geo_loc_name_country")
+      session$setInputs(amr_layer_add_confirm = "geo_loc_name_country")
       session$flushReact()
       expect_identical(length(amr_layers()), 1L)
 

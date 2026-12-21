@@ -206,7 +206,7 @@ test_that("a Generate for the other engine leaves this one's graph alone", {
 
 # --- Variable mapping ---------------------------------------------------------
 
-test_that("a mapped variable takes the fill; a second is refused", {
+test_that("a mapped variable takes the fill; a second replaces it", {
   dir <- local_tempdir()
   db <- fixture_db(dir)
   generate <- reactiveVal(0L)
@@ -222,20 +222,21 @@ test_that("a mapped variable takes the fill; a second is refused", {
     # The fill is what shows a merged node's whole distribution.
     expect_true(frames()$custom)
 
-    # Node fill is the MST's only channel, so a second variable is refused
-    # rather than replacing or stacking onto the first.
+    # Node fill is the MST's only channel, so a second variable replaces the
+    # first rather than stacking onto it.
     session$setInputs(mst_layer_add = "purpose")
     expect_identical(length(mst_layers()), 1L)
-    expect_identical(mst_layers()[[1]]$field, "host")
+    expect_identical(mst_layers()[[1]]$field, "purpose")
 
     # Adding the same variable twice is a no-op rather than a duplicate layer.
-    session$setInputs(mst_layer_add = "host")
+    session$setInputs(mst_layer_add = "purpose")
     expect_identical(length(mst_layers()), 1L)
 
     # A column that names every isolate uniquely cannot group them, so it is
-    # refused rather than mapped to nothing.
+    # refused, and the current mapping stays.
     session$setInputs(mst_layer_add = "ward")
     expect_identical(length(mst_layers()), 1L)
+    expect_identical(mst_layers()[[1]]$field, "purpose")
   })
 })
 
