@@ -229,6 +229,90 @@ aesthetic_labels <- function(medium = "tree") .medium(medium)$labels
 #' @export
 max_layers <- function(medium = "tree") .medium(medium)$max_layers
 
+#' Most layers one medium can draw *right now*.
+#'
+#' `max_layers()` less whatever the channels switched off can no longer hold: a
+#' tree with its tip labels hidden has lost tip-label colour, so 13 becomes 12.
+#' An exclusive channel holds one layer, a repeatable one up to its cap.
+#'
+#' @param medium Name of a `MAPPING_MEDIA` entry.
+#' @param off Aesthetics this plot is not drawing at all.
+#' @return Integer.
+#' @export
+mapping_capacity <- function(medium = "tree", off = character(0)) {
+  spec <- .medium(medium)
+  per <- vapply(setdiff(spec$pool, off), function(a) {
+    if (!a %in% spec$repeatable) {
+      return(1)
+    }
+    cap <- unname(spec$caps[a])
+    if (is.na(cap)) Inf else cap
+  }, numeric(1))
+  as.integer(min(spec$max_layers, sum(per)))
+}
+
+#' Turn a picker's selection into the layer list, as one batch.
+#'
+#' The multi-select picker reports the *whole* set of variables it wants
+#' mapped, so this works out the difference: layers whose field is no longer
+#' ticked go, newly ticked fields are added in the order given, and the rest
+#' are kept as they are (manual edits included). One `rebalance_layers()` pass
+#' then settles channels and palettes across the batch, so the result is the
+#' same whatever order the boxes were clicked in.
+#'
+#' An unchanged selection returns `layers` itself, so the caller can test with
+#' `identical()` and skip the redraw.
+#'
+#' @param layers List of layer records, in draw order.
+#' @param fields Character vector of fields the picker wants mapped.
+#' @param profiles Profile frame.
+#' @param medium Name of a `MAPPING_MEDIA` entry.
+#' @param values Metadata frame, for a date's grouping.
+#' @param n_units Units the medium will draw — tips for a tree.
+#' @param off Aesthetics this plot is not drawing at all.
+#' @param new_id Function of no arguments minting the next layer id.
+#' @return List: `layers`, and `skipped`, the labels of fields that could not
+#'   be placed (no free channel, past the cap, or unable to group).
+#' @export
+apply_mapping_selection <- function(
+  layers,
+  fields,
+  profiles,
+  medium = "tree",
+  values = NULL,
+  n_units = NULL,
+  off = character(0),
+  new_id
+) {
+  fields <- unique(as.character(fields %||% character(0)))
+  have <- vapply(layers, function(l) l$field, character(1))
+  keep <- layers[have %in% fields]
+  todo <- setdiff(fields, have)
+  if (!length(todo) && length(keep) == length(layers)) {
+    return(list(layers = layers, skipped = character(0)))
+  }
+  room <- mapping_capacity(medium, off) - length(keep)
+  skipped <- character(0)
+  for (f in todo) {
+    prof <- .profile_row(profiles, f)
+    layer <- if (room > 0L && !is.null(prof)) {
+      assign_mapping_layer(
+        prof, keep, new_id(), medium, values[[f]], n_units, off
+      )
+    }
+    if (is.null(layer)) {
+      skipped <- c(skipped, if (is.null(prof)) f else prof$label)
+      next
+    }
+    keep <- c(keep, list(layer))
+    room <- room - 1L
+  }
+  list(
+    layers = rebalance_layers(keep, profiles, medium, values, n_units, off),
+    skipped = skipped
+  )
+}
+
 # The tree's own channels, kept as exported constants because the tree module
 # reads them directly — but taken from the medium table rather than written out
 # again, so there is one definition of what a tree can draw onto.
