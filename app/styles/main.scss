@@ -3477,10 +3477,6 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-#app-typing-selection_summary {
-    margin-right: 1rem;
-}
-
 .typing-accordion-title {
     display: flex;
     align-items: center;
@@ -3511,6 +3507,9 @@ table.dataTable thead>tr>th.sorting {
 .typing-accordion-summary {
     display: flex;
     gap: 0.4rem;
+    // Shared by every typing accordion header, so all badge groups end the
+    // same distance before the chevron.
+    margin-right: 1rem;
     font-weight: normal;
 }
 
