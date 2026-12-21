@@ -35,7 +35,8 @@ box::use(
     modalButton,
     HTML
   ],
-  stats[setNames],
+  rlang[`%||%`],
+  stats[na.omit, setNames],
   bslib[
     page_sidebar,
     sidebar,
@@ -72,10 +73,10 @@ box::use(
   app / logic / db_events,
   app / logic / db_guard[guard_db_read],
   app / logic / app_meta[APP_VERSION],
-  app / logic / database_functions[sync_metadata_table],
+  app / logic / database_functions[load_db_scheme_overview, sync_metadata_table],
   app / logic / functions[render_info],
   app / logic / logging[typing_log_file, log_event],
-  app / logic / provenance[scheme_provenance, store_provenance],
+  app / logic / provenance[overview_value, scheme_provenance, store_provenance],
   app / logic / ui_hold[hold_on_click, hold_ui, release_ui],
   app /
     logic /
@@ -107,6 +108,7 @@ box::use(
     logic /
     amr[
       db_amr_organism,
+      last_amr_versions,
       parse_amr_meta,
       store_amr_results,
     ],
@@ -640,9 +642,8 @@ ui <- function(id) {
           2,
           "cgMLST",
           ns("info_cgmlst"),
-          # The scheme is what cgMLST is called against, so its size (the
-          # completeness metric's denominator) is shown here rather than as a
-          # standalone sidebar line with no obvious home.
+          # Each step names what it types against in one muted line
+          # (step_summary); details sit in the step's info dialog.
           uiOutput(ns("scheme_info")),
           # Both thresholds are fractions in [0, 1], so they pair naturally in
           # one row - and the panel stays a single line tall when open.
@@ -717,6 +718,7 @@ ui <- function(id) {
           4,
           "AMR screening",
           ns("info_amr"),
+          uiOutput(ns("amr_info")),
           checkboxInput(
             ns("run_amr"),
             "Run screening",
@@ -1500,6 +1502,28 @@ server <- function(
       guard_db_read("Loading the MLST scheme", mlst_scheme_info(db_path()))
     })
 
+    # One muted line under a step header: what the step types against and a
+    # key figure or two. It stays one line, ellipsized, with the full text in
+    # the tooltip; providers, versions and loci go in the step's info dialog.
+    step_summary <- function(..., class = NULL) {
+      text <- paste(c(...), collapse = " \u00b7 ")
+      div(
+        class = paste("typing-step-summary text-muted small", class),
+        title = text,
+        text
+      )
+    }
+
+    # Scheme name for the sidebar. Some stored names repeat their leading
+    # phrase ("Escherichia spp Escherichia spp MLST"); the repeat is dropped.
+    cla_label <- function(info) {
+      name <- trimws(info$name %||% "")
+      if (!nzchar(name)) {
+        return("Classical MLST scheme")
+      }
+      sub("^(.+?)\\s+\\1(\\s|$)", "\\1\\2", name, perl = TRUE)
+    }
+
     # Names the stored scheme, or links to where one can be added.
     output$cla_scheme_status <- renderUI({
       info <- cla_scheme_stored()
@@ -1513,18 +1537,10 @@ server <- function(
           )
         ))
       }
-      div(
-        class = "typing-scheme-status",
-        icon("circle-check"),
-        span(
-          tags$strong(info$name),
-          sprintf(
-            " \u00b7 %s \u00b7 %d loci, %s sequence types",
-            if (is.null(info$source_label)) "user-supplied" else info$source_label,
-            length(info$loci),
-            format(as.integer(info$profiles), big.mark = ",")
-          )
-        )
+      step_summary(
+        cla_label(info),
+        sprintf("%d loci", length(info$loci)),
+        sprintf("%s STs", format(as.integer(info$profiles), big.mark = ","))
       )
     })
 
@@ -1554,17 +1570,61 @@ server <- function(
       guard_db_read("Loading the scheme", scheme_size(db_path()))
     })
 
-    # Loaded-scheme summary shown to the user (total number of loci).
+    # The cgMLST scheme's stored description (scheme_overview), NULL without.
+    cg_overview <- reactive({
+      req(valid_db())
+      db_events$depend(db_rev, "schema")
+      guard_db_read("Loading the scheme", load_db_scheme_overview(db_path()))
+    })
+
+    # cgMLST scheme name; databases imported without a stored name fall back
+    # to genus and species.
+    cg_label <- function(overview) {
+      name <- overview_value(overview, "Name")
+      if (!is.na(name)) {
+        return(name)
+      }
+      taxon <- na.omit(c(
+        overview_value(overview, "Genus"),
+        overview_value(overview, "Species")
+      ))
+      if (length(taxon)) paste(paste(taxon, collapse = " "), "cgMLST") else "cgMLST scheme"
+    }
+
+    # Scheme name and size (the completeness metric's denominator).
     output$scheme_info <- renderUI({
       total <- scheme_total()
       if (is.na(total) || total == 0) {
-        return(NULL)
+        return(div(
+          class = "typing-scheme-status is-missing",
+          icon("circle-info"),
+          span("The cgMLST scheme size could not be read from this database.")
+        ))
       }
-      div(
-        class = "text-muted small",
-        "Scheme size: ",
-        tags$strong(format(total, big.mark = ",")),
-        " loci"
+      step_summary(
+        cg_label(cg_overview()),
+        sprintf("%s loci", format(total, big.mark = ","))
+      )
+    })
+
+    # Organism AMRFinderPlus screens point mutations for, NA for genes only.
+    amr_organism <- reactive({
+      req(valid_db())
+      db_events$depend(db_rev, "schema")
+      guard_db_read("Loading the AMR settings", db_amr_organism(db_path()))
+    })
+
+    # Reference database and organism; greyed out while screening is off.
+    output$amr_info <- renderUI({
+      organism <- amr_organism()
+      step_summary(
+        "AMRFinderPlus",
+        if (is.na(organism)) {
+          "genes only (no point mutations)"
+        } else {
+          paste(gsub("_", " ", organism), "(+ point mutations)")
+        },
+        class = if (!isTRUE(input$run_amr)) "is-off"
       )
     })
 
@@ -1583,6 +1643,16 @@ server <- function(
           footer = modalButton("Close")
         )
       ))
+    }
+
+    # "Label: value" lines for a dialog's scheme / database entry; unknown
+    # values (NA or empty) are left out.
+    detail_lines <- function(...) {
+      rows <- c(...)
+      rows <- rows[!is.na(rows) & nzchar(rows)]
+      tags$dd(lapply(names(rows), function(key) {
+        div(tags$strong(paste0(key, ": ")), rows[[key]])
+      }))
     }
 
     observeEvent(input$info_genome, {
@@ -1611,6 +1681,18 @@ server <- function(
     observeEvent(input$info_cgmlst, {
       step_info_modal(
         "cgMLST",
+        tags$dt("Scheme"),
+        {
+          overview <- tryCatch(cg_overview(), error = function(e) NULL)
+          total <- scheme_total()
+          detail_lines(
+            "Name" = cg_label(overview),
+            "Source" = overview_value(overview, "Database"),
+            "Loci" = if (!is.na(total) && total > 0) format(total, big.mark = ","),
+            "Version" = overview_value(overview, "Version"),
+            "Imported" = overview_value(overview, "Imported")
+          )
+        },
         tags$dt("Allele calling"),
         tags$dd(
           "Each genome is BLAT-searched against the loaded scheme and added",
@@ -1640,6 +1722,26 @@ server <- function(
     observeEvent(input$info_mlst, {
       step_info_modal(
         "Classical MLST",
+        tags$dt("Scheme"),
+        {
+          info <- tryCatch(cla_scheme_stored(), error = function(e) NULL)
+          if (is.null(info)) {
+            tags$dd("None stored in this database yet.")
+          } else {
+            detail_lines(
+              "Name" = info$name %||% NA_character_,
+              "Provider" = info$source_label %||% "user-supplied",
+              "Version" = info$version %||% NA_character_,
+              "Loci" = paste(info$loci, collapse = ", "),
+              "Sequence types" = format(as.integer(info$profiles), big.mark = ",")
+            )
+          }
+        },
+        tags$dd(
+          "Its profile table and allele sequences are imported from files",
+          "when the database is created or later under Database > MLST",
+          "Overview > Scheme Setup."
+        ),
         tags$dt("Sequence Type"),
         tags$dd(
           "Derived per genome right after allele calling (claMLST search).",
@@ -1647,12 +1749,6 @@ server <- function(
           "profile is flagged Novel, Partial or Ambiguous. Where a scheme",
           "records a locus as absent (allele 0, e.g. pstS in Enterococcus",
           "faecium), the ST is read from its profile table and shown starred."
-        ),
-        tags$dt("Scheme"),
-        tags$dd(
-          "The classical MLST scheme stored in this database: its profile",
-          "table and allele sequences, imported from files when the database",
-          "was created or later under Database > MLST Overview > Scheme Setup."
         ),
         tags$dt("Min. identity / Min. coverage"),
         tags$dd(
@@ -1677,6 +1773,27 @@ server <- function(
     observeEvent(input$info_amr, {
       step_info_modal(
         "AMR screening",
+        tags$dt("Reference database"),
+        {
+          organism <- tryCatch(amr_organism(), error = function(e) NA_character_)
+          versions <- last_amr_versions(db_path())
+          detail_lines(
+            "Database" = "NCBI AMRFinderPlus (via abritamr)",
+            "Point mutations" = if (is.na(organism)) {
+              "genes only (no supported organism)"
+            } else {
+              gsub("_", " ", organism)
+            },
+            "Database version (last run)" = versions$db,
+            "AMRFinderPlus version (last run)" = versions$amrfinder,
+            "abritamr version (last run)" = versions$abritamr
+          )
+        },
+        tags$dd(
+          "Matches are looked up against NCBI's curated reference gene",
+          "database, so hits come back as standardised gene names rather than",
+          "raw sequence matches. Versions are known once a screen has run."
+        ),
         tags$dt("Screening"),
         tags$dd(
           "Runs last, after cgMLST and classical MLST, with abritamr /",
@@ -1687,12 +1804,6 @@ server <- function(
           "Acquired resistance genes, virulence factors and stress/metal",
           "elements. Resistance point mutations are added for the organism",
           "chosen when the database was set up."
-        ),
-        tags$dt("Reference database"),
-        tags$dd(
-          "Matches are looked up against NCBI's curated AMRFinderPlus",
-          "reference gene database, so hits come back as standardised gene",
-          "names rather than raw sequence matches."
         ),
         tags$dt("Storage"),
         tags$dd(

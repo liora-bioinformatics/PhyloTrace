@@ -5230,7 +5230,20 @@ label {
     }
 }
 
-// Classical MLST scheme line in the typing sidebar.
+// Scheme / database line under each typing step header: one line, full text in
+// the title tooltip.
+.typing-step-summary {
+    margin-bottom: 0.75rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    &.is-off {
+        opacity: 0.5;
+    }
+}
+
+// Missing-scheme hint in the typing sidebar (actionable, so it keeps an icon).
 .typing-scheme-status {
     display: flex;
     gap: 0.5rem;
@@ -5240,10 +5253,6 @@ label {
 
     >i {
         margin-top: 0.2rem;
-        color: var(--bs-success);
-    }
-
-    &.is-missing>i {
         color: var(--bs-secondary-color);
     }
 }
