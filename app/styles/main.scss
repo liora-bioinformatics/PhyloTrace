@@ -2439,13 +2439,6 @@ $session-new-tint: 20%;
     white-space: nowrap;
 }
 
-// Export's destination buttons are wrapped one per output extension in a slot
-// div (see DEST_BUTTONS in database_export.R), which absorbs the stretch the
-// column would otherwise pass to the button. Hand it on.
-.io-control-group .dest-slot .btn {
-    width: 100%;
-}
-
 .shiny-input-container .radio-inline input:checked[type="radio"] {
     background-size: inherit;
 }
