@@ -976,6 +976,20 @@ $viz-tile-row-gap: 0.85rem;
     height: 100% !important;
 }
 
+// Node tooltip (PB-72). vis.js keeps it inside the canvas only while it fits:
+// a tooltip wider or taller than the canvas (long isolate lists, long metadata
+// values, the narrow canvas beside the sidebar) spilled over the sidebar and
+// past the bottom of the window. Cap it at the canvas, less vis.js's 5px
+// padding on each side, and wrap instead of growing.
+.mst-canvas-wrap .vis-tooltip {
+    box-sizing: border-box;
+    max-width: calc(100% - 10px);
+    max-height: calc(100% - 10px);
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 // The MST rotation slider names its two ends ("Anti-clockwise" / "Clockwise")
 // in place of the signed -180/180 bounds, which say nothing about direction.
 // display, not visibility: ionRangeSlider sets their visibility inline as the
