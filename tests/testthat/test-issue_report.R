@@ -108,8 +108,8 @@ test_that("a sent report leaves the outbox, and a flush sends the rest", {
   expect_true(result)
   expect_false(file.exists(path))
 
-  # two queued reports (distinct names: they are stamped to the second)
-  file.copy(inquiry(dir), file.path(issue_report$outbox(dir), "phylotrace_inquiry_1.zip"))
+  # two reports built in the same second are both kept
+  inquiry(dir)
   inquiry(dir)
   queued <- function() list.files(issue_report$outbox(dir), "\\.zip$")
   expect_identical(length(queued()), 2L)

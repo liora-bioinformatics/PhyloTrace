@@ -101,7 +101,11 @@ build_report <- function(kind, message = "", comment = "", email = "",
       dir.create(outbox(dir), showWarnings = FALSE, recursive = TRUE)
       out <- file.path(
         outbox(dir),
-        format(Sys.time(), paste0("phylotrace_", kind, "_%Y%m%d_%H%M%S.zip"))
+        # A random tail: two reports in the same second must not overwrite each other.
+        paste0(
+          format(Sys.time(), paste0("phylotrace_", kind, "_%Y%m%d_%H%M%S_")),
+          basename(tempfile("")), ".zip"
+        )
       )
       zip(out, list.files(stage), root = stage, recurse = TRUE)
       out
