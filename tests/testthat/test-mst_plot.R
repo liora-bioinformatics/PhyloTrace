@@ -1233,6 +1233,15 @@ test_that("a cluster's name is drawn over the graph, not under it", {
   expect_false(grepl("strokeText", off, fixed = TRUE))
 })
 
+test_that("the node tooltip is kept inside the plot (PB-72)", {
+  # visNetwork's own popup is position: fixed at the cursor and never pulled
+  # back in; the showPopup hook caps and clamps it to the plot.
+  widget <- mst_plot$build_mst_visnetwork(demo_graph(), demo_meta(), base_opts())
+  hook <- widget$x$events$showPopup
+  expect_true(grepl("getBoundingClientRect", hook, fixed = TRUE))
+  expect_true(grepl("maxHeight", hook, fixed = TRUE))
+})
+
 test_that("every edge carries an id, so an update updates rather than adds", {
   # vis.js's DataSet.update() looks an item up by id and *appends* the ones it
   # cannot find, so an id-less edge table pushed through visUpdateEdges() added
