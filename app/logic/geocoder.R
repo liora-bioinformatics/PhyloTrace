@@ -15,7 +15,7 @@ box::use(
 
 box::use(
   app / logic / app_meta[APP_VERSION],
-  app / logic / urls[NOMINATIM_URL, WEBSITE, nominatim_search_url],
+  app / logic / urls[NOMINATIM_URL, WEBSITE, nominatim_search_url, proxy_for],
 )
 
 # Longest a single request may take, in seconds, and the part of it allowed for opening the
@@ -116,6 +116,10 @@ nominatim_lookup <- function(place, timeout_s = REQUEST_TIMEOUT_S,
     followlocation = TRUE
   )
   handle_setheaders(handle, Accept = "application/json")
+  proxy <- proxy_for(url)
+  if (!is.null(proxy)) {
+    handle_setopt(handle, proxy = proxy)
+  }
   res <- tryCatch(
     fetch(url, handle),
     error = function(e) e

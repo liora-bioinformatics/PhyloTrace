@@ -7,7 +7,7 @@
 # index and species metadata carry theirs as data.
 
 box::use(
-  curl[curl_escape],
+  curl[curl_escape, ie_get_proxy_for_url],
 )
 
 #' Website of PhyloTrace
@@ -168,4 +168,38 @@ ENTEROBASE_SCHEMES <- "https://enterobase.warwick.ac.uk/schemes/"
 #' @export
 chewie_ns_api <- function(path) {
   paste0("https://chewbbaca.online/api/NS/api", path)
+}
+
+# Proxy found for each host, so the system is asked once per host and process.
+.proxies <- new.env(parent = emptyenv())
+
+#' Proxy for a Request
+#'
+#' @description libcurl reads a proxy from `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` itself,
+#'   but never from the Windows system settings, so behind a company proxy every request
+#'   would fail as if offline. Without such a variable this asks Windows for the proxy of
+#'   `url` (its manual setting, or the automatic configuration script).
+#'
+#' @param url Character string, the address about to be requested.
+#' @param system Function returning the system proxy for a URL, or `NULL` for none; `NULL`
+#'   off Windows.
+#' @return `"host:port"` of the proxy, or `NULL` to connect directly (or let libcurl read
+#'   its variables).
+#' @export
+proxy_for <- function(url,
+                      system = if (.Platform$OS.type == "windows") ie_get_proxy_for_url) {
+  vars <- Sys.getenv(c("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+                       "all_proxy", "ALL_PROXY"))
+  if (is.null(system) || any(nzchar(vars))) {
+    return(NULL)
+  }
+  host <- sub("^[a-z]+://([^/]+).*$", "\\1", url)
+  if (!exists(host, envir = .proxies, inherits = FALSE)) {
+    # ponytail: an automatic configuration script can take a few seconds, once per host
+    # and process; it is looked up on the calling thread.
+    found <- tryCatch(system(url), error = function(e) NULL)
+    found <- found[!is.na(found) & nzchar(found) & toupper(found) != "DIRECT"]
+    assign(host, if (length(found)) found[[1]], envir = .proxies)
+  }
+  get(host, envir = .proxies, inherits = FALSE)
 }
