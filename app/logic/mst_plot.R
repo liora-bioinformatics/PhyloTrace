@@ -3404,6 +3404,33 @@ mst_stats_caption <- function(counts, weights) {
 
 MST_RESIZE_JS <- "function(){this.__ptFitted=false;}"
 
+# Keeps the node/edge tooltip inside the plot (PB-72). The tooltip is not
+# vis.js's (the visNetwork binding hides that one) but the binding's own
+# `position: fixed` div, put 5px right of the cursor and never pulled back in:
+# near the right edge it ran under the controls sidebar, and a long isolate list
+# ran off the bottom of the window. The binding fills and places it in its own
+# showPopup handler, which runs before this one. Here it is capped at the plot's
+# size, allowed to wrap, flipped to the left of the cursor if it would cross the
+# right edge, and clamped inside the plot.
+MST_POPUP_JS <- paste0(
+  "function(){var g=this.body.container,t=null,i,P=5;",
+  "for(i=0;i<g.children.length;i++)",
+  "if(g.children[i].style.position==='fixed')t=g.children[i];",
+  "if(!t)return;var b=g.getBoundingClientRect(),s=t.style;",
+  # The binding put the top-left corner at (cursor x + 5, cursor y - 20).
+  "var x=parseFloat(s.left)-5,y=parseFloat(s.top)+20;",
+  "s.boxSizing='border-box';s.whiteSpace='normal';",
+  "s.overflowWrap='anywhere';s.overflow='hidden';",
+  "s.maxWidth=Math.max(0,b.width-2*P)+'px';",
+  "s.maxHeight=Math.max(0,b.height-2*P)+'px';",
+  # Measured at the plot's left edge, so it is not wrapped by the window edge.
+  "s.left=b.left+P+'px';var w=t.offsetWidth,h=t.offsetHeight;",
+  "var l=x+5;if(l+w>b.right-P)l=x-5-w;",
+  "l=Math.max(b.left+P,Math.min(l,b.right-P-w));",
+  "var tp=Math.max(b.top+P,Math.min(y-20,b.bottom-P-h));",
+  "s.left=l+'px';s.top=tp+'px';}"
+)
+
 # --- 9. Frames ---------------------------------------------------------------
 
 # The last few layouts, keyed by every argument they were built from.
@@ -4097,7 +4124,8 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
       cluster_labels,
       fr$extent
     )),
-    resize = JS(MST_RESIZE_JS)
+    resize = JS(MST_RESIZE_JS),
+    showPopup = JS(MST_POPUP_JS)
   )
   if (length(fr$blobs)) {
     events$beforeDrawing <- .blob_renderer(
