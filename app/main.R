@@ -202,7 +202,8 @@ server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
-    # Closing the window stops the app; a restart (see return_to_start()) hands
+    # Closing the window stops the app; a restart (see return_to_start()) or a
+    # page reloading after its connection dropped (app/js/reconnect.js) hands
     # over to the session the reloaded page opens instead.
     restart_notice <- begin_session()
     session$onSessionEnded(function() end_session())

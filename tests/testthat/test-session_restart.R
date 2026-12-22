@@ -13,82 +13,121 @@ state <- impl$.state
 # from the state a freshly launched app is in.
 fresh_state <- function() {
   state$active <- 0L
-  state$pending <- FALSE
+  state$epoch <- 0L
   state$notice <- NULL
   state$tab <- NULL
 }
 
-# A stand-in for later::later() that records instead of scheduling.
+# A stand-in for later::later() that queues instead of scheduling; run_due()
+# runs what is queued, as one turn of the event loop would.
 recorder <- function() {
-  calls <- list()
+  queue <- list()
   list(
     schedule = function(fn, delay) {
-      calls[[length(calls) + 1L]] <<- list(fn = fn, delay = delay)
+      queue[[length(queue) + 1L]] <<- list(fn = fn, delay = delay)
     },
-    calls = function() calls
+    run_due = function() {
+      due <- queue
+      queue <<- list()
+      for (call in due) call$fn()
+      length(due)
+    },
+    calls = function() queue
   )
 }
 
-test_that("closing the window stops the app", {
-  fresh_state()
-  stopped <- FALSE
-  session_restart$begin_session()
-  session_restart$end_session(stop = function() stopped <<- TRUE)
-  expect_true(stopped)
-})
+# Runs the countdown for `seconds` one-second steps.
+tick <- function(rec, seconds) {
+  for (i in seq_len(seconds)) rec$run_due()
+}
 
-test_that("a restart does not stop the app when the old session ends first", {
+test_that("closing the window stops the app after the grace period", {
   fresh_state()
   stopped <- FALSE
   rec <- recorder()
   session_restart$begin_session()
-  state$pending <- TRUE
-
   session_restart$end_session(
     stop = function() stopped <<- TRUE,
     schedule = rec$schedule
   )
   expect_false(stopped)
-
-  session_restart$begin_session()
-  # The fallback finds the new session and leaves the app running.
-  rec$calls()[[2]]$fn()
+  # The first turn runs the purge and the first step; then one step a second.
+  tick(rec, impl$RESTART_TIMEOUT_S - 1)
   expect_false(stopped)
+  tick(rec, 1)
+  expect_true(stopped)
+  expect_identical(length(rec$calls()), 0L)
 })
 
-test_that("a restart does not stop the app when the new session starts first", {
-  fresh_state()
-  stopped <- FALSE
-  session_restart$begin_session()
-  state$pending <- TRUE
-
-  session_restart$begin_session()
-  session_restart$end_session(stop = function() stopped <<- TRUE)
-  expect_false(stopped)
-})
-
-test_that("a restart whose page never reconnects stops the app", {
+test_that("a page that reconnects in time keeps the app running", {
+  # A restart, or a page reloading itself after the machine slept (PB-86).
   fresh_state()
   stopped <- FALSE
   rec <- recorder()
   session_restart$begin_session()
-  state$pending <- TRUE
-
   session_restart$end_session(
     stop = function() stopped <<- TRUE,
     schedule = rec$schedule
   )
-  fallback <- rec$calls()[[2]]
-  expect_identical(fallback$delay, impl$RESTART_TIMEOUT_S)
-  fallback$fn()
-  expect_true(stopped)
+  tick(rec, 10)
+  session_restart$begin_session()
+  tick(rec, impl$RESTART_TIMEOUT_S + 1)
+  expect_false(stopped)
+  expect_identical(length(rec$calls()), 0L)
 })
 
-test_that("a restart purges process state once the old session is gone", {
+test_that("the new session starting first never starts a countdown", {
+  fresh_state()
+  stopped <- FALSE
+  rec <- recorder()
+  session_restart$begin_session()
+  session_restart$begin_session()
+  session_restart$end_session(
+    stop = function() stopped <<- TRUE,
+    schedule = rec$schedule
+  )
+  expect_false(stopped)
+  expect_identical(length(rec$calls()), 0L)
+})
+
+test_that("each step of the countdown is one second", {
+  # One long timer would fall due during a standby and fire on waking, before
+  # the page could reconnect; short steps lose at most one step to the sleep.
   fresh_state()
   rec <- recorder()
   session_restart$begin_session()
-  state$pending <- TRUE
+  session_restart$end_session(stop = function() NULL, schedule = rec$schedule)
+  expect_identical(rec$calls()[[2]]$delay, 1)
+  tick(rec, 1)
+  expect_identical(rec$calls()[[1]]$delay, 1)
+})
+
+test_that("a later disconnect restarts the countdown in full", {
+  fresh_state()
+  stopped <- FALSE
+  rec <- recorder()
+  session_restart$begin_session()
+  session_restart$end_session(
+    stop = function() stopped <<- TRUE,
+    schedule = rec$schedule
+  )
+  tick(rec, 20)
+  # Reconnects and drops again before the old countdown's next step runs.
+  session_restart$begin_session()
+  session_restart$end_session(
+    stop = function() stopped <<- TRUE,
+    schedule = rec$schedule
+  )
+  tick(rec, 20)
+  expect_false(stopped)
+  tick(rec, impl$RESTART_TIMEOUT_S)
+  expect_true(stopped)
+})
+
+test_that("the end of the last session purges process state", {
+  fresh_state()
+  rec <- recorder()
+  session_restart$begin_session()
   session_restart$end_session(stop = function() NULL, schedule = rec$schedule)
   expect_identical(rec$calls()[[1]]$fn, session_restart$purge_process_state)
 })

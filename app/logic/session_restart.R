@@ -28,13 +28,18 @@ box::use(
   app / logic / mst_plot[clear_layout_cache],
 )
 
-# How long the server waits for the reloaded page to connect before concluding
-# the window was closed instead and stopping the app.
+# How long the server waits, once the last session has ended, for a page to
+# connect before concluding the window was closed and stopping the app. A
+# restart reloads the page; a page whose connection dropped (the machine slept,
+# PB-86) reloads itself (app/js/reconnect.js). Counted in awake seconds: see
+# wait_for_session().
 RESTART_TIMEOUT_S <- 30
 
 .state <- new.env(parent = emptyenv())
 .state$active <- 0L
-.state$pending <- FALSE
+# Bumped whenever the last session ends, so a countdown left over from an
+# earlier end gives way to the newest one.
+.state$epoch <- 0L
 .state$notice <- NULL
 .state$tab <- NULL
 
@@ -53,7 +58,6 @@ RESTART_TIMEOUT_S <- 30
 #' @return Called for its side effect.
 #' @export
 restart_session <- function(notice = NULL, tab = NULL) {
-  .state$pending <- TRUE
   .state$notice <- notice
   .state$tab <- tab
   runjs(
@@ -76,7 +80,6 @@ restart_session <- function(notice = NULL, tab = NULL) {
 #' @export
 begin_session <- function() {
   .state$active <- .state$active + 1L
-  .state$pending <- FALSE
   notice <- .state$notice
   .state$notice <- NULL
   notice
@@ -96,10 +99,13 @@ take_start_tab <- function() {
 
 #' Deregister a Session
 #'
-#' Called from `session$onSessionEnded()`. Closing the window stops the app; a
-#' restart does not, but stops it after all if the reloaded page never
-#' connects. Counting live sessions keeps this correct whichever order the old
-#' session's end and the new session's start arrive in.
+#' Called from `session$onSessionEnded()`. When the last session ends the app
+#' keeps running for `RESTART_TIMEOUT_S` and stops only if no page connects in
+#' that time. A restart reloads the page, and a page whose connection dropped
+#' while the machine slept reloads itself on waking (PB-86); both open a new
+#' session within the grace period. A closed window never does. Counting live
+#' sessions keeps this correct whichever order the old session's end and the
+#' new session's start arrive in.
 #'
 #' @param stop Function stopping the app.
 #' @param schedule Function with the signature of `later::later()`.
@@ -110,23 +116,33 @@ end_session <- function(stop = stopApp, schedule = later) {
   if (.state$active > 0L) {
     return(invisible(NULL))
   }
-  if (!.state$pending) {
-    stop()
-    return(invisible(NULL))
-  }
-  # Both callbacks are built here, at module level, rather than inside the
-  # session: a closure from the session would keep the old session reachable
-  # through its enclosing environment, and the collection would free nothing.
+  .state$epoch <- .state$epoch + 1L
+  # The callbacks are built at module level rather than inside the session: a
+  # closure from the session would keep the old session reachable through its
+  # enclosing environment, and the collection would free nothing.
   schedule(purge_process_state, delay = 0)
+  wait_for_session(RESTART_TIMEOUT_S, .state$epoch, stop, schedule)
+  invisible(NULL)
+}
+
+# Counts the grace period down in one-second steps rather than one long timer.
+# Over a standby a timer that fell due fires the moment the machine wakes,
+# before the page has noticed its dropped connection and reloaded; a chain of
+# short steps loses at most one step to the sleep.
+wait_for_session <- function(remaining, epoch, stop, schedule) {
   schedule(
     function() {
-      if (.state$pending && .state$active == 0L) {
+      if (.state$active > 0L || .state$epoch != epoch) {
+        return(invisible(NULL))
+      }
+      if (remaining <= 1) {
         stop()
+      } else {
+        wait_for_session(remaining - 1, epoch, stop, schedule)
       }
     },
-    delay = RESTART_TIMEOUT_S
+    delay = 1
   )
-  invisible(NULL)
 }
 
 #' Clear R-Process State Between Two Sessions
