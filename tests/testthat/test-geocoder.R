@@ -14,6 +14,7 @@ box::use(
 )
 box::use(
   app / logic / geocoder,
+  app / logic / urls[proxy_for],
 )
 
 impl <- attr(geocoder, "namespace")
@@ -208,4 +209,22 @@ test_that("the configured server is asked end to end", {
   res <- geocoder$nominatim_lookup("Berlin, Germany")
   expect_identical(res$outcome, "found")
   expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Berlin%2C%20Germany")
+})
+
+test_that("the system proxy is used unless a proxy variable is set, and asked once per host", {
+  local_envvar(https_proxy = "", HTTPS_PROXY = "", http_proxy = "", HTTP_PROXY = "",
+               all_proxy = "", ALL_PROXY = "")
+  asked <- 0L
+  system <- function(url) {
+    asked <<- asked + 1L
+    "proxy.example:8080"
+  }
+  expect_identical(proxy_for("https://a.example/x", system), "proxy.example:8080")
+  expect_identical(proxy_for("https://a.example/y", system), "proxy.example:8080")
+  expect_identical(asked, 1L)
+  expect_identical(proxy_for("https://b.example", function(url) "DIRECT"), NULL)
+  expect_identical(proxy_for("https://c.example", function(url) stop("no WinHTTP")), NULL)
+  expect_identical(proxy_for("https://d.example", NULL), NULL)
+  local_envvar(HTTPS_PROXY = "http://set.example:3128")
+  expect_identical(proxy_for("https://e.example", system), NULL)
 })
