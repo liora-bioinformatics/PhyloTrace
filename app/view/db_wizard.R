@@ -494,6 +494,8 @@ server <- function(id) {
       proposed_name = "",
       # Scheme web page last filled in from a published scheme.
       proposed_url = "",
+      # That published scheme's locus count, to check the allele files by.
+      proposed_loci = NA,
       # The running build: process handle, plan and start time.
       build = NULL,
       # Error of the last failed build, shown on the review step.
@@ -844,6 +846,7 @@ server <- function(id) {
       # unless the user edits them.
       state$proposed_name <- row$scheme
       state$proposed_url <- row$url
+      state$proposed_loci <- row$loci
       shiny$updateTextInput(session, "cg_name", value = row$scheme)
       shiny$updateTextInput(session, "cg_url", value = row$url)
     })
@@ -866,6 +869,7 @@ server <- function(id) {
       )
       if (nzchar(state$proposed_url) && url_unchanged) {
         state$proposed_url <- ""
+        state$proposed_loci <- NA
         shiny$updateTextInput(session, "cg_url", value = "")
       }
       organism <- amr_species(name)
@@ -943,6 +947,7 @@ server <- function(id) {
         paste(gsub("_", " ", species$default_db_name(name)), "cgMLST")
       }
       state$proposed_url <- ""
+      state$proposed_loci <- NA
       shiny$updateTextInput(session, "cg_name", value = state$proposed_name)
       for (field in c("cg_version", "cg_url", "cg_seed", "cg_citation")) {
         shiny$updateTextInput(session, field, value = "")
@@ -1060,6 +1065,9 @@ server <- function(id) {
       flipped <- sum(cg$loci$flipped)
       shiny$div(
         class = "setup-check",
+        if (!is.null(cg_count_problem())) {
+          setup_ui$setup_note(cg_count_problem(), "bad")
+        },
         setup_ui$stat_row(
           c(
             "Loci ready" = nrow(cg$loci),
@@ -1094,6 +1102,35 @@ server <- function(id) {
       )
     })
 
+    # The picked allele files against the published scheme the form names,
+    # NULL when they agree or nothing is known to compare with. Rejected loci
+    # count as found: they are in the files, just unusable.
+    cg_count_problem <- shiny$reactive({
+      cg <- state$cg
+      url <- trimws(input$cg_url %||% "")
+      if (
+        is.null(cg) || inherits(cg, "error") ||
+          !nzchar(state$proposed_url) || !identical(url, state$proposed_url)
+      ) {
+        return(NULL)
+      }
+      found <- nrow(cg$loci) + nrow(cg$issues)
+      if (scheme_files$locus_count_matches(found, state$proposed_loci)) {
+        return(NULL)
+      }
+      sprintf(
+        paste(
+          "These allele files hold %s loci, but %s has %s: they are probably",
+          "another scheme's. cgMLST.org saves every allele download as 'null',",
+          "so an older download is easy to pick by mistake. Download this",
+          "scheme's alleles again and select that file."
+        ),
+        format(found, big.mark = ","),
+        trimws(input$cg_name %||% "this scheme"),
+        format(as.numeric(state$proposed_loci), big.mark = ",")
+      )
+    })
+
     # What the scheme details still need, NULL when complete.
     cg_details_problem <- shiny$reactive({
       url <- trimws(input$cg_url %||% "")
@@ -1122,6 +1159,8 @@ server <- function(id) {
         "Select the allele files."
       } else if (inherits(state$cg, "error")) {
         "The allele files could not be read."
+      } else if (!is.null(cg_count_problem())) {
+        "The allele files do not match the selected scheme."
       } else if (inherits(state$cg_table, "error")) {
         "The locus table could not be read. Select another one or remove it."
       }
@@ -1132,7 +1171,7 @@ server <- function(id) {
     output$cg_task_states <- setup_ui$task_states(function() {
       source_done <- isTRUE(cg_source()$confirmed)
       details_done <- source_done && is.null(cg_details_problem())
-      files_done <- details_done && cg_ready()
+      files_done <- details_done && cg_ready() && is.null(cg_count_problem())
       annotated <- if (has_table()) cg_targets()$annotated else 0L
       setNames(
         c(
