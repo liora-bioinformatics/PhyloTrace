@@ -74,7 +74,9 @@ box::use(
   app / logic / db_guard[guard_db_read],
   app / logic / db_staging[staged_isolate_names],
   app / logic / app_meta[APP_VERSION],
-  app / logic / database_functions[load_db_scheme_overview, sync_metadata_table],
+  app /
+    logic /
+    database_functions[load_db_scheme_overview, sync_metadata_table],
   app / logic / functions[render_info],
   app / logic / logging[typing_log_file, log_event],
   app / logic / provenance[overview_value, scheme_provenance, store_provenance],
@@ -800,11 +802,21 @@ ui <- function(id) {
             class = "row g-2",
             div(
               class = "col-6",
-              file_dialog$ui(ns("genome_file"), "File", "file-lines", width = "100%")
+              file_dialog$ui(
+                ns("genome_file"),
+                "File",
+                "file-lines",
+                width = "100%"
+              )
             ),
             div(
               class = "col-6",
-              file_dialog$ui(ns("genome_dir"), "Folder", "folder-open", width = "100%")
+              file_dialog$ui(
+                ns("genome_dir"),
+                "Folder",
+                "folder-open",
+                width = "100%"
+              )
             )
           )
         ),
@@ -1561,7 +1573,6 @@ server <- function(
       ignoreInit = TRUE
     )
 
-
     # Condition helper
     or_default <- function(x, default) {
       if (is.null(x) || length(x) != 1 || is.na(x)) default else x
@@ -1588,7 +1599,12 @@ server <- function(
 
       is_dir <- dir.exists(path)
       files <- if (is_dir) {
-        list.files(path, pattern = genome_pattern, full.names = TRUE, ignore.case = TRUE)
+        list.files(
+          path,
+          pattern = genome_pattern,
+          full.names = TRUE,
+          ignore.case = TRUE
+        )
       } else {
         path
       }
@@ -1765,7 +1781,11 @@ server <- function(
         overview_value(overview, "Genus"),
         overview_value(overview, "Species")
       ))
-      if (length(taxon)) paste(paste(taxon, collapse = " "), "cgMLST") else "cgMLST scheme"
+      if (length(taxon)) {
+        paste(paste(taxon, collapse = " "), "cgMLST")
+      } else {
+        "cgMLST scheme"
+      }
     }
 
     # Scheme name and size (the completeness metric's denominator).
@@ -1865,7 +1885,9 @@ server <- function(
           detail_lines(
             "Name" = cg_label(overview),
             "Source" = overview_value(overview, "Database"),
-            "Loci" = if (!is.na(total) && total > 0) format(total, big.mark = ","),
+            "Loci" = if (!is.na(total) && total > 0) {
+              format(total, big.mark = ",")
+            },
             "Version" = overview_value(overview, "Version"),
             "Imported" = overview_value(overview, "Imported")
           )
@@ -1910,7 +1932,10 @@ server <- function(
               "Provider" = info$source_label %||% "user-supplied",
               "Version" = info$version %||% NA_character_,
               "Loci" = paste(info$loci, collapse = ", "),
-              "Sequence types" = format(as.integer(info$profiles), big.mark = ",")
+              "Sequence types" = format(
+                as.integer(info$profiles),
+                big.mark = ","
+              )
             )
           }
         },
@@ -1952,7 +1977,9 @@ server <- function(
         "AMR screening",
         tags$dt("Reference database"),
         {
-          organism <- tryCatch(amr_organism(), error = function(e) NA_character_)
+          organism <- tryCatch(amr_organism(), error = function(e) {
+            NA_character_
+          })
           versions <- last_amr_versions(db_path())
           detail_lines(
             "Database" = "NCBI AMRFinderPlus (via abritamr)",
@@ -2733,7 +2760,7 @@ server <- function(
         return(NULL)
       }
       p(
-        class = "text-muted small mt-2 mb-0",
+        class = "text-muted small mb-0 px-3 pb-3",
         sprintf(
           paste(
             "%d strain%s failed. Hover the red badge for the cause,",
@@ -3310,7 +3337,10 @@ server <- function(
         reset_to_idle()
         Typing$status <- "failed"
         showNotification(
-          paste("Could not prepare the classical MLST scheme:", conditionMessage(cla_scheme)),
+          paste(
+            "Could not prepare the classical MLST scheme:",
+            conditionMessage(cla_scheme)
+          ),
           type = "error",
           duration = 10
         )
@@ -3404,7 +3434,11 @@ server <- function(
             Typing$cla_scheme$dir
           },
           # The scheme's own species, the database's where the scheme names none.
-          cla_species = if (is.na(cla_field("species"))) species else cla_field("species"),
+          cla_species = if (is.na(cla_field("species"))) {
+            species
+          } else {
+            cla_field("species")
+          },
           cla_version = cla_field("version"),
           amr_env = if (run_amr) conda_env else NA_character_,
           amr_species = amr_sp,
