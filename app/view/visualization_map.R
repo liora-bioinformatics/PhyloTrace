@@ -260,7 +260,7 @@ map_control_defaults <- function() {
     map_region_fixed_scale = TRUE,
     map_region_level = "country",
     map_region_transform = "Raw",
-    map_region_scale = "Oranges",
+    map_region_scale = "plasma",
     map_region_opacity = 0.7,
     map_region_border = "#000000",
     map_region_permanent = FALSE,
@@ -347,7 +347,11 @@ admin1_of <- function(lat, lon) {
   away <- which(is.na(hit))
   if (length(away)) {
     nearest <- st_nearest_feature(pts[away, ], admin1)
-    dist <- as.numeric(st_distance(pts[away, ], admin1[nearest, ], by_element = TRUE))
+    dist <- as.numeric(st_distance(
+      pts[away, ],
+      admin1[nearest, ],
+      by_element = TRUE
+    ))
     close <- dist <= COUNTRY_TOLERANCE_M
     hit[away[close]] <- nearest[close]
   }
@@ -408,13 +412,23 @@ empty_geocode_status <- function() {
 # Unmapped isolates have no advisory line of their own (the headline counts
 # them) but are listed in the table too.
 GEO_PROBLEM_KINDS <- c(
-  "not_found", "state_no_country", "postcode_fallback", "unknown_country", "bad_coords",
-  "swapped", "outside", "admin1_uncounted"
+  "not_found",
+  "state_no_country",
+  "postcode_fallback",
+  "unknown_country",
+  "bad_coords",
+  "swapped",
+  "outside",
+  "admin1_uncounted"
 )
 
 # Problem rows for one kind: the isolate, the field and the value as entered.
-geo_problems <- function(kind = character(0), isolate = character(0),
-                         field = character(0), value = character(0)) {
+geo_problems <- function(
+  kind = character(0),
+  isolate = character(0),
+  field = character(0),
+  value = character(0)
+) {
   data.frame(
     kind = rep(kind, length.out = length(isolate)),
     isolate = as.character(isolate),
@@ -480,83 +494,96 @@ geo_advisories <- function(s, details_id = NULL) {
     more <- nrow(rows) - nrow(shown)
     bslib$tooltip(
       shiny$div(
-        class = if (info) "small text-muted mb-1" else "small text-warning mb-1",
+        class = if (info) {
+          "small text-muted mb-1"
+        } else {
+          "small text-warning mb-1"
+        },
         shiny$icon(if (info) "circle-info" else "triangle-exclamation"),
         sprintf(text, nrow(rows))
       ),
       shiny$div(tip),
       items,
-      if (more > 0) shiny$div(class = "geo-tip-more", sprintf("and %d more", more)),
+      if (more > 0) {
+        shiny$div(class = "geo-tip-more", sprintf("and %d more", more))
+      },
       options = list(customClass = "geo-advisory-tip")
     )
   }
-  lines <- Filter(Negate(is.null), list(
-    line(
-      "state_no_country",
-      " %d isolate(s) with a state/province but no country",
-      paste(
-        "Not mapped: a state or its abbreviation alone is ambiguous (WA is",
-        "Washington or Western Australia). Add their country."
-      )
-    ),
-    line(
-      "postcode_fallback",
-      " %d isolate(s) placed at city level",
-      paste(
-        "The geocoder did not know their postcode, so they were placed by",
-        "city, state and country instead."
+  lines <- Filter(
+    Negate(is.null),
+    list(
+      line(
+        "state_no_country",
+        " %d isolate(s) with a state/province but no country",
+        paste(
+          "Not mapped: a state or its abbreviation alone is ambiguous (WA is",
+          "Washington or Western Australia). Add their country."
+        )
       ),
-      info = TRUE
-    ),
-    line(
-      "unknown_country",
-      " %d isolate(s) name an unrecognised country",
-      paste(
-        "Not counted on the choropleth. Pick the country from the list in the",
-        "Database browser or use its ISO code."
-      )
-    ),
-    line(
-      "bad_coords",
-      " %d coordinate value(s) unreadable",
-      paste(
-        "Placed by their place names instead. Write latitude, longitude,",
-        "e.g. 52.52, 13.40."
-      )
-    ),
-    line(
-      "swapped",
-      " %d isolate(s) with latitude and longitude swapped",
-      paste(
-        "Their coordinates only fall inside the stated country with the two",
-        "values exchanged."
-      )
-    ),
-    line(
-      "outside",
-      " %d isolate(s) placed outside their country",
-      sprintf(
-        "Their coordinates lie more than %g km outside the stated country.",
-        COUNTRY_TOLERANCE_M / 1000
-      )
-    ),
-    line(
-      "admin1_uncounted",
-      " %d isolate(s) not counted by state/province",
-      paste(
-        "They have no point inside a state or province: their place could not",
-        "be geocoded, names only the country, or lies at sea. Add coordinates",
-        "or a city, postcode or state/province."
+      line(
+        "postcode_fallback",
+        " %d isolate(s) placed at city level",
+        paste(
+          "The geocoder did not know their postcode, so they were placed by",
+          "city, state and country instead."
+        ),
+        info = TRUE
+      ),
+      line(
+        "unknown_country",
+        " %d isolate(s) name an unrecognised country",
+        paste(
+          "Not counted on the choropleth. Pick the country from the list in the",
+          "Database browser or use its ISO code."
+        )
+      ),
+      line(
+        "bad_coords",
+        " %d coordinate value(s) unreadable",
+        paste(
+          "Placed by their place names instead. Write latitude, longitude,",
+          "e.g. 52.52, 13.40."
+        )
+      ),
+      line(
+        "swapped",
+        " %d isolate(s) with latitude and longitude swapped",
+        paste(
+          "Their coordinates only fall inside the stated country with the two",
+          "values exchanged."
+        )
+      ),
+      line(
+        "outside",
+        " %d isolate(s) placed outside their country",
+        sprintf(
+          "Their coordinates lie more than %g km outside the stated country.",
+          COUNTRY_TOLERANCE_M / 1000
+        )
+      ),
+      line(
+        "admin1_uncounted",
+        " %d isolate(s) not counted by state/province",
+        paste(
+          "They have no point inside a state or province: their place could not",
+          "be geocoded, names only the country, or lies at sea. Add coordinates",
+          "or a city, postcode or state/province."
+        )
       )
     )
-  ))
+  )
   n_isolates <- length(unique(probs$isolate))
   shiny$tagList(
     lines,
     if (!is.null(details_id)) {
       shiny$actionLink(
         details_id,
-        sprintf("Show all %d affected isolate%s", n_isolates, if (n_isolates == 1) "" else "s"),
+        sprintf(
+          "Show all %d affected isolate%s",
+          n_isolates,
+          if (n_isolates == 1) "" else "s"
+        ),
         class = "small geo-problems-link"
       )
     }
@@ -577,7 +604,11 @@ GEO_PROBLEM_LABELS <- c(
 
 # Every affected isolate as a table, sorted by problem kind then isolate.
 geo_problem_table <- function(probs) {
-  probs <- probs[order(match(probs$kind, GEO_PROBLEM_KINDS), probs$isolate), , drop = FALSE]
+  probs <- probs[
+    order(match(probs$kind, GEO_PROBLEM_KINDS), probs$isolate),
+    ,
+    drop = FALSE
+  ]
   shiny$div(
     class = "geo-problem-table",
     shiny$tags$table(
@@ -605,10 +636,17 @@ geo_problem_table <- function(probs) {
 # isolate that names just its country, so they are left out of the advisories
 # and the "Show all" dialog.
 status_for_view <- function(s, mode, level) {
-  if (is.null(s$problems) || (identical(mode, "Choropleth") && identical(level, "admin1"))) {
+  if (
+    is.null(s$problems) ||
+      (identical(mode, "Choropleth") && identical(level, "admin1"))
+  ) {
     return(s)
   }
-  s$problems <- s$problems[s$problems$kind != "admin1_uncounted", , drop = FALSE]
+  s$problems <- s$problems[
+    s$problems$kind != "admin1_uncounted",
+    ,
+    drop = FALSE
+  ]
   s
 }
 
@@ -723,8 +761,12 @@ country_fit <- function(lat, lon, code) {
 # nothing may be sent this time ("declined" by the user, or "disabled" in
 # config.yml): places then come from the cache only, and it is returned as
 # `stopped` when any place was left unresolved for that reason.
-geocode_places_cached <- function(place_vec, db_path = NULL, progress = NULL,
-                                  skip_lookup = "") {
+geocode_places_cached <- function(
+  place_vec,
+  db_path = NULL,
+  progress = NULL,
+  skip_lookup = ""
+) {
   places <- unique(place_vec[!is.na(place_vec) & nzchar(place_vec)])
   # rep() rather than a scalar NA: with no places (every isolate carries its
   # own coordinates) a scalar makes data.frame() fail on 0 vs 1 rows.
@@ -775,7 +817,10 @@ geocode_places_cached <- function(place_vec, db_path = NULL, progress = NULL,
     ok <- !is.na(fresh$latitude) & !is.na(fresh$longitude)
     n_new <- sum(ok)
     if (n_new > 0) {
-      write_geocodes(db_path, fresh[ok, c("place", "latitude", "longitude"), drop = FALSE])
+      write_geocodes(
+        db_path,
+        fresh[ok, c("place", "latitude", "longitude"), drop = FALSE]
+      )
     }
   }
   list(
@@ -851,7 +896,12 @@ GEOCODE_SECONDS_PER_PLACE <- 1.5
 # a lookup runs long. `n_places` is the number of UNCACHED places being fetched
 # (see geocode_pending_count()); with none there is nothing to wait on, so the
 # countdown is dropped and the message just covers the map build.
-geocode_waiter_html <- function(n_places, done = 0L, elapsed = 0, label = "Geocoding") {
+geocode_waiter_html <- function(
+  n_places,
+  done = 0L,
+  elapsed = 0,
+  label = "Geocoding"
+) {
   total <- max(as.integer(n_places), 0L)
   message <- if (total == 0L) {
     "Preparing map…"
@@ -888,8 +938,14 @@ geocode_waiter_html <- function(n_places, done = 0L, elapsed = 0, label = "Geoco
 # offline_mappable_count()). `settings` are geocoder_settings(), so a lab's own
 # Nominatim server is named instead of OpenStreetMap's; `can_store` offers
 # "Don't ask again" only when a database is loaded to keep the answer in.
-geocode_consent_dialog <- function(ns, n_places, n_offline, n_isolates, settings,
-                                   can_store = TRUE) {
+geocode_consent_dialog <- function(
+  ns,
+  n_places,
+  n_offline,
+  n_isolates,
+  settings,
+  can_store = TRUE
+) {
   n_text <- sprintf("%d place%s", n_places, if (n_places == 1L) "" else "s")
   recipient <- if (isTRUE(settings$custom)) {
     sprintf("the Nominatim server at %s, set in config.yml", settings$host)
@@ -920,9 +976,15 @@ geocode_consent_dialog <- function(ns, n_places, n_offline, n_isolates, settings
       recipient
     )),
     shiny$tags$ul(
-      point("Sent:", "postcode, city, state/province and country, and your IP address."),
+      point(
+        "Sent:",
+        "postcode, city, state/province and country, and your IP address."
+      ),
       point("Not sent:", "isolate IDs, sequences or any other metadata."),
-      point("Stored:", "coordinates found are kept in this database and not looked up again."),
+      point(
+        "Stored:",
+        "coordinates found are kept in this database and not looked up again."
+      ),
       point(
         "Background maps",
         paste(
@@ -947,7 +1009,11 @@ geocode_consent_dialog <- function(ns, n_places, n_offline, n_isolates, settings
     footer = shiny$tagList(
       shiny$actionButton(ns("geocode_consent_cancel"), "Cancel"),
       shiny$actionButton(ns("geocode_consent_skip"), "Skip lookup"),
-      shiny$actionButton(ns("geocode_consent_yes"), "Look up", class = "btn-primary")
+      shiny$actionButton(
+        ns("geocode_consent_yes"),
+        "Look up",
+        class = "btn-primary"
+      )
     )
   )
 }
@@ -973,7 +1039,12 @@ geocode_consent_dialog <- function(ns, n_places, n_offline, n_isolates, settings
 # `skip_lookup` ("declined" or "disabled", see geocode_places_cached()) keeps
 # every place off the network: the map then shows explicit coordinates,
 # cached places and, in Choropleth mode, countries.
-build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup = "") {
+build_map_coords <- function(
+  meta,
+  db_path = NULL,
+  progress = NULL,
+  skip_lookup = ""
+) {
   status <- empty_geocode_status()
   if (is.null(meta) || !nrow(meta)) {
     return(list(coords = NULL, regions = NULL, status = status))
@@ -1010,11 +1081,23 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
   bad <- nzchar(explicit$problem)
   status$n_bad_coords <- sum(bad)
   state <- trimws(col_or_na("geo_loc_name_state_province"))
-  stateless <- !nzchar(df$place) & !is.na(state) & nzchar(state) &
+  stateless <- !nzchar(df$place) &
+    !is.na(state) &
+    nzchar(state) &
     is.na(explicit$latitude)
   status$problems <- rbind(
-    geo_problems("state_no_country", df$isolate[stateless], "State / Province", state[stateless]),
-    geo_problems("unknown_country", df$isolate[unknown], "Country", country[unknown]),
+    geo_problems(
+      "state_no_country",
+      df$isolate[stateless],
+      "State / Province",
+      state[stateless]
+    ),
+    geo_problems(
+      "unknown_country",
+      df$isolate[unknown],
+      "Country",
+      country[unknown]
+    ),
     geo_problems("bad_coords", df$isolate[bad], "Coordinates", raw_coords[bad])
   )
   df$raw_coords <- raw_coords
@@ -1035,7 +1118,12 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
   status$n_swapped <- sum(fit$swapped)
   status$problems <- rbind(
     status$problems,
-    geo_problems("swapped", df$isolate[fit$swapped], "Coordinates", df$raw_coords[fit$swapped]),
+    geo_problems(
+      "swapped",
+      df$isolate[fit$swapped],
+      "Coordinates",
+      df$raw_coords[fit$swapped]
+    ),
     geo_problems(
       "outside",
       df$isolate[fit$outside],
@@ -1072,7 +1160,9 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
     geo2 <- geocode_places_cached(
       fallback[retry],
       db_path,
-      if (is.function(progress)) function(...) progress("Retrying without postcode", ...),
+      if (is.function(progress)) {
+        function(...) progress("Retrying without postcode", ...)
+      },
       skip_lookup
     )
     hit2 <- match(fallback, geo2$located$place)
@@ -1086,7 +1176,11 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
         "postcode_fallback",
         df$isolate[got],
         "Postal code",
-        sprintf("%s, placed at %s", df$geo_loc_name_postal_code[got], fallback[got])
+        sprintf(
+          "%s, placed at %s",
+          df$geo_loc_name_postal_code[got],
+          fallback[got]
+        )
       )
     )
     df$place[got] <- fallback[got]
@@ -1105,7 +1199,12 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
   failed_places <- unique(df$place[need & !mapped])
   status$problems <- rbind(
     status$problems,
-    geo_problems("not_found", df$isolate[need & !mapped], "Place", df$place[need & !mapped])
+    geo_problems(
+      "not_found",
+      df$isolate[need & !mapped],
+      "Place",
+      df$place[need & !mapped]
+    )
   )
   status$n_mapped <- sum(mapped)
   # Distinct places actually resolved to coordinates (each backs one or more
@@ -1123,7 +1222,8 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
   # rather than per frame. A place naming only the country geocodes to the
   # country's centre, which would count every such isolate in one arbitrary
   # state, so only explicit coordinates and finer places are assigned.
-  country_only <- !has_explicit & df$place == ifelse(is.na(country[keep]), "", country[keep])
+  country_only <- !has_explicit &
+    df$place == ifelse(is.na(country[keep]), "", country[keep])
   # Every point is located once; the Show filter below uses where it lies
   # whatever its place says.
   spot <- rep(NA_character_, nrow(df))
@@ -1174,7 +1274,12 @@ build_map_coords <- function(meta, db_path = NULL, progress = NULL, skip_lookup 
 
   out <- df[mapped, , drop = FALSE]
   if (!nrow(out)) {
-    return(list(coords = NULL, regions = regions, shapes = shapes, status = status))
+    return(list(
+      coords = NULL,
+      regions = regions,
+      shapes = shapes,
+      status = status
+    ))
   }
   if ("sample_collection_date" %in% names(out)) {
     out <- out[order(out$sample_collection_date), , drop = FALSE]
@@ -1244,7 +1349,10 @@ FOCUS_MASK_COLOR <- "#dddddd"
 # levels). `_reset` and `_update` are Leaflet's own redraw steps for a
 # renderer; its own guard skips them during a zoom animation, where the margin
 # applies.
-FOCUS_MASK_RENDERER <- sprintf("L.svg({padding: 1, pane: '%s'})", FOCUS_MASK_PANE)
+FOCUS_MASK_RENDERER <- sprintf(
+  "L.svg({padding: 1, pane: '%s'})",
+  FOCUS_MASK_PANE
+)
 FOCUS_MASK_FOLLOW_JS <- sprintf(
   "function(el) {
      var map = this;
@@ -1333,9 +1441,18 @@ focus_mask <- function(focus) {
     sf[st_coordinates, st_polygon, st_sfc],
   )
   xy <- st_coordinates(window)
-  ring_id <- do.call(paste, as.data.frame(xy[, grepl("^L", colnames(xy)), drop = FALSE]))
+  ring_id <- do.call(
+    paste,
+    as.data.frame(xy[, grepl("^L", colnames(xy)), drop = FALSE])
+  )
   rings <- split.data.frame(xy[, c("X", "Y")], ring_id)
-  frame <- rbind(c(-540, -90), c(540, -90), c(540, 90), c(-540, 90), c(-540, -90))
+  frame <- rbind(
+    c(-540, -90),
+    c(540, -90),
+    c(540, 90),
+    c(-540, 90),
+    c(-540, -90)
+  )
   # No CRS on purpose: the frame reaches past +-180 to cover the world copies
   # either side, which sf flags as invalid long/lat when leaflet checks one.
   # Leaflet reads the coordinates as long/lat either way.
@@ -1676,7 +1793,13 @@ country_counts <- function(rows, world) {
 # with every other country drawn whole as an uncounted `backdrop`, so the map
 # never shows holes where a country has no state-level isolates. `focus` (the
 # Show filter's codes; empty is the world) limits both to those countries.
-choropleth_units <- function(level, rows, full_rows = NULL, shapes = NULL, focus = NULL) {
+choropleth_units <- function(
+  level,
+  rows,
+  full_rows = NULL,
+  shapes = NULL,
+  focus = NULL
+) {
   world <- get_world()
   if (length(focus)) {
     world <- world[world$adm0_a3 %in% focus, ]
@@ -1692,7 +1815,9 @@ choropleth_units <- function(level, rows, full_rows = NULL, shapes = NULL, focus
     return(list(
       polys = polys,
       label = if (!is.null(polys)) paste0(polys$name, ", ", polys$country),
-      n = if (!is.null(polys)) region_counts(rows$region_admin1, polys$adm1_code),
+      n = if (!is.null(polys)) {
+        region_counts(rows$region_admin1, polys$adm1_code)
+      },
       full_n = if (!is.null(polys) && !is.null(full_rows)) {
         region_counts(full_rows$region_admin1, polys$adm1_code)
       },
@@ -1905,9 +2030,18 @@ heat_state <- function(coords, o, full_coords = NULL) {
   # Explicit counts make `max` a meaningful, explainable knob ("isolate count
   # needed to reach full color") — see build_map_coords()'s auto-fitted slider.
   agg <- if (is.null(coords) || !nrow(coords)) {
-    data.frame(place = character(), longitude = numeric(), latitude = numeric(), count = integer())
+    data.frame(
+      place = character(),
+      longitude = numeric(),
+      latitude = numeric(),
+      count = integer()
+    )
   } else {
-    aggregate(isolate ~ place + longitude + latitude, data = coords, FUN = length)
+    aggregate(
+      isolate ~ place + longitude + latitude,
+      data = coords,
+      FUN = length
+    )
   }
   names(agg)[names(agg) == "isolate"] <- "count"
 
@@ -2078,7 +2212,8 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
     # A long list scrolls inside the popup instead of growing it past the map,
     # which also kept Leaflet's auto-pan from throwing the view off the chart.
     popupOptions = leaflet$popupOptions(
-      maxHeight = CHART_POPUP_MAX_PX, minWidth = 160
+      maxHeight = CHART_POPUP_MAX_PX,
+      minWidth = 160
     ),
     # minicharts draws a legend of its own, but it takes no title and ignores
     # the shared Legend tab's styling, so this mode's legend always read as a
@@ -2120,24 +2255,39 @@ CHART_POPUP_MAX_PX <- 300
 chart_popups <- function(tab, cats) {
   counts <- as.matrix(tab$cd)
   colors <- setNames(unname(cats$colors), cats$cats)
-  vapply(seq_len(nrow(counts)), function(i) {
-    n <- counts[i, ]
-    n <- n[n > 0]
-    n <- n[order(-n)]
-    rows <- paste0(
-      "<tr><td style=\"padding:1px 8px 1px 0\">",
-      "<span style=\"display:inline-block;width:10px;height:10px;",
-      "margin-right:6px;border-radius:2px;background:", colors[names(n)], "\">",
-      "</span>", htmlEscape(names(n)), "</td>",
-      "<td style=\"text-align:right\">", n, "</td></tr>",
-      collapse = ""
-    )
-    paste0(
-      "<b>", htmlEscape(tab$title[[i]]), "</b><br>",
-      sum(n), if (sum(n) == 1) " isolate" else " isolates",
-      "<table style=\"margin-top:4px;white-space:nowrap\">", rows, "</table>"
-    )
-  }, character(1))
+  vapply(
+    seq_len(nrow(counts)),
+    function(i) {
+      n <- counts[i, ]
+      n <- n[n > 0]
+      n <- n[order(-n)]
+      rows <- paste0(
+        "<tr><td style=\"padding:1px 8px 1px 0\">",
+        "<span style=\"display:inline-block;width:10px;height:10px;",
+        "margin-right:6px;border-radius:2px;background:",
+        colors[names(n)],
+        "\">",
+        "</span>",
+        htmlEscape(names(n)),
+        "</td>",
+        "<td style=\"text-align:right\">",
+        n,
+        "</td></tr>",
+        collapse = ""
+      )
+      paste0(
+        "<b>",
+        htmlEscape(tab$title[[i]]),
+        "</b><br>",
+        sum(n),
+        if (sum(n) == 1) " isolate" else " isolates",
+        "<table style=\"margin-top:4px;white-space:nowrap\">",
+        rows,
+        "</table>"
+      )
+    },
+    character(1)
+  )
 }
 
 # The categories the charts slice by, in column order, with a colour each, for
@@ -2207,7 +2357,10 @@ chart_categories <- function(coords, o, full_coords = NULL) {
 # Isolates per chart and category (`cd`, one row per chart) for `coords`, under
 # the categories chart_categories() chose, with each chart's position.
 chart_table <- function(coords, cats, o, zoom = NULL) {
-  vals <- blank_to_na(granular_vals(coords[[cats$layer$field]], cats$layer$granularity))
+  vals <- blank_to_na(granular_vals(
+    coords[[cats$layer$field]],
+    cats$layer$granularity
+  ))
   if (cats$folded) {
     vals <- ifelse(is.na(vals) | vals %in% cats$top, vals, "Other")
   }
@@ -2315,7 +2468,10 @@ layer_rows <- function(coords, o, full_coords = NULL, regions = NULL) {
   if (identical(o$mode, "Choropleth") && country_level && !is.null(regions)) {
     return(list(coords = filter_coords(regions, o), full = regions))
   }
-  list(coords = focus_rows(coords, o$focus), full = focus_rows(full_coords, o$focus))
+  list(
+    coords = focus_rows(coords, o$focus),
+    full = focus_rows(full_coords, o$focus)
+  )
 }
 
 # Assemble the full leaflet widget (no view/zoom — the caller sets that): base
@@ -2638,7 +2794,9 @@ anim_timeline <- function(p, bins, zoom = NULL) {
   has_rows <- !is.null(last$coords) && nrow(last$coords) > 0
 
   if (identical(o$mode, "Choropleth")) {
-    states <- lapply(frames, function(fr) choropleth_state(fr$coords, fr$o, fr$full, p$shapes))
+    states <- lapply(frames, function(fr) {
+      choropleth_state(fr$coords, fr$o, fr$full, p$shapes)
+    })
     polys <- states[[n]]$units$polys
     if (!is.null(polys)) {
       out$kind <- "regions"
@@ -2648,7 +2806,9 @@ anim_timeline <- function(p, bins, zoom = NULL) {
         labels = lapply(states, function(st) I(st$label)),
         pinned = lapply(states, function(st) I(st$pinned))
       )
-      out$legends <- legends(function(m, k) choropleth_legend(m, states[[k]], o))
+      out$legends <- legends(function(m, k) {
+        choropleth_legend(m, states[[k]], o)
+      })
     }
   } else if (identical(o$mode, "Heatmap") && has_rows) {
     states <- lapply(frames, function(fr) heat_state(fr$coords, fr$o, fr$full))
@@ -2673,7 +2833,12 @@ anim_timeline <- function(p, bins, zoom = NULL) {
       keys <- rownames(full_tab$cd)
       out$kind <- "charts"
       out$charts <- lapply(frames, function(fr) {
-        counts <- matrix(0, length(keys), length(cats$cats), dimnames = list(keys, cats$cats))
+        counts <- matrix(
+          0,
+          length(keys),
+          length(cats$cats),
+          dimnames = list(keys, cats$cats)
+        )
         if (nrow(fr$coords)) {
           cd <- chart_table(fr$coords, cats, o, zoom)$cd
           counts[rownames(cd), ] <- as.matrix(cd)
@@ -2693,10 +2858,15 @@ anim_timeline <- function(p, bins, zoom = NULL) {
           legend = FALSE
         )
         # legend = FALSE queues a removeControl() ahead of the update itself.
-        Filter(function(cl) identical(cl$method, "updateMinicharts"), update$x$calls)[[1]]$args
+        Filter(
+          function(cl) identical(cl$method, "updateMinicharts"),
+          update$x$calls
+        )[[1]]$args
       })
     }
-  } else if (!identical(o$mode, "Heatmap") && !identical(o$mode, "Charts") && has_rows) {
+  } else if (
+    !identical(o$mode, "Heatmap") && !identical(o$mode, "Charts") && has_rows
+  ) {
     ids <- as.character(last$coords$isolate)
     # The frame each marker first shows in; frames widen the window from a
     # fixed start, so a marker once shown stays.
@@ -2707,12 +2877,18 @@ anim_timeline <- function(p, bins, zoom = NULL) {
     }
     styles <- lapply(frames, function(fr) marker_fill(fr$coords, fr$o, fr$full))
     out$kind <- "markers"
-    out$markers <- list(cluster = MARKER_CLUSTER_ID, ids = I(ids), appear = I(appear))
+    out$markers <- list(
+      cluster = MARKER_CLUSTER_ID,
+      ids = I(ids),
+      appear = I(appear)
+    )
     # A palette following the window recolours the markers already shown.
     if (!is.null(styles[[n]]$layer) && !isTRUE(o$region_fixed_scale)) {
       out$markers$fills <- lapply(seq_len(n), function(k) {
         fill <- rep(NA_character_, length(ids))
-        fill[match(as.character(frames[[k]]$coords$isolate), ids)] <- styles[[k]]$fill
+        fill[match(as.character(frames[[k]]$coords$isolate), ids)] <- styles[[
+          k
+        ]]$fill
         I(fill)
       })
       out$legends <- legends(function(m, k) marker_legend(m, styles[[k]], o))
@@ -2759,9 +2935,23 @@ frame_coords <- function(m, coords, fly = FALSE) {
       )
     }
   } else if (fly) {
-    leaflet$flyToBounds(m, lng_rng[1], lat_rng[1], lng_rng[2], lat_rng[2], options = fit)
+    leaflet$flyToBounds(
+      m,
+      lng_rng[1],
+      lat_rng[1],
+      lng_rng[2],
+      lat_rng[2],
+      options = fit
+    )
   } else {
-    leaflet$fitBounds(m, lng_rng[1], lat_rng[1], lng_rng[2], lat_rng[2], options = fit)
+    leaflet$fitBounds(
+      m,
+      lng_rng[1],
+      lat_rng[1],
+      lng_rng[2],
+      lat_rng[2],
+      options = fit
+    )
   }
 }
 
@@ -3238,7 +3428,7 @@ map_controls <- function(ns) {
           ns,
           "map_region_scale",
           categories = c("Sequential", "Gradient"),
-          selected = "Oranges"
+          selected = "plasma"
         ),
         shiny$div(
           class = "custom-slider",
@@ -3593,7 +3783,10 @@ map_controls <- function(ns) {
 #' @return A `uiOutput`.
 #' @export
 setup_ui <- function(id) {
-  shiny$uiOutput(shiny$NS(id, "map_geocode_status_ui"), class = "map-geocode-status")
+  shiny$uiOutput(
+    shiny$NS(id, "map_geocode_status_ui"),
+    class = "map-geocode-status"
+  )
 }
 
 # `options_ui` is accepted for one signature across all engines; this one has no
@@ -3778,16 +3971,26 @@ server <- function(
 
     output$map_geocode_status_ui <- shiny$renderUI({
       cache_rev()
-      s <- status_for_view(map_geocode_status(), input$map_mode, input$map_region_level)
+      s <- status_for_view(
+        map_geocode_status(),
+        input$map_mode,
+        input$map_region_level
+      )
       n_cache <- nrow(read_geocodes(db_path()))
       clear_link <- if (n_cache > 0) {
         shiny$actionLink(
           session$ns("map_clear_cache"),
-          sprintf("Clear geocode cache (%d place%s)", n_cache, if (n_cache == 1) "" else "s"),
+          sprintf(
+            "Clear geocode cache (%d place%s)",
+            n_cache,
+            if (n_cache == 1) "" else "s"
+          ),
           class = "small geo-cache-link"
         )
       }
-      advisories <- if (!is.null(s)) geo_advisories(s, session$ns("map_geo_problems"))
+      advisories <- if (!is.null(s)) {
+        geo_advisories(s, session$ns("map_geo_problems"))
+      }
       if (is.null(s) || s$n_isolates == 0) {
         return(shiny$tagList(
           shiny$div(class = "text-muted small", "No isolates mapped"),
@@ -3834,7 +4037,9 @@ server <- function(
         } else if (nzchar(stopped)) {
           paste(
             geocode_stop_text(stopped),
-            if (nzchar(s$geocode_error %||% "")) sprintf("(%s)", s$geocode_error),
+            if (nzchar(s$geocode_error %||% "")) {
+              sprintf("(%s)", s$geocode_error)
+            },
             "Places not looked up yet are tried again on the next Generate;",
             "isolates with coordinates or with places geocoded before are",
             "still shown. Not mapped:"
@@ -3867,10 +4072,22 @@ server <- function(
         )
       }
       # Places left out on purpose are said outright, not only in the tooltip.
-      missing_note <- if (isTRUE(s$geocode_stop %in% c("declined", "disabled"))) {
-        shiny$div(class = "small text-muted mb-2", geocode_stop_text(s$geocode_stop))
+      missing_note <- if (
+        isTRUE(s$geocode_stop %in% c("declined", "disabled"))
+      ) {
+        shiny$div(
+          class = "small text-muted mb-2",
+          geocode_stop_text(s$geocode_stop)
+        )
       }
-      shiny$tagList(headline, missing_note, locations_line, advisories, clear_link, consent_link())
+      shiny$tagList(
+        headline,
+        missing_note,
+        locations_line,
+        advisories,
+        clear_link,
+        consent_link()
+      )
     })
 
     # Ask before clearing the geocode cache: refilling it costs about a second
@@ -3925,7 +4142,11 @@ server <- function(
         retry_generate(TRUE)
       }
       shiny$showNotification(
-        if (ok) "Geocode cache cleared." else "The geocode cache could not be deleted.",
+        if (ok) {
+          "Geocode cache cleared."
+        } else {
+          "The geocode cache could not be deleted."
+        },
         type = if (ok) "message" else "error"
       )
     })
@@ -3933,7 +4154,11 @@ server <- function(
     # Every isolate behind the advisories, for when there are more than the
     # tooltips name.
     shiny$observeEvent(input$map_geo_problems, {
-      shown <- status_for_view(map_geocode_status(), input$map_mode, input$map_region_level)
+      shown <- status_for_view(
+        map_geocode_status(),
+        input$map_mode,
+        input$map_region_level
+      )
       probs <- shown$problems
       shiny$req(!is.null(probs), nrow(probs) > 0)
       shiny$showModal(shiny$div(
@@ -4055,10 +4280,15 @@ server <- function(
       shiny$req(length(bins) >= 2)
       last_run <<- last_run + 1L
       zoom <- shiny$isolate(input$map_zoom)
-      timeline <- tryCatch(anim_timeline(p, bins, zoom), error = function(err) err)
+      timeline <- tryCatch(anim_timeline(p, bins, zoom), error = function(err) {
+        err
+      })
       if (inherits(timeline, "error")) {
         shiny$showNotification(
-          paste("The animation could not be prepared:", conditionMessage(timeline)),
+          paste(
+            "The animation could not be prepared:",
+            conditionMessage(timeline)
+          ),
           type = "error"
         )
         return(invisible(NULL))
@@ -4083,7 +4313,11 @@ server <- function(
       n <- length(run_bins)
       k <- min(max(as.integer(ev$frame %||% n), 1L), n)
       if (k < n) {
-        shiny$updateSliderInput(session, "map_daterange", value = c(run_bins[1], run_bins[k]))
+        shiny$updateSliderInput(
+          session,
+          "map_daterange",
+          value = c(run_bins[1], run_bins[k])
+        )
       } else if (!identical(shiny$isolate(input$map_zoom), run_zoom)) {
         # Zoomed while playing: the charts are still clustered for the old zoom.
         recluster_charts(shiny$isolate(input$map_zoom))
@@ -4301,7 +4535,7 @@ server <- function(
         region_level = input$map_region_level %||% "country",
         region_transform = input$map_region_transform %||% "Raw",
         region_fixed_scale = isTRUE(input$map_region_fixed_scale),
-        region_scale = input$map_region_scale %||% "Oranges",
+        region_scale = input$map_region_scale %||% "plasma",
         region_opacity = input$map_region_opacity %||% 0.7,
         region_border = input$map_region_border %||% "#000000",
         region_permanent = isTRUE(input$map_region_permanent),
@@ -4542,7 +4776,9 @@ server <- function(
     recluster_charts <- function(z) {
       p <- shiny$req(shiny$isolate(map_inputs()))
       o <- p$opts
-      if (!identical(o$mode, "Charts") || !isTRUE(o$chart_cluster) || is.null(z)) {
+      if (
+        !identical(o$mode, "Charts") || !isTRUE(o$chart_cluster) || is.null(z)
+      ) {
         return(invisible(NULL))
       }
       base <- focus_rows(p$coords, o$focus)
@@ -5019,7 +5255,9 @@ server <- function(
     # current (or restored) selection.
     fill_focus_choices <- function(built) {
       choices <- focus_choices(focus_counts(built$coords, built$regions))
-      focus_offered <<- unlist(lapply(choices$choices, function(g) g$options$value))
+      focus_offered <<- unlist(lapply(choices$choices, function(g) {
+        g$options$value
+      }))
       wanted <- focus_pending %||% shiny$isolate(input$map_focus)
       focus_pending <<- NULL
       updateVirtualSelect(
@@ -5126,13 +5364,14 @@ server <- function(
       }
       meta <- viz_metadata()
       shiny$req(meta)
-      skip <- lookup_skip %||% if (!geocoder_settings()$online) {
-        "disabled"
-      } else if (read_geocode_consent(db_path())) {
-        ""
-      } else {
-        "declined"
-      }
+      skip <- lookup_skip %||%
+        if (!geocoder_settings()$online) {
+          "disabled"
+        } else if (read_geocode_consent(db_path())) {
+          ""
+        } else {
+          "declined"
+        }
       lookup_skip <<- NULL
       keep <- restored
       restored <<- NULL
@@ -5155,9 +5394,15 @@ server <- function(
       # and the waiter drops the countdown (see geocode_waiter_html()).
       waiter$show()
       on.exit(waiter$hide(), add = TRUE)
-      waiter$update(html = geocode_waiter_html(
-        if (nzchar(skip_lookup)) 0L else geocode_pending_count(meta, db_path())
-      ))
+      waiter$update(
+        html = geocode_waiter_html(
+          if (nzchar(skip_lookup)) {
+            0L
+          } else {
+            geocode_pending_count(meta, db_path())
+          }
+        )
+      )
 
       # Re-sent before every lookup: the count done and an estimate from the
       # pace measured so far, so a slow geocoder lengthens it as it goes.
@@ -5185,7 +5430,8 @@ server <- function(
       coords <- built$coords
       map_geocode_status(built$status)
       retry_generate(
-        nzchar(built$status$geocode_stop) && !identical(built$status$geocode_stop, "disabled")
+        nzchar(built$status$geocode_stop) &&
+          !identical(built$status$geocode_stop, "disabled")
       )
 
       if (is.null(coords) || !nrow(coords)) {
@@ -5287,7 +5533,10 @@ server <- function(
       # no basemap (its minimap uses Esri), so only this case is refused.
       blocked = shiny$reactive({
         o <- map_opts()
-        if (identical(o$tiles, "OpenStreetMap") && !identical(o$mode, "Choropleth")) {
+        if (
+          identical(o$tiles, "OpenStreetMap") &&
+            !identical(o$mode, "Choropleth")
+        ) {
           list(html = osm_html_block_reason)
         } else {
           list()
@@ -5500,8 +5749,10 @@ server <- function(
       ctr <- unlist(vals$map_center)
       zoom <- suppressWarnings(as.numeric(vals$map_zoom))
       if (
-        is.numeric(ctr) && all(c("lng", "lat") %in% names(ctr)) &&
-          length(zoom) == 1L && !is.na(zoom)
+        is.numeric(ctr) &&
+          all(c("lng", "lat") %in% names(ctr)) &&
+          length(zoom) == 1L &&
+          !is.na(zoom)
       ) {
         restored_view <<- list(
           lng = ctr[["lng"]],

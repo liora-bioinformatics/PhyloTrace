@@ -1927,6 +1927,10 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     bottom: -1px;
     z-index: 5;
     padding: 8px 10px;
+    // Chromium doesn't clip a backdrop-filter layer to its ancestor's rounded
+    // overflow, so the strip has to carry the box's bottom corners itself.
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
 }
 
 .ad-plot-name {
@@ -5853,6 +5857,13 @@ html .shiny-bound-output[id^="app-typing-"] {
     flex: 1 1 auto;
     overflow-y: auto;
     min-height: 0;
+}
+
+// Report-issue / contact dialog (issue_report.R): an .info-modal wide enough
+// for the form and the screenshot preview side by side, so it fits a laptop
+// screen without scrolling.
+.issue-report-modal .modal-dialog {
+    max-width: min(960px, 95vw);
 }
 
 .info-modal .modal-body dt {
