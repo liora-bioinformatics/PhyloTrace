@@ -385,7 +385,6 @@ server <- function(id) {
       unsaved = function() isolate(unsaved_work())
     )
     session$userData$flag_db_damage <- INTEGRITY$flag
-    session$userData$check_db_integrity <- INTEGRITY$check
     observe(INTEGRITY$set_path(LANDING_PAGE_vals$db_path()))
 
     # The navbar's Help page offers the full check on demand.
@@ -472,18 +471,13 @@ server <- function(id) {
     # acknowledged, stacking multiple notifications.
     db_notification_ids <- character(0)
 
-    # Asks the Database module to bring its Browse Entries sub-panel to the
-    # front. Bumped by the reload handler below, which needs that panel visible
-    # before it covers it with the reload overlay.
-    show_browse <- reactiveVal(0L)
-
-    # Asks the Database module for MLST Overview > Scheme Setup, bumped by the
-    # Typing sidebar's "Set one up" link (no classical MLST scheme yet).
+    # Asks MLST Overview for its Scheme Setup tab, bumped by the Typing
+    # sidebar's "Set one up" link (no classical MLST scheme yet).
     show_scheme_setup <- reactiveVal(0L)
     observeEvent(
       TYPING_vals$open_scheme_setup(),
       {
-        nav_select(id = "tabs", selected = "database_panel")
+        nav_select(id = "tabs", selected = "mlst_overview")
         show_scheme_setup(show_scheme_setup() + 1L)
       },
       ignoreInit = TRUE
@@ -493,7 +487,6 @@ server <- function(id) {
       "database",
       db_path = db_path,
       session_reset = data_reset,
-      show_browse = show_browse,
       show_scheme_setup = show_scheme_setup,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
@@ -789,11 +782,7 @@ server <- function(id) {
           bump_all(db_rev)
 
           app_panels <- list(
-            fillable_panel(
-              "Database Browser",
-              value = "database_panel",
-              database$ui(ns("database"))
-            ),
+            database$ui(ns("database")),
             fillable_panel(
               "Analysis Dashboard",
               value = "analysis_dashboard_panel",
@@ -824,8 +813,7 @@ server <- function(id) {
               id = "tabs",
               nav = app_panels[[i]],
               target = targets[i],
-              position = "after",
-              select = i == 1L
+              position = "after"
             )
           }
 
@@ -908,11 +896,15 @@ server <- function(id) {
           # would target elements that do not exist yet. A later() bump lands in the
           # next flush, hence a separate batch, which the client processes only
           # after this one's insertion has finished.
+          #
+          # Browse Entries is selected here too, for the same reason: it sits in
+          # the Database Browser menu, and nav_insert(select = TRUE) on a menu
+          # would try to show every link in it, the menu's own toggle included.
           later::later(function() {
-            shiny::withReactiveDomain(
-              session,
+            shiny::withReactiveDomain(session, {
+              nav_select(id = "tabs", selected = "browse_entries")
               ui_mounted(shiny::isolate(ui_mounted()) + 1L)
-            )
+            })
           })
 
           # The overlay has already been visible for the duration of the work
@@ -1028,19 +1020,14 @@ server <- function(id) {
         }
       )
 
-      # Step 1 (this flush): bring the Database Browser to the front - both the
-      # top-level tab and, inside it, the Database module's own Browse Entries
-      # sub-panel. Both matter: the reload can be triggered from anywhere, and
-      # the overlay in Step 2 covers an element that lives inside Browse
-      # Entries. Triggered from Typing that panel happens to be frontmost
-      # already; triggered from the Import panel it is not, and covering a
+      # Step 1 (this flush): bring the Database Browser's Browse Entries tab to
+      # the front. The reload can be triggered from anywhere, and the overlay in
+      # Step 2 covers an element that lives inside Browse Entries: covering a
       # display:none tab-pane paints nothing.
       #
-      # Both selections are input messages, so they leave R together at the end
-      # of this flush - i.e. before the deferred Step 2 sends the overlay - and
-      # the client applies them in that order.
-      nav_select(id = "tabs", selected = "database_panel")
-      show_browse(show_browse() + 1L)
+      # The selection is an input message, so it leaves R at the end of this
+      # flush - i.e. before the deferred Step 2 sends the overlay.
+      nav_select(id = "tabs", selected = "browse_entries")
 
       # The overlay reuses the Database Browser's own waiter style. main.R's
       # ns("database-browse_entries-module-container") resolves to the same DOM

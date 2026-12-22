@@ -1,14 +1,12 @@
 # app/view/database.R
 
 box::use(
-  shiny[NS, actionButton, icon, moduleServer, observe, observeEvent, reactive],
-  bslib[page_sidebar, sidebar, navset_hidden, nav_panel, as_fill_carrier],
-  shinyjs[useShinyjs, addClass, removeClass, toggleState],
+  bslib[as_fill_carrier, nav_menu, nav_panel],
+  shiny[NS, div, moduleServer, reactive],
 )
 box::use(
   app / logic / db_events,
   app / logic / db_store,
-  app / logic / functions[sidebar_menu],
   app / view / database_amr,
   app / view / database_browser,
   app / view / database_cgmlst,
@@ -19,7 +17,7 @@ box::use(
   app / view / database_mlst,
 )
 
-# Sidebar menu definition
+# Navbar menu definition: one tab per interface, in menu order.
 db_menu <- list(
   list(
     value = "browse_entries",
@@ -63,42 +61,30 @@ db_menu <- list(
   )
 )
 
+#' Database Browser Navbar Menu
+#'
+#' The "Database Browser" entry of the main navbar: a dropdown with one tab
+#' per interface, opened by click, keyboard or (on the expanded navbar) hover
+#' (see `.navbar .dropdown` in main.scss). Each tab hosts its module's UI under
+#' the module's own namespace; the menu's value stays `database_panel`, which
+#' main.R inserts the other tabs after.
+#'
 #' @export
 ui <- function(id) {
   ns <- NS(id)
 
-  page_sidebar(
-    useShinyjs(),
-    fillable = TRUE,
-    sidebar = sidebar(
-      title = "Database Browser",
-      sidebar_menu(ns, db_menu),
-      # Pinned to the bottom of the sidebar (.sidebar-bottom in main.scss).
-      actionButton(
-        ns("check_integrity"),
-        "Check Database Integrity",
-        icon = icon("stethoscope"),
-        class = "btn-sm sidebar-bottom",
-        title = paste(
-          "Runs SQLite's full integrity check and compares the isolates of",
-          "every table. Takes minutes on a large database; can be cancelled."
-        )
-      )
-    ),
-    # Hidden tabset: one panel per interface, swapped via nav_select(). Each
-    # panel hosts its module's UI under the module's own namespace.
-    do.call(
-      navset_hidden,
-      c(
-        list(id = ns("pages")),
-        lapply(db_menu, function(item) {
-          as_fill_carrier(nav_panel(
-            title = item$label,
-            value = item$value,
-            item$module$ui(ns(item$value))
-          ))
-        })
-      )
+  do.call(
+    nav_menu,
+    c(
+      list(title = "Database Browser", value = "database_panel"),
+      lapply(db_menu, function(item) {
+        as_fill_carrier(nav_panel(
+          title = item$label,
+          value = item$value,
+          # .db-section lets main.scss run the tab edge to edge.
+          as_fill_carrier(div(class = "db-section", item$module$ui(ns(item$value))))
+        ))
+      })
     )
   )
 }
@@ -108,8 +94,8 @@ server <- function(
   id,
   db_path = shiny::reactive(NULL),
   session_reset = shiny::reactive(0L),
-  show_browse = shiny::reactive(0L),
-  # Advances to bring MLST Overview > Scheme Setup to the front.
+  # Advances to bring MLST Overview's Scheme Setup tab to the front (main.R
+  # selects MLST Overview itself).
   show_scheme_setup = shiny::reactive(0L),
   ui_mounted = shiny::reactive(0L),
   db_rev = db_events$new_bus(),
@@ -125,44 +111,6 @@ server <- function(
   store = db_store$new_store(db_path = db_path, db_rev = db_rev)
 ) {
   moduleServer(id, function(input, output, session) {
-    ns <- session$ns
-
-    # Switch the visible sub-panel back to Browse Entries and move the sidebar
-    # highlight along with it.
-    select_page <- function(value) {
-      bslib::nav_select("pages", selected = value)
-      for (item in db_menu) {
-        removeClass(paste0("menu_", item$value), "active")
-      }
-      addClass(paste0("menu_", value), "active")
-    }
-    select_browse <- function() select_page("browse_entries")
-
-    # The check itself lives in app/view/db_integrity.R, mounted by main.R.
-    observeEvent(input$check_integrity, session$userData$check_db_integrity())
-    # Not during a typing run: the check's read lock would make pyMLST's
-    # commits fail.
-    observe(toggleState("check_integrity", condition = !isTRUE(typing_active())))
-
-    # Reset module state when the user returns to the landing screen.
-    observeEvent(session_reset(), select_browse(), ignoreInit = TRUE)
-
-    # main.R asks for Browse Entries *before* it starts a database reload, so
-    # the reload overlay has a visible element to cover. The reset observer
-    # above would get there eventually (main.R's reload bumps session_reset
-    # too), but only at the very end of the reload - by which time the overlay
-    # has already been hidden again, and the user has been staring at the panel
-    # they started from (Import, say) for the whole reload.
-    observeEvent(show_browse(), select_browse(), ignoreInit = TRUE)
-
-    # The Typing sidebar's "Set one up" link: MLST Overview here, and its
-    # Scheme Setup tab inside (forwarded to that module as `show_setup`).
-    observeEvent(
-      show_scheme_setup(),
-      select_page("mlst_overview"),
-      ignoreInit = TRUE
-    )
-
     # Start each interface module's server under its own namespace and forward
     # session_reset so each sub-module can reset its own state.
     # Browse Entries' and Custom Variables' return values (pending) are
@@ -214,19 +162,6 @@ server <- function(
         import_vals <- result
       }
     }
-
-    # Each menu button switches the main field to its panel and keeps the
-    # `active` highlight (hover color) on the current selection.
-    lapply(db_menu, function(item) {
-      observeEvent(input[[paste0("menu_", item$value)]], {
-        bslib::nav_select("pages", selected = item$value)
-
-        for (other in db_menu) {
-          removeClass(paste0("menu_", other$value), "active")
-        }
-        addClass(paste0("menu_", item$value), "active")
-      })
-    })
 
     list(
       pending = browse_entries_vals$pending,
