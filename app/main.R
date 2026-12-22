@@ -44,6 +44,7 @@ box::use(
   shinyjs[runjs],
   waiter[useWaiter, waiterShowOnLoad, Waiter, spin_flower],
   htmltools[attachDependencies, findDependencies],
+  rlang[`%||%`],
 )
 box::use(
   app / logic / app_meta[
@@ -66,7 +67,10 @@ box::use(
     session_restart[
       begin_session,
       end_session,
+      remember_open_db,
+      remember_open_tab,
       restart_session,
+      take_open_db,
       take_start_tab,
       theme_restore_script
     ],
@@ -206,7 +210,12 @@ server <- function(id) {
     # page reloading after its connection dropped (app/js/reconnect.js) hands
     # over to the session the reloaded page opens instead.
     restart_notice <- begin_session()
-    session$onSessionEnded(function() end_session())
+    session$onSessionEnded(function() {
+      # When the connection drops on waking from standby, and what follows,
+      # can be read from the log (PB-88).
+      log_event("APP", "Session ended")
+      end_session()
+    })
     if (!is.null(restart_notice)) {
       showModal(restart_notice)
     }
@@ -304,12 +313,40 @@ server <- function(id) {
       isolate(DB_WIZARD_vals$db_location())
     })
 
+    # The database the previous session had open when it ended without the
+    # user closing it - standby dropped the page's connection (PB-88). It is
+    # reopened the way the setup's "Load Database" opens one, so the same
+    # checks run: missing or not a database, damage left by a killed typing
+    # run, a lock held by another writer.
+    reopen <- take_open_db()
+    reopen_db <- reactiveVal(NULL)
+    if (is.null(reopen)) {
+      session$sendCustomMessage("pt-reconnected", list(reopened = FALSE))
+    } else {
+      log_event("APP", "Reopening the database of the dropped session", reopen$path)
+      # Not before the first flush has run: the landing page's own selection
+      # (from state.json) and the loading overlay's observer both settle in
+      # it, and a load started earlier would be overwritten by the one and
+      # missed by the other.
+      session$onFlushed(function() reopen_db(reopen$path))
+    }
+
     issue_report$server("issue_report")
 
     LANDING_PAGE_vals <- landing_page$server(
       "landing_page",
-      external_db = created_db
+      external_db = reactive({
+        reopening <- reopen_db()
+        created_db() %||% reopening
+      })
     )
+
+    # Kept outside the session so a reopened database comes back on its tab.
+    observeEvent(input$tabs, {
+      if (!is.null(LANDING_PAGE_vals$db_path())) {
+        remember_open_tab(input$tabs)
+      }
+    })
 
     # TRUE once the loaded database file has been found missing (see the watcher
     # further down). Cleared when a database loads successfully.
@@ -809,6 +846,23 @@ server <- function(id) {
             pretty = TRUE,
             auto_unbox = TRUE
           )
+          remember_open_db(db_path)
+
+          if (!is.null(reopen)) {
+            tab <- reopen$tab
+            reopen <<- NULL
+            session$sendCustomMessage("pt-reconnected", list(reopened = TRUE))
+            # Deferred for the reason given at the ui_mounted bump below: the
+            # selection would reach the page before the panels it names.
+            if (!is.null(tab)) {
+              later::later(function() {
+                shiny::withReactiveDomain(
+                  session,
+                  nav_select(id = "tabs", selected = tab)
+                )
+              })
+            }
+          }
 
           # Tell the modules their UI is (back) in the page, so each can re-apply
           # the DOM state it drives from the server (see ui_mounted's definition).
