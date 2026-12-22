@@ -1540,6 +1540,14 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     color: var(--dark);
 }
 
+// While the stage's own overlay is up (from Generate until the plot has
+// painted), the plot output under it is recalculating too, and Shiny's busy
+// spinner on it would show through the veil as a second spinner. Later
+// updates from the plot's inputs put up no overlay and keep that spinner.
+[data-shiny-busy-spinners] .is-loading .recalculating::after {
+    display: none;
+}
+
 // Shared dark-accent spinner treatment for all three visualization modules'
 // loading overlays (MST/Tree's .viz-loading and Map's geocoding waiter).
 .viz-spinner-dark {
