@@ -494,6 +494,9 @@ server <- function(id) {
       proposed_name = "",
       # Scheme web page last filled in from a published scheme.
       proposed_url = "",
+      # The user chose to keep allele files despite that count not matching.
+      # Cleared with every new pick, so it only ever covers files they saw.
+      count_ack = FALSE,
       # The running build: process handle, plan and start time.
       build = NULL,
       # Error of the last failed build, shown on the review step.
@@ -899,6 +902,7 @@ server <- function(id) {
     # Reads the picked allele files into the scheme's reference set.
     shiny$observeEvent(cg_paths(), {
       paths <- cg_paths()
+      state$count_ack <- FALSE
       run_held(function() {
         shiny$withProgress(message = "Reading the scheme ...", value = 0, {
           state$cg <- tryCatch(
@@ -1060,6 +1064,16 @@ server <- function(id) {
       flipped <- sum(cg$loci$flipped)
       shiny$div(
         class = "setup-check",
+        if (!is.null(cg_count_problem())) {
+          shiny$tagList(
+            setup_ui$setup_note(cg_count_problem(), "warn"),
+            shiny$checkboxInput(
+              ns("cg_count_ok"),
+              "Use these files anyway",
+              value = shiny$isolate(state$count_ack)
+            )
+          )
+        },
         setup_ui$stat_row(
           c(
             "Loci ready" = nrow(cg$loci),
@@ -1094,6 +1108,40 @@ server <- function(id) {
       )
     })
 
+    # The picked allele files against the published scheme whose web page the
+    # form names, NULL when they agree or there is nothing to compare with - a
+    # scheme of one's own has no published count. Rejected loci count as
+    # found: they are in the files, just unusable.
+    cg_count_problem <- shiny$reactive({
+      cg <- state$cg
+      if (is.null(cg) || inherits(cg, "error")) {
+        return(NULL)
+      }
+      url <- trimws(input$cg_url %||% "")
+      rows <- core_published()
+      expected <- if (nzchar(url)) rows$loci[match(url, rows$url)] else NA
+      found <- nrow(cg$loci) + nrow(cg$issues)
+      if (scheme_files$locus_count_matches(found, expected)) {
+        return(NULL)
+      }
+      sprintf(
+        paste(
+          "These allele files hold %s loci, but %s has %s: they are probably",
+          "another scheme's. cgMLST.org saves every allele download as 'null',",
+          "so an older download is easy to pick by mistake. Download this",
+          "scheme's alleles again and select that file, or keep these if",
+          "you are sure they are right."
+        ),
+        format(found, big.mark = ","),
+        trimws(input$cg_name %||% "this scheme"),
+        format(as.numeric(expected), big.mark = ",")
+      )
+    })
+
+    shiny$observeEvent(input$cg_count_ok, {
+      state$count_ack <- isTRUE(input$cg_count_ok)
+    })
+
     # What the scheme details still need, NULL when complete.
     cg_details_problem <- shiny$reactive({
       url <- trimws(input$cg_url %||% "")
@@ -1122,6 +1170,8 @@ server <- function(id) {
         "Select the allele files."
       } else if (inherits(state$cg, "error")) {
         "The allele files could not be read."
+      } else if (!is.null(cg_count_problem()) && !isTRUE(state$count_ack)) {
+        "Check the allele files: they do not match the selected scheme."
       } else if (inherits(state$cg_table, "error")) {
         "The locus table could not be read. Select another one or remove it."
       }
@@ -1132,7 +1182,8 @@ server <- function(id) {
     output$cg_task_states <- setup_ui$task_states(function() {
       source_done <- isTRUE(cg_source()$confirmed)
       details_done <- source_done && is.null(cg_details_problem())
-      files_done <- details_done && cg_ready()
+      files_done <- details_done && cg_ready() &&
+        (is.null(cg_count_problem()) || isTRUE(state$count_ack))
       annotated <- if (has_table()) cg_targets()$annotated else 0L
       setNames(
         c(

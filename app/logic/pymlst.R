@@ -462,22 +462,24 @@ cg_save_failed <- function(chunk) {
 #' @param profiles Data frame of the scheme's profiles (optional, see
 #'   `st_from_profile()`). Resolves the
 #'   Sequence Types `claMLST search` leaves undetermined.
+#' @param cache Environment or `NULL`. Optional memo for repeated parses of
+#'   the same growing log (one run's live poll): a section's row is reused
+#'   while its text and completeness are unchanged. Use a fresh environment
+#'   per run and per `profiles`.
 #'
 #' @return A `data.frame` containing metrics, execution timing, classical MLST calls,
 #'   and AMR status per strain.
 #' @export
-parse_typing_log <- function(log_lines, strains, profiles = NULL) {
+parse_typing_log <- function(log_lines, strains, profiles = NULL, cache = NULL) {
   log_text <- paste(log_lines, collapse = "\n")
   finished_all <- grepl("Done!", log_text, fixed = TRUE)
 
-  parts <- strsplit(log_text, "Processing Strain: ", fixed = TRUE)[[1]]
-  sections <- list()
-  order_seen <- character(0)
-  for (part in parts[-1]) {
-    name <- trimws(sub("\n.*$", "", part))
-    sections[[name]] <- part
-    order_seen <- c(order_seen, name)
-  }
+  # Runs on every poll of a live run, over the whole log, so it has to stay
+  # linear in the queue: no per-strain data.frame/rbind, no growing vectors.
+  # Those made a 2938-of-8490-genome log take ~20 s a tick and froze the app
+  # (PB-68).
+  sections <- strsplit(log_text, "Processing Strain: ", fixed = TRUE)[[1]][-1]
+  order_seen <- trimws(sub("\n.*$", "", sections))
 
   num <- function(chunk, pattern) {
     match <- regmatches(chunk, regexec(pattern, chunk))[[1]]
@@ -622,57 +624,64 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL) {
     )
   }
 
-  rows <- lapply(strains, function(strain) {
-    if (!strain %in% names(sections)) {
-      info <- list(
-        status = "Pending",
-        found = NA_integer_,
-        added = NA_integer_,
-        partial = NA_integer_,
-        filled = NA_integer_,
-        removed = NA_integer_,
-        finished = NA_character_,
-        elapsed = NA_real_,
-        cg_done = FALSE,
-        detail = "",
-        st = NA_character_,
-        alleles = NA_character_,
-        cla_status = NA_character_,
-        amr_status = NA_character_,
-        amr_elements = NA_integer_
-      )
-    } else {
-      # A strain entry is considered complete when another strain follows it,
-      # the global run finishes, or the explicit end-of-strain marker is printed.
-      idx <- match(strain, order_seen)
-      chunk <- sections[[strain]]
-      complete <- idx < length(order_seen) ||
-        finished_all ||
-        grepl("Strain finished:", chunk, fixed = TRUE)
-      info <- classify(chunk, complete)
+  # The row of a strain the log has not reached yet; also fixes column order
+  # and type.
+  pending <- list(
+    status = "Pending",
+    found = NA_integer_,
+    added = NA_integer_,
+    partial = NA_integer_,
+    filled = NA_integer_,
+    removed = NA_integer_,
+    finished = NA_character_,
+    elapsed = NA_real_,
+    cg_done = FALSE,
+    detail = "",
+    st = NA_character_,
+    alleles = NA_character_,
+    cla_status = NA_character_,
+    amr_status = NA_character_,
+    amr_elements = NA_integer_
+  )
+
+  # A repeated strain name keeps its last section, but is complete as soon as
+  # its first one is followed by another strain.
+  first <- match(strains, order_seen)
+  last <- length(order_seen) + 1L - match(strains, rev(order_seen))
+  rows <- lapply(seq_along(strains), function(i) {
+    if (is.na(first[i])) {
+      return(pending)
     }
-    data.frame(
-      strain = strain,
-      status = info$status,
-      found = info$found,
-      added = info$added,
-      partial = info$partial,
-      filled = info$filled,
-      removed = info$removed,
-      finished = info$finished,
-      elapsed = info$elapsed,
-      cg_done = info$cg_done,
-      detail = info$detail,
-      st = info$st,
-      alleles = info$alleles,
-      cla_status = info$cla_status,
-      amr_status = info$amr_status,
-      amr_elements = info$amr_elements,
-      stringsAsFactors = FALSE
-    )
+    # A strain entry is considered complete when another strain follows it,
+    # the global run finishes, or the explicit end-of-strain marker is printed.
+    chunk <- sections[[last[i]]]
+    complete <- first[i] < length(order_seen) ||
+      finished_all ||
+      grepl("Strain finished:", chunk, fixed = TRUE)
+    # The log only grows, so a section of the same index, length and
+    # completeness is the same text: classify it once per run, not per poll.
+    key <- paste(last[i], nchar(chunk), complete)
+    if (!is.null(cache) && !is.null(cache[[key]])) {
+      return(cache[[key]])
+    }
+    row <- classify(chunk, complete)[names(pending)]
+    if (!is.null(cache)) {
+      cache[[key]] <- row
+    }
+    row
   })
 
-  do.call(rbind, rows)
+  if (!length(strains)) {
+    return(NULL)
+  }
+  columns <- lapply(names(pending), function(field) {
+    vapply(rows, `[[`, pending[[field]], field)
+  })
+  names(columns) <- names(pending)
+  data.frame(
+    c(list(strain = as.character(strains)), columns),
+    stringsAsFactors = FALSE
+  )
 }
 
 #' Per-Strain Allele Calling Outcome

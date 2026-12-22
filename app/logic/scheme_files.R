@@ -75,6 +75,32 @@ issue_rows <- function(locus = character(0), problem = character(0)) {
   )
 }
 
+#' Does a Scheme Have the Published Number of Loci?
+#'
+#' @description Allele files that hold far more or fewer loci than the scheme
+#'   the user picked are almost certainly another scheme's: cgMLST.org saves
+#'   every allele archive as `null`, so an older download is easily picked by
+#'   mistake, and the database built from it matches no genome of the species.
+#'
+#' @param found Number of loci in the picked files.
+#' @param expected Published locus count (the scheme index's `loci`).
+#' @param tolerance Allowed deviation, as a fraction of `expected`: a scheme
+#'   can gain or lose a few loci between releases.
+#'
+#' @return `TRUE` unless both counts are known and differ by more than
+#'   `tolerance`.
+#' @export
+locus_count_matches <- function(found, expected, tolerance = 0.1) {
+  expected <- suppressWarnings(as.numeric(expected))
+  if (
+    length(found) != 1L || length(expected) != 1L ||
+      is.na(found) || is.na(expected) || expected <= 0
+  ) {
+    return(TRUE)
+  }
+  abs(found - expected) <= tolerance * expected
+}
+
 #' Is a Path a FASTA File?
 #'
 #' @param path Character vector of paths or archive entry names.

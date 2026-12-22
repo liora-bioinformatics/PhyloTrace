@@ -525,6 +525,57 @@ test_that("branch geometry is measured on the drawn figure", {
   expect_null(tree_plot$tree_branch_geometry(td, list(), 0, 1))
 })
 
+test_that("a label and its mark sit on the line where it passes the midpoint", {
+  # Child at row 1, parent at row 3, 20 mm apart along and 8 mm across.
+  td <- data.frame(
+    node = 1:2, parent = c(2, 2), x = c(2, 0), y = c(1, 3),
+    branch = c(1, 0), isTip = c(TRUE, FALSE), branch.length = c(2, 0)
+  )
+  at <- function(layout) {
+    tree_plot$tree_branch_geometry(td, list(layout = layout, row_mm = 4), 2, 20 / 25.4)
+  }
+
+  # Level along the child's row; halfway up a slanted line, along its slope.
+  expect_equal(at("rectangular")$at[1], 4)
+  expect_equal(at("rectangular")$slope[1], 0)
+  expect_equal(at("slanted")$at[1], 8)
+  expect_equal(at("slanted")$slope[1], -8 / 20)
+  expect_length(at("slanted")$conn_at, 0L)
+
+  # Drawn short, it is still on its curve there: strictly between the rows,
+  # descending.
+  short <- within(td, x <- c(0.5, 0))
+  ellipse <- tree_plot$tree_branch_geometry(
+    short, list(layout = "ellipse", row_mm = 4), 2, 20 / 25.4
+  )
+  expect_gt(ellipse$at[1], 4)
+  expect_lt(ellipse$at[1], 12)
+  expect_lt(ellipse$slope[1], 0)
+
+  # A long one has reached its row by the midpoint.
+  expect_equal(at("ellipse")$at[1], 4)
+  expect_equal(at("ellipse")$slope[1], 0)
+})
+
+test_that("a label on a sloping line turns with it and clears it", {
+  geom <- linear_geom(from = 0, to = 40, across = 0)
+  geom$at <- 20
+  geom$slope <- 1
+  placed <- tree_plot$tree_branch_keep(40, geom, 10, 2)
+  expect_equal(placed$i, 1L)
+  expect_equal(placed$offset, 0)
+
+  # Another line on the slope through the label's box blocks it, although
+  # level at its child's row it would sit well clear.
+  geom2 <- linear_geom(from = c(0, 0), to = c(40, 40), across = c(20, 21.5))
+  geom2$at <- c(0, 1.5)
+  geom2$slope <- c(1, 1)
+  geom2$line_slope <- c(1, 1)
+  expect_equal(nrow(tree_plot$tree_branch_keep(c(40, 1), geom2, 10, 2)), 0L)
+  geom2$line_slope <- NULL
+  expect_equal(nrow(tree_plot$tree_branch_keep(c(40, 1), geom2, 10, 2)), 1L)
+})
+
 test_that("one decimal count serves the whole figure", {
   # Allelic distances count mismatched loci, so they are integral; NJ halves
   # them at most. Both print exactly, without dragging "8.00" behind "12.50".
@@ -779,6 +830,19 @@ test_that("a truncated tree draws its stems cut and says how long they are", {
       "ggplot"
     ))
   }
+})
+
+test_that("a truncated branch's value stands clear of its mark on a disc", {
+  tree <- lineage_tree()
+  p <- build_inner(tree, branch_opts("shortened", layout = "circular"))
+  is_label <- function(l) inherits(l$geom, "GeomText") && "vjust" %in% names(l$data)
+  label <- Filter(is_label, p$layers)[[1]]$data
+  # Centred on a point square off its branch, not drawn from the branch with a
+  # vjust that a flipped label turns back across it.
+  expect_true(all(label$vjust == 0.5))
+  own <- match(label$x, p$data$branch)
+  expect_false(anyNA(own))
+  expect_true(all(label$y > p$data$y[own]))
 })
 
 test_that("a cladogram aligns its tips and writes its distances unasked", {
