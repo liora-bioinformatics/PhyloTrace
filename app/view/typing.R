@@ -153,6 +153,26 @@ name_conflict_gate_min <- 5L
 # change kept the session busy (PB-68); the full log stays on disk.
 log_tail_lines <- 1000L
 
+# The genome tables page only past this many rows (PB-68). A short list
+# scrolls as one, as it always has; a long one would redraw thousands of rows in
+# the browser on every live update, so it gets one page at a time instead.
+table_page_min <- 500L
+table_page_len <- 100L
+
+# DT options that page a table of `n` rows, or not. The page controls sit in
+# .pt-table-pager, pinned under the rows (see main.scss).
+paging_options <- function(n) {
+  if (n > table_page_min) {
+    list(
+      dom = "t<'pt-table-pager'ip>",
+      paging = TRUE,
+      pageLength = table_page_len
+    )
+  } else {
+    list(dom = "t", paging = FALSE)
+  }
+}
+
 # UI hold keys (app/logic/ui_hold.R). The start click holds under its own key
 # until its handler returns; the genome check then holds under another, so the
 # hand-over between them never leaves a gap and neither can end the other.
@@ -488,6 +508,149 @@ cell_tooltips <- JS(
   "}"
 )
 
+# Follow mode for the results table: keep the genome being typed in view.
+#
+# The server sends the running row's index (-1 when none) as a
+# 'pt-typing-current' message; the table is paged server-side, so the browser
+# only ever holds the current page and could not find the row itself. While
+# following, every update switches to the row's page and scrolls it into view.
+# Scrolling or paging away pauses that, and a pill button offers the way back -
+# as does scrolling back to the row by hand. Programmatic scrolls never pause it:
+# only a scroll right after user input (wheel, touch, key, scrollbar grab)
+# counts.
+follow_script <- tags$script(HTML(
+  "window.ptFollow = window.ptFollow || (function() {
+  var S = {};
+  function st(id) {
+    return S[id] || (S[id] = {on: true, row: -1, intent: 0, paging: false});
+  }
+  function pane(api) {
+    return $(api.table().container()).closest('.datatables')[0];
+  }
+  function parts(id) {
+    var el = document.getElementById(id);
+    var t = el && $(el).find('table.dataTable').first();
+    if (!t || !t.length || !$.fn.dataTable.isDataTable(t[0])) return null;
+    return {pane: el, api: t.DataTable()};
+  }
+  function rowNode(p, row) {
+    var info = p.api.page.info();
+    if (row < info.start || row >= info.end) return null;
+    return p.api.rows({page: 'current'}).nodes()[row - info.start] || null;
+  }
+  // Where the row sits relative to the visible part of the pane: 0 in view,
+  // -1 above it (or on an earlier page), 1 below it (or on a later page).
+  function where(p, row) {
+    var info = p.api.page.info();
+    if (row < info.start) return -1;
+    if (row >= info.end) return 1;
+    var node = rowNode(p, row);
+    if (!node) return 1;
+    var c = p.pane.getBoundingClientRect(), r = node.getBoundingClientRect();
+    var head = $(p.pane).find('thead')[0];
+    var pager = $(p.pane).find('.pt-table-pager')[0];
+    var top = c.top + (head ? head.offsetHeight : 0);
+    var bottom = c.bottom - (pager ? pager.offsetHeight : 0);
+    if (r.bottom <= top + 1) return -1;
+    if (r.top >= bottom - 1) return 1;
+    return 0;
+  }
+  function reveal(id) {
+    var p = parts(id), s = st(id);
+    if (!p || s.row < 0) return;
+    var info = p.api.page.info();
+    if (info.length > 0) {
+      var page = Math.floor(s.row / info.length);
+      if (page !== info.page) {
+        s.paging = true;
+        p.api.page(page).draw('page');
+        return;
+      }
+    }
+    var node = rowNode(p, s.row);
+    if (!node || where(p, s.row) === 0) return;
+    var c = p.pane.getBoundingClientRect(), r = node.getBoundingClientRect();
+    p.pane.scrollTop += r.top - c.top - p.pane.clientHeight / 3;
+  }
+  function mark(id) {
+    var p = parts(id), s = st(id);
+    if (!p) return;
+    $(p.api.rows({page: 'current'}).nodes()).removeClass('pt-current-row');
+    var node = s.row >= 0 ? rowNode(p, s.row) : null;
+    if (node) $(node).addClass('pt-current-row');
+    var btn = $(p.pane).parent().children('.pt-follow-btn');
+    if (!btn.length) {
+      btn = $('<button type=\"button\" class=\"btn btn-sm btn-primary ' +
+        'rounded-pill shadow pt-follow-btn\"></button>')
+        .on('click', function() { st(id).on = true; reveal(id); mark(id); })
+        .appendTo($(p.pane).parent());
+    }
+    if (s.on || s.row < 0) { btn.hide(); return; }
+    var dir = where(p, s.row);
+    btn.html('Current genome ' + (dir < 0 ? '&uarr;' : '&darr;')).show();
+  }
+  // After user input: follow again exactly when the row is back in view.
+  function judge(id) {
+    var p = parts(id), s = st(id);
+    if (!p || s.row < 0) return;
+    s.on = where(p, s.row) === 0;
+    mark(id);
+  }
+  return {
+    current: function(msg) {
+      var s = st(msg.id);
+      s.row = msg.row;
+      if (s.row < 0) s.on = true;
+      if (s.on) reveal(msg.id);
+      mark(msg.id);
+    },
+    bind: function(api) {
+      var el = pane(api);
+      if (!el) return;
+      var id = el.id, s = st(id);
+      api.on('page.dt', function() {
+        if (s.paging) { s.paging = false; return; }
+        s.userPage = true;
+      });
+      if (el.ptFollowBound) return;
+      el.ptFollowBound = true;
+      var intent = function(e) {
+        if (e.type !== 'mousedown' || e.target === el) s.intent = Date.now();
+      };
+      $(el).on('wheel touchmove keydown mousedown', intent);
+      $(el).on('scroll', function() {
+        if (Date.now() - s.intent < 1000) judge(id);
+      });
+    },
+    drawn: function(api) {
+      var el = pane(api);
+      if (!el) return;
+      var id = el.id, s = st(id);
+      if (s.userPage) { s.userPage = false; judge(id); return; }
+      if (s.on) reveal(id);
+      mark(id);
+    }
+  };
+})();
+if (window.Shiny && Shiny.addCustomMessageHandler) {
+  Shiny.addCustomMessageHandler('pt-typing-current', window.ptFollow.current);
+}"
+))
+
+results_init <- JS(
+  "function(settings, json) {",
+  paste0("  (", header_tooltips, ").call(this, settings, json);"),
+  "  if (window.ptFollow) window.ptFollow.bind(this.api());",
+  "}"
+)
+
+results_draw <- JS(
+  "function(settings) {",
+  paste0("  (", cell_tooltips, ").call(this, settings);"),
+  "  if (window.ptFollow) window.ptFollow.drawn(this.api());",
+  "}"
+)
+
 # One step of the typing pipeline, as a sidebar accordion panel. Every genome
 # goes through the same steps in this order - pick the input, then the three
 # analyses - and each panel owns the settings for its step, so the accordion
@@ -607,6 +770,7 @@ ui <- function(id) {
   page_sidebar(
     useShinyjs(),
     panel_shown_script,
+    follow_script,
     fillable = TRUE,
     sidebar = sidebar(
       title = NULL,
@@ -2153,12 +2317,18 @@ server <- function(
         selection_has_files(has)
       }
     })
+    # Whether the selection is long enough to page; a change re-renders.
+    selection_paged <- reactiveVal(FALSE)
+    observe({
+      selection_paged(length(Typing$files) > table_page_min)
+    })
 
     # Structural render only — fires when files appear or disappear.
     # All data reads are wrapped in isolate() so 700 ms polling ticks don't
     # cause a full re-render; live status updates are pushed via replaceData.
     output$selection_table <- renderDT({
       render_info("output$selection_table")
+      selection_paged()
 
       if (!selection_has_files()) {
         return(datatable(
@@ -2185,7 +2355,10 @@ server <- function(
         # buttons below - the actual exclusion state lives in
         # Typing$excluded_strains and is reflected via the Status column.
         selection = list(mode = "multiple", target = "row"),
-        options = list(dom = "t", paging = FALSE, ordering = FALSE)
+        options = c(
+          paging_options(length(isolate(Typing$files))),
+          list(ordering = FALSE)
+        )
       )
     })
 
@@ -2533,12 +2706,13 @@ server <- function(
         rownames = FALSE,
         escape = FALSE,
         selection = "none",
-        options = list(
-          dom = "t",
-          paging = FALSE,
-          ordering = FALSE,
-          initComplete = header_tooltips,
-          drawCallback = cell_tooltips
+        options = c(
+          paging_options(nrow(isolate(Typing$results))),
+          list(
+            ordering = FALSE,
+            initComplete = results_init,
+            drawCallback = results_draw
+          )
         )
       )
     })
@@ -2572,6 +2746,25 @@ server <- function(
     })
 
     results_proxy <- dataTableProxy("results_table", session = session)
+
+    # The row of the genome being typed, 0-based for the browser, -1 when no
+    # run is going: drives the table's follow mode (see follow_script).
+    current_row <- reactiveVal(-1L)
+    observe({
+      results <- Typing$results
+      i <- if (identical(Typing$status, "running") && !is.null(results)) {
+        which(results$status == "Running")[1]
+      } else {
+        NA
+      }
+      current_row(if (is.na(i)) -1L else i - 1L)
+    })
+    observe({
+      session$sendCustomMessage(
+        "pt-typing-current",
+        list(id = session$ns("results_table"), row = current_row())
+      )
+    })
 
     # Push live data updates without a full re-render so scroll position is
     # preserved across polling ticks.
