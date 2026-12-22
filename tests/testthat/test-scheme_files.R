@@ -360,3 +360,14 @@ test_that("files are recognised by content when a download lost its extension", 
   expect_identical(scheme_files$read_scheme_table(table)$Gene, "abcA")
   expect_error(scheme_files$read_scheme_table(archive), "ZIP archive")
 })
+
+test_that("a scheme far off its published locus count is flagged", {
+  # Francisella's 1147-locus archive picked for E. coli's 2513-locus scheme.
+  expect_false(scheme_files$locus_count_matches(1147L, "2513"))
+  expect_false(scheme_files$locus_count_matches(3000L, 2513L))
+  # A few loci gained or lost between releases are not.
+  expect_true(scheme_files$locus_count_matches(2490L, "2513"))
+  # Nothing to compare with.
+  expect_true(scheme_files$locus_count_matches(1147L, NA))
+  expect_true(scheme_files$locus_count_matches(1147L, ""))
+})
