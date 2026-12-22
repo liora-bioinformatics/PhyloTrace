@@ -976,20 +976,6 @@ $viz-tile-row-gap: 0.85rem;
     height: 100% !important;
 }
 
-// Node tooltip (PB-72). vis.js keeps it inside the canvas only while it fits:
-// a tooltip wider or taller than the canvas (long isolate lists, long metadata
-// values, the narrow canvas beside the sidebar) spilled over the sidebar and
-// past the bottom of the window. Cap it at the canvas, less vis.js's 5px
-// padding on each side, and wrap instead of growing.
-.mst-canvas-wrap .vis-tooltip {
-    box-sizing: border-box;
-    max-width: calc(100% - 10px);
-    max-height: calc(100% - 10px);
-    overflow: hidden;
-    white-space: normal;
-    overflow-wrap: anywhere;
-}
-
 // The MST rotation slider names its two ends ("Anti-clockwise" / "Clockwise")
 // in place of the signed -180/180 bounds, which say nothing about direction.
 // display, not visibility: ionRangeSlider sets their visibility inline as the
@@ -1837,7 +1823,12 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     object-fit: cover;
 }
 
+// A plain div, not the img the rule above was written for: it has to centre
+// its own icon, or the icon sits in the card's top-left corner (PB-41).
 .ad-plot-thumb-empty {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     color: var(--bs-secondary-color);
     font-size: 2rem;
     opacity: 0.5;
@@ -2436,13 +2427,6 @@ $session-new-tint: 20%;
 
 .btn-group>:not(.btn-check)+.btn {
     white-space: nowrap;
-}
-
-// Export's destination buttons are wrapped one per output extension in a slot
-// div (see DEST_BUTTONS in database_export.R), which absorbs the stretch the
-// column would otherwise pass to the button. Hand it on.
-.io-control-group .dest-slot .btn {
-    width: 100%;
 }
 
 .shiny-input-container .radio-inline input:checked[type="radio"] {
@@ -5861,6 +5845,13 @@ html .shiny-bound-output[id^="app-typing-"] {
     min-height: 0;
 }
 
+// Report-issue / contact dialog (issue_report.R): an .info-modal wide enough
+// for the form and the screenshot preview side by side, so it fits a laptop
+// screen without scrolling.
+.issue-report-modal .modal-dialog {
+    max-width: min(960px, 95vw);
+}
+
 .info-modal .modal-body dt {
     font-weight: 600;
 }
@@ -6084,7 +6075,9 @@ html .shiny-bound-output[id^="app-typing-"] {
     max-height: none !important;
 }
 
-.bootstrap-select .dropdown-menu .inner {
+// The import wizard is exempt: its pickers set `size`, and their exact row
+// count is kept (see `.table-import-modal` below).
+.bootstrap-select .dropdown-menu .inner:not(.table-import-modal *) {
     max-height: min(24rem, 60vh) !important;
     overflow-y: auto !important;
 }
@@ -6110,6 +6103,16 @@ html .shiny-bound-output[id^="app-typing-"] {
 .bootstrap-select .dropdown-menu .dropdown-item .text {
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+// Except in the hidden copy bootstrap-select builds to measure a row (liHeight
+// in its bundled JS): a wrapper with inline `width: 0`, so with wrapping on,
+// every label broke onto one line per few characters and a "row" measured
+// ~10x too tall. `size` then never capped anything, and the dropup choice
+// went wrong (PB-84). No real picker has an inline zero width.
+.bootstrap-select[style*="width: 0px"] .dropdown-item,
+.bootstrap-select[style*="width: 0px"] .dropdown-item .text {
+    white-space: nowrap;
 }
 
 // The live-search box tracks the menu rather than the (wider) option list, so
@@ -6747,17 +6750,27 @@ table.dataTable thead>tr>th.sorting {
     min-width: 100%;
     width: max-content;
 
+    // `size` caps the list at a row count (inline max-height on `.inner`);
+    // this caps the whole menu against the viewport, for screens too short
+    // for even that. The list shrinks and scrolls inside the cap rather than
+    // being clipped. bootstrap-select opens the menu towards the side with
+    // more room, at least ~48vh, so 40vh always fits.
+    &.show {
+        display: flex;
+        flex-direction: column;
+        max-height: 40vh !important;
+    }
+
+    .inner {
+        flex: 0 1 auto;
+        overflow-y: auto;
+    }
+
     .dropdown-item,
     .text,
     .text-muted {
         white-space: nowrap;
     }
-}
-
-// A shorter cap for the wizard's menus, so a wide table's column list stays
-// inside the content-sized dialog.
-.table-import-modal .bs-container .dropdown-menu .inner {
-    max-height: min(15rem, 40vh) !important;
 }
 
 .table-import-section {

@@ -15,7 +15,7 @@ box::use(
   ],
 )
 box::use(
-  app / logic / issue_report[build_report, flush_outbox, upload_report],
+  app / logic / issue_report[build_report, flush_outbox],
   app / logic / urls[PRIVACY],
 )
 
@@ -36,6 +36,9 @@ ui <- function(id) {
   )
 }
 
+# Seconds between retries of reports that could not be sent.
+RETRY_EVERY_S <- 300
+
 #' @export
 server <- function(id) {
   moduleServer(id, function(input, output, session) {
@@ -43,8 +46,15 @@ server <- function(id) {
     pending <- reactiveVal(NULL) # the open report: {id, kind, message}
     shot <- reactiveVal(NULL) # NULL while capturing, "" if none, else data URL
 
-    # Retry reports a previous session could not send, once startup has settled.
-    later(function() tryCatch(flush_outbox(), error = function(e) NULL), 10)
+    # Send reports a previous session could not, once startup has settled, and
+    # retry every few minutes after that, so a report queued offline goes out
+    # once the connection is back rather than at the next start.
+    retry <- function() {
+      if (session$isClosed()) return()
+      tryCatch(flush_outbox(), error = function(e) NULL)
+      later(retry, RETRY_EVERY_S)
+    }
+    later(retry, 10)
 
     observeEvent(input$report_issue, {
       r <- input$report_issue
@@ -54,32 +64,42 @@ server <- function(id) {
       showModal(modalDialog(
         title = if (is_error) "Report this error" else "Contact PhyloTrace support",
         easyClose = FALSE,
+        size = "xl",
+        # .info-modal caps the dialog at the viewport and scrolls the body, keeping
+        # Send in view; .issue-report-modal widens it for the two columns below.
+        class = "info-modal issue-report-modal",
         if (is_error) {
           div(class = "alert alert-danger py-2", r$message)
         },
-        textAreaInput(
-          ns("comment"),
-          if (is_error) "What were you doing when this happened?" else "Your message",
-          width = "100%",
-          rows = 5
-        ),
         div(
-          class = "allow-free-text",
-          textInput(ns("email"), "Your email (optional, for a reply)", width = "100%")
-        ),
-        checkboxInput(ns("include_logs"), "Include recent logs", TRUE),
-        uiOutput(ns("shot_ui")),
-        p(
-          class = "text-muted mb-0 mt-2",
-          style = "font-size:0.8rem;",
-          "Logs and screenshot are sent to Liora Bioinformatics only if you click Send. ",
-          "Logs contain file names and app events but no sequence data; your home folder ",
-          "is masked. The report is used only to investigate your issue and reply to you. ",
-          "If you are offline, it is kept on this computer and sent the next time ",
-          "PhyloTrace starts. How we store and protect your data, and your rights under ",
-          "the GDPR, are described in our ",
-          tags$a(href = PRIVACY, target = "_blank", rel = "noopener noreferrer", "Privacy Policy"),
-          "."
+          class = "row",
+          div(
+            class = "col-md-6",
+            textAreaInput(
+              ns("comment"),
+              if (is_error) "What were you doing when this happened?" else "Your message",
+              width = "100%",
+              rows = 5
+            ),
+            div(
+              class = "allow-free-text",
+              textInput(ns("email"), "Your email (optional, for a reply)", width = "100%")
+            ),
+            checkboxInput(ns("include_logs"), "Include recent logs", TRUE),
+            p(
+              class = "text-muted mb-0",
+              style = "font-size:0.8rem;",
+              "Logs (file names and app events, no sequence data, home folder masked) ",
+              "and the screenshot go to Liora Bioinformatics only when you click Send, ",
+              "solely to handle your request. Offline, the report is sent at next start. ",
+              "Storage, protection and your GDPR rights: see our ",
+              tags$a(
+                href = PRIVACY, target = "_blank", rel = "noopener noreferrer", "Privacy Policy"
+              ),
+              "."
+            )
+          ),
+          div(class = "col-md-6", uiOutput(ns("shot_ui")))
         ),
         footer = tagList(
           modalButton("Cancel"),
@@ -129,8 +149,9 @@ server <- function(id) {
           duration = 10
         )
       } else {
-        # Background upload; a failure stays silent and is retried at next start.
-        upload_report(zip)
+        # Background upload of the outbox, this report included; a failure
+        # stays silent and is retried later.
+        flush_outbox()
       }
       pending(NULL)
     }

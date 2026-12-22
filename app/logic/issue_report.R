@@ -19,7 +19,7 @@ box::use(
 box::use(
   app / logic / app_meta[APP_VERSION],
   app / logic / logging[log_event, logdir, session_log_file],
-  app / logic / urls[REPORT_ENDPOINT],
+  app / logic / urls[REPORT_ENDPOINT, proxy_for],
 )
 
 #' Report endpoint, overridable for testing via `PHYLOTRACE_REPORT_URL`.
@@ -101,7 +101,11 @@ build_report <- function(kind, message = "", comment = "", email = "",
       dir.create(outbox(dir), showWarnings = FALSE, recursive = TRUE)
       out <- file.path(
         outbox(dir),
-        format(Sys.time(), paste0("phylotrace_", kind, "_%Y%m%d_%H%M%S.zip"))
+        # A random tail: two reports in the same second must not overwrite each other.
+        paste0(
+          format(Sys.time(), paste0("phylotrace_", kind, "_%Y%m%d_%H%M%S_")),
+          basename(tempfile("")), ".zip"
+        )
       )
       zip(out, list.files(stage), root = stage, recurse = TRUE)
       out
@@ -113,33 +117,60 @@ build_report <- function(kind, message = "", comment = "", email = "",
   )
 }
 
+#' How an Upload Ended, from the HTTP Status
+#'
+#' `"sent"` on 2xx; `"rejected"` on a 4xx the server would give again, so
+#' retrying cannot help; `"retry"` otherwise (offline, 408, 429, 5xx, or a 3xx:
+#' redirects are not followed, as a proxy or network login page redirecting to
+#' a 200 page would otherwise count as delivered).
+#'
+#' @param status Integer HTTP status, or `NA` when no answer came.
+#' @return `"sent"`, `"rejected"` or `"retry"`.
+#' @export
+upload_outcome <- function(status) {
+  if (is.na(status)) return("retry")
+  if (status >= 200 && status < 300) return("sent")
+  if (status >= 400 && status < 500 && !status %in% c(408, 429)) return("rejected")
+  "retry"
+}
+
 #' Upload a Report in the Background
 #'
 #' Returns at once; the upload runs on the `later` event loop. Never raises and
-#' never notifies the user: on success the zip leaves the outbox, on any failure
-#' it stays there for [flush_outbox()] at the next start.
+#' never notifies the user: on success the zip leaves the outbox; one the server
+#' refuses for good is renamed to `*.zip.rejected` beside it, kept but no longer
+#' retried, so it cannot hold up the reports queued after it; on any other
+#' failure it stays there for [flush_outbox()] at the next start.
 #'
 #' @param path Zip from [build_report()].
-#' @param done Called once with `TRUE` (sent) or `FALSE` (kept for retry).
+#' @param done Called once with `TRUE` (left the outbox: sent or rejected) or
+#'   `FALSE` (kept for retry).
 #' @export
 upload_report <- function(path, done = function(sent) NULL) {
   finished <- FALSE
-  finish <- function(sent) {
+  finish <- function(outcome) {
     if (finished) return()
     finished <<- TRUE
-    if (sent) unlink(path)
+    if (outcome == "sent") unlink(path)
+    if (outcome == "rejected") file.rename(path, paste0(path, ".rejected"))
     log_event(
       "APP",
-      if (sent) "Issue report sent" else "Issue report kept for retry",
+      switch(outcome,
+        sent = "Issue report sent",
+        rejected = "Issue report rejected by the server, kept but not retried",
+        "Issue report kept for retry"
+      ),
       basename(path)
     )
-    tryCatch(done(sent), error = function(e) NULL)
+    tryCatch(done(outcome != "retry"), error = function(e) NULL)
   }
   tryCatch(
     {
       pool <- new_pool()
       h <- new_handle()
-      handle_setopt(h, connecttimeout = 10L, timeout = 60L)
+      handle_setopt(h, connecttimeout = 10L, timeout = 60L, followlocation = FALSE)
+      proxy <- proxy_for(endpoint())
+      if (!is.null(proxy)) handle_setopt(h, proxy = proxy)
       handle_setform(
         h,
         kind = sub("^phylotrace_([a-z]+)_.*", "\\1", basename(path)),
@@ -149,36 +180,57 @@ upload_report <- function(path, done = function(sent) NULL) {
         endpoint(),
         handle = h,
         pool = pool,
-        done = function(res) finish(res$status_code >= 200 && res$status_code < 300),
-        fail = function(msg) finish(FALSE)
+        done = function(res) finish(upload_outcome(res$status_code)),
+        fail = function(msg) finish("retry")
       )
       # Errors inside a later() callback would reach Shiny's event loop.
       pump <- function() {
         tryCatch(
           if (multi_run(timeout = 0, pool = pool)$pending > 0) later(pump, 0.2),
-          error = function(e) finish(FALSE)
+          error = function(e) finish("retry")
         )
       }
       pump()
     },
-    error = function(e) finish(FALSE)
+    error = function(e) finish("retry")
   )
   invisible(NULL)
 }
 
-#' Retry Reports Left in the Outbox
+# Whether a flush is under way, and whether another was asked for meanwhile.
+# Process-wide: every session flushes the same outbox, and two flushes at once
+# would send a report twice.
+.flush <- new.env(parent = emptyenv())
+.flush$busy <- FALSE
+.flush$again <- FALSE
+
+#' Send the Reports in the Outbox
 #'
 #' Uploads queued reports one after another in the background, stopping at the
-#' first failure so an unreachable server is not hammered.
+#' first failure so an unreachable server is not hammered. Asked while a flush
+#' is under way, it runs once more after that one, so a report queued meanwhile
+#' is not left behind.
 #'
 #' @param dir Log directory whose [outbox()] to flush.
+#' @return Invisibly, the number of reports queued (0 when deferred).
 #' @export
 flush_outbox <- function(dir = logdir) {
+  if (.flush$busy) {
+    .flush$again <- TRUE
+    return(invisible(0L))
+  }
+  .flush$busy <- TRUE
   files <- list.files(outbox(dir), "^phylotrace_.*\\.zip$", full.names = TRUE)
-  step <- function(i) {
-    if (i <= length(files)) {
-      upload_report(files[i], function(sent) if (sent) step(i + 1))
+  end <- function() {
+    .flush$busy <- FALSE
+    if (.flush$again) {
+      .flush$again <- FALSE
+      flush_outbox(dir)
     }
+  }
+  step <- function(i) {
+    if (i > length(files)) return(end())
+    upload_report(files[i], function(sent) if (sent) step(i + 1) else end())
   }
   step(1)
   invisible(length(files))

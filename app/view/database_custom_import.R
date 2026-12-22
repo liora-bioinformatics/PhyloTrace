@@ -10,7 +10,7 @@ box::use(
   rlang[`%||%`],
   shiny,
   shinyjs[hidden, html, toggle, toggleState],
-  shinyWidgets[pickerInput],
+  shinyWidgets[pickerInput, pickerOptions],
   stats[setNames],
   utils[head],
 )
@@ -29,6 +29,11 @@ box::use(
 # Bootstrap's modal focus trap pulls focus back from anything outside it, which
 # scrolled the dialog to its first control whenever a menu opened.
 .MENU_CONTAINER <- "#shiny-modal"
+
+# Entries the step-1 menus (sheet, key column) show before scrolling, so a wide
+# table's column list stays inside the content-sized dialog. main.scss also caps
+# the wizard's menus at 40vh, for screens too short for even that.
+.MENU_ROWS <- 6L
 
 # Isolate names listed inline before the rest is summarised as "and N more".
 .LIST_MAX <- 8L
@@ -259,7 +264,7 @@ server <- function(
                   choices = r$sheets,
                   selected = r$sheet,
                   width = "fit",
-                  options = list(container = .MENU_CONTAINER)
+                  options = list(container = .MENU_CONTAINER, size = .MENU_ROWS)
                 )
               )
             },
@@ -272,9 +277,13 @@ server <- function(
                 choices = names(r$data),
                 selected = a$key,
                 width = "fit",
-                options = list(
+                # pickerOptions(), not list(): it turns liveSearch into the
+                # data-live-search attribute bootstrap-select reads.
+                options = pickerOptions(
                   container = .MENU_CONTAINER,
-                  liveSearch = ncol(r$data) > 10L
+                  size = .MENU_ROWS,
+                  liveSearch = ncol(r$data) > 10L,
+                  liveSearchPlaceholder = "Search columns ..."
                 )
               )
             )
