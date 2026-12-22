@@ -212,6 +212,25 @@ html:has(.pt-splash) {
     --bs-btn-disabled-opacity: 0.3;
 }
 
+// Press feedback: a held button sinks by a pixel, so a click shows it landed
+// the instant it does, before the server answers. Bootstrap's colour
+// transitions are restated with the transform added. Not under reduced
+// motion, where Bootstrap drops its own transitions too.
+@media (prefers-reduced-motion: no-preference) {
+    .btn {
+        transition:
+            color 0.15s ease-in-out,
+            background-color 0.15s ease-in-out,
+            border-color 0.15s ease-in-out,
+            box-shadow 0.15s ease-in-out,
+            transform 0.1s ease-out;
+    }
+
+    .btn:not(:disabled, .disabled):active {
+        transform: translateY(1px);
+    }
+}
+
 // shinyjs disables a downloadButton (an <a>) with a bare `disabled` attribute,
 // which Bootstrap only styles and blocks on real <button>s.
 a.btn[disabled] {
@@ -234,6 +253,7 @@ a.btn[disabled] {
     line-height: 1;
     color: inherit;
     opacity: 0.75;
+    transition: opacity 0.15s ease;
 }
 
 .tooltip-bttn .btn:hover {
@@ -289,6 +309,10 @@ a.btn[disabled] {
     min-width: 22px;
     min-height: 22px;
     margin: -6px -4px -6px -2px;
+    transition:
+        opacity 0.12s ease,
+        color 0.12s ease,
+        background-color 0.12s ease;
 }
 
 .viz-tab-close:hover {
@@ -1735,7 +1759,8 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     opacity: 0.3;
 }
 
-.accordion .accordion-button:not(.collapsed):focus {
+// Mouse focus only: keyboard focus keeps Bootstrap's ring.
+.accordion .accordion-button:not(.collapsed):focus:not(:focus-visible) {
     box-shadow: unset !important;
 }
 
@@ -1766,6 +1791,13 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     border-radius: var(--bs-border-radius, 0.375rem);
     background-color: var(--bs-tertiary-bg);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    transition: box-shadow 0.18s ease;
+}
+
+// The thumbnail reopens its plot: it answers the pointer like the plot type
+// tiles do (.viz-type-tile-preview).
+.ad-plot-box:has(.ad-plot-thumb-wrap:hover) {
+    box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.18);
 }
 
 [data-bs-theme="dark"] {
@@ -1829,6 +1861,11 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     width: 100%;
     height: 100%;
     object-fit: cover;
+    transition: transform 0.3s ease;
+}
+
+.ad-plot-thumb-wrap:hover .ad-plot-thumb {
+    transform: scale(1.03);
 }
 
 // A plain div, not the img the rule above was written for: it has to centre
@@ -1909,7 +1946,7 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     height: 47px;
 }
 
-.accordion-button:focus {
+.accordion-button:focus:not(:focus-visible) {
     box-shadow: none !important;
 }
 
@@ -8031,6 +8068,14 @@ table.dataTable.overview-table thead>tr>th,
     padding-block: 0.8rem;
     font-size: 1.05rem;
     font-weight: 600;
+
+    >:last-child {
+        transition: transform 0.18s ease;
+    }
+
+    &:not(:disabled):hover>:last-child {
+        transform: translateX(3px);
+    }
 }
 
 // Shown by app/js/delayed-busy.js only once a card update runs past a short
@@ -8145,6 +8190,14 @@ table.dataTable.overview-table thead>tr>th,
 @media (prefers-reduced-motion: reduce) {
     .landing-db_body>* {
         animation: none;
+    }
+
+    .landing-db_load>:last-child,
+    .ad-plot-box,
+    .ad-plot-thumb,
+    .viz-tab-close,
+    .tooltip-bttn .btn {
+        transition: none;
     }
 }
 
