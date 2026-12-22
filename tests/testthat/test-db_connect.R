@@ -2,8 +2,12 @@
 # lower it for a bounded stretch of work.
 
 box::use(
-  DBI[dbDisconnect, dbGetQuery],
-  testthat[expect_error, expect_false, expect_identical, expect_true, test_that],
+  DBI[dbConnect, dbDisconnect, dbExecute, dbGetQuery],
+  RSQLite[SQLite],
+  testthat[
+    expect_error, expect_false, expect_identical, expect_silent, expect_true,
+    test_that
+  ],
   withr[local_options, local_tempdir],
 )
 box::use(
@@ -52,4 +56,30 @@ test_that("create = TRUE is how a caller that builds a database opts in", {
   dbDisconnect(con)
 
   expect_true(file.exists(path))
+})
+
+test_that("connect sets the synchronous mode RSQLite would, after the wait", {
+  path <- file.path(local_tempdir(), "db.db")
+  sync <- function(...) {
+    con <- db_connect$connect(path, ..., create = TRUE)
+    on.exit(dbDisconnect(con))
+    dbGetQuery(con, "PRAGMA synchronous")[[1]]
+  }
+  expect_identical(sync(), 0L)
+  expect_identical(sync(synchronous = NULL), 2L)
+})
+
+test_that("connecting while another writer holds the lock does not warn (PB-68)", {
+  path <- file.path(local_tempdir(), "db.db")
+  writer <- dbConnect(SQLite(), path)
+  on.exit(dbDisconnect(writer))
+  dbExecute(writer, "CREATE TABLE t (x)")
+  dbExecute(writer, "BEGIN EXCLUSIVE")
+  dbExecute(writer, "INSERT INTO t VALUES (1)")
+  local_options(phylotrace.busy_timeout = 50L)
+
+  # RSQLite used to warn "Couldn't set synchronous mode: database is locked"
+  # here, once per connection, for the length of a typing run.
+  expect_silent(con <- db_connect$connect(path))
+  dbDisconnect(con)
 })

@@ -3008,6 +3008,8 @@ $session-new-tint: 20%;
     flex-direction: column;
     flex: 1 1 auto;
     min-height: 0;
+    // Anchors the results table's "Current genome" button (.pt-follow-btn).
+    position: relative;
 
     // DTOutput's own container — the scrollport the sticky header pins against.
     >.datatables {
@@ -3379,6 +3381,54 @@ table.dataTable thead>tr>th.sorting {
     text-overflow: ellipsis;
     white-space: nowrap;
     vertical-align: bottom;
+}
+
+// Page controls of a long genome table (paging_options() in typing.R), pinned
+// under the rows like the header is pinned above them. The negative offset
+// covers the scrollport's bottom padding, which rows would show through.
+.typing-scrollpane .pt-table-pager {
+    position: sticky;
+    bottom: -1rem;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.5rem 0 1rem;
+    background-color: var(--bs-body-bg);
+    box-shadow: 0 -2px 0 var(--bs-border-color);
+
+    .dataTables_info {
+        padding-top: 0;
+    }
+
+    .pagination {
+        margin: 0;
+    }
+}
+
+// The genome being typed (follow mode, typing.R's follow_script).
+.typing-scrollpane tr.pt-current-row > td {
+    box-shadow: inset 0 0 0 9999px var(--bs-primary-bg-subtle) !important;
+}
+
+.typing-scrollpane tr.pt-current-row > td:first-child {
+    border-left: 3px solid var(--bs-primary);
+}
+
+// Shown once the user scrolls or pages away from the genome being typed; a
+// click brings it back into view and resumes following.
+.pt-follow-btn {
+    position: absolute;
+    left: 50%;
+    bottom: 1.5rem;
+    transform: translateX(-50%);
+    z-index: 20;
+}
+
+// Clear of the page controls when the table has them.
+.typing-scrollpane:has(.pt-table-pager) > .pt-follow-btn {
+    bottom: 6rem;
 }
 
 // Add Isolates sidebar: the typing pipeline's four steps (genome input, then
