@@ -10,7 +10,7 @@ box::use(
   rlang[`%||%`],
   shiny,
   shinyjs[hidden, html, toggle, toggleState],
-  shinyWidgets[pickerInput],
+  shinyWidgets[pickerInput, virtualSelectInput],
   stats[setNames],
   utils[head],
 )
@@ -29,6 +29,12 @@ box::use(
 # Bootstrap's modal focus trap pulls focus back from anything outside it, which
 # scrolled the dialog to its first control whenever a menu opened.
 .MENU_CONTAINER <- "#shiny-modal"
+
+# Step-1 menus (sheet, key column): rows shown before the list scrolls, so a
+# wide table's column list stays inside the content-sized dialog, and the
+# toggle's width (virtual-select sizes its dropbox to the toggle).
+.MENU_ROWS <- 6L
+.MENU_WIDTH <- "16rem"
 
 # Isolate names listed inline before the rest is summarised as "and N more".
 .LIST_MAX <- 8L
@@ -253,29 +259,32 @@ server <- function(
               shiny$div(
                 class = "table-import-pick",
                 shiny$span(class = "text-muted", "Sheet"),
-                pickerInput(
+                virtualSelectInput(
                   ns("sheet"),
                   label = NULL,
                   choices = r$sheets,
                   selected = r$sheet,
-                  width = "fit",
-                  options = list(container = .MENU_CONTAINER)
+                  optionsCount = .MENU_ROWS,
+                  hideClearButton = TRUE,
+                  dropboxWrapper = .MENU_CONTAINER,
+                  width = .MENU_WIDTH
                 )
               )
             },
             shiny$div(
               class = "table-import-pick",
               shiny$span(class = "text-muted", "Match isolates on"),
-              pickerInput(
+              virtualSelectInput(
                 ns("key"),
                 label = NULL,
                 choices = names(r$data),
                 selected = a$key,
-                width = "fit",
-                options = list(
-                  container = .MENU_CONTAINER,
-                  liveSearch = ncol(r$data) > 10L
-                )
+                search = ncol(r$data) > 10L,
+                searchPlaceholderText = "Search columns ...",
+                optionsCount = .MENU_ROWS,
+                hideClearButton = TRUE,
+                dropboxWrapper = .MENU_CONTAINER,
+                width = .MENU_WIDTH
               )
             )
           ),

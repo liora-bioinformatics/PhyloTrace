@@ -6759,12 +6759,6 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// A shorter cap for the wizard's menus, so a wide table's column list stays
-// inside the content-sized dialog.
-.table-import-modal .bs-container .dropdown-menu .inner {
-    max-height: min(15rem, 40vh) !important;
-}
-
 .table-import-section {
     margin: 1rem 0 0.6rem;
     font-weight: 600;
