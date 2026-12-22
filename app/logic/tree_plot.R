@@ -866,6 +866,14 @@ tree_branch_format <- function(x, digits) {
 #' row into those units. The connector joining a node to its children sits at
 #' `conn_at` along the axis and spans `conn_lo`..`conn_hi` across it.
 #'
+#' `at` is where the line actually passes the branch's midpoint, and `slope`
+#' its rise there in `across` units per millimetre: the child's row and level
+#' on a rectangular tree, but halfway up a slanted branch and wherever the curve
+#' has got to on an ellipse or roundrect one (`.branch_anchor()`). Labels and
+#' truncation marks sit on that point, not on the child's row. `line_slope` is
+#' the slope of the whole line where it is straight (slanted only), and
+#' `conn_of` each row's parent's connector, the one its own branch leaves from.
+#'
 #' @param tree_data Data frame. `ggtree()`'s plot data.
 #' @param opts List. Resolved tree options (`layout`, `row_mm`).
 #' @param span_x Numeric. The tree's x span, in tree units.
@@ -896,6 +904,7 @@ tree_branch_geometry <- function(
   across <- tree_data$y * per_row
   geom <- list(
     across = across,
+    at = across,
     across_per_row = per_row,
     radial = radial,
     conn_at = numeric(0),
@@ -921,15 +930,98 @@ tree_branch_geometry <- function(
   geom$from <- pmin(pos, pos[parent])
   geom$to <- pmax(pos, pos[parent])
 
+  # A slanted tree runs each branch straight from its parent: no connectors.
   child <- which(tree_data$node != tree_data$parent)
-  if (length(child)) {
+  if (length(child) && !identical(opts$layout, "slanted")) {
     lo <- tapply(across[child], tree_data$parent[child], min)
     hi <- tapply(across[child], tree_data$parent[child], max)
     geom$conn_at <- unname(pos[match(as.numeric(names(lo)), tree_data$node)])
     geom$conn_lo <- unname(as.numeric(lo))
     geom$conn_hi <- unname(as.numeric(hi))
+    geom$conn_of <- match(tree_data$parent, as.numeric(names(lo)))
+  }
+  if (!radial) {
+    at <- .branch_anchor(opts$layout, pos, across, parent)
+    geom$at <- at$across
+    geom$slope <- at$slope
+    if (identical(opts$layout, "slanted")) {
+      geom$line_slope <- at$slope
+    }
   }
   geom
+}
+
+#' Where a linear branch's line passes its midpoint
+#'
+#' A rectangular branch runs level along its child's row. A slanted one runs
+#' straight from its parent, so its midpoint is halfway up too. Ellipse and
+#' roundrect branches are grid's square `curveGrob()`s, as ggtree's
+#' `StatTreeEllipse` sets them up: a curve off the parent as wide as the smaller
+#' of the branch's two legs, then level along the child's row. A truncated
+#' branch is drawn short, so its midpoint usually lies on that curve, well off
+#' the child's row; there the curve is sampled.
+#'
+#' @param layout Character. Tree layout.
+#' @param pos,across Numeric millimetres along and across, per row.
+#' @param parent Integer row of each row's parent.
+#' @return List of `across` at the midpoint and `slope` there (across per mm).
+.branch_anchor <- function(layout, pos, across, parent) {
+  layout <- layout %||% "rectangular"
+  slope <- numeric(length(pos))
+  dx <- pos - pos[parent]
+  dy <- across - across[parent]
+  ok <- is.finite(dx) & is.finite(dy) & dx > 0
+  if (identical(layout, "slanted")) {
+    slope[ok] <- dy[ok] / dx[ok]
+    across[ok] <- across[ok] - dy[ok] / 2
+  } else if (layout %in% c("ellipse", "roundrect")) {
+    # The curve spans min(dx, |dy|) from the parent; past that it is level.
+    for (i in which(ok & abs(dy) > dx / 2)) {
+      descends <- dy[i] < 0
+      pt <- .curve_point(
+        pos[parent[i]], across[parent[i]], pos[i], across[i],
+        curvature = (if (descends) 1 else -1) * (if (layout == "ellipse") 0.5 else 1),
+        angle = if (layout == "roundrect") 90 else if (descends) 20 else 160
+      )
+      if (!is.null(pt)) {
+        across[i] <- pt$y
+        slope[i] <- pt$slope
+      }
+    }
+  }
+  list(across = across, slope = slope)
+}
+
+# A point on a ggtree curve branch at its midpoint along x, with the slope
+# there, all in millimetres. grid draws the curve, so grid is asked for it, on
+# an off-screen device that leaves whichever one is current alone.
+# ponytail: one grob per curved branch; only branches whose midpoint is still
+# on the curve get here, so a few hundred at most.
+.curve_point <- function(x0, y0, x1, y1, curvature, angle) {
+  old <- grDevices::dev.cur()
+  grDevices::pdf(NULL)
+  on.exit({
+    grDevices::dev.off()
+    if (old > 1) grDevices::dev.set(old)
+  })
+  g <- grid::curveGrob(
+    x0, y0, x1, y1,
+    default.units = "mm", curvature = curvature, angle = angle, ncp = 1,
+    square = TRUE, squareShape = 1, inflect = FALSE, open = TRUE, shape = 0.5
+  )
+  sets <- unlist(grid::grobCoords(g, closed = FALSE), recursive = FALSE)
+  x <- unlist(lapply(sets, `[[`, "x")) * 25.4
+  y <- unlist(lapply(sets, `[[`, "y")) * 25.4
+  keep <- !duplicated(x)
+  if (sum(keep) < 2) {
+    return(NULL)
+  }
+  x <- x[keep]
+  y <- y[keep]
+  mid <- (x0 + x1) / 2
+  h <- (x1 - x0) / 20
+  at <- stats::approx(x, y, xout = c(mid - h, mid, mid + h), rule = 2)$y
+  list(y = at[2], slope = (at[3] - at[1]) / (2 * h))
 }
 
 #' Place the branch labels that can be read
@@ -944,6 +1036,11 @@ tree_branch_geometry <- function(
 #' when the one above is taken. On a disc the text turns with its branch and
 #' flips to stay upright, so both sides of the branch are held for it.
 #'
+#' A branch that rises through its midpoint (`geom$slope`: slanted, or still on
+#' an ellipse's curve) gets its label turned to run along it, lifted off it
+#' square to the line; the box tested is what that turned label covers, and
+#' other branches are tested along their own slope rather than as level runs.
+#'
 #' @param len Numeric distances; NA or non-positive ones are not candidates.
 #' @param geom List from `tree_branch_geometry()`.
 #' @param need Numeric millimetres of branch each label needs.
@@ -953,8 +1050,12 @@ tree_branch_geometry <- function(
 #' @param lift Numeric per candidate: extra clearance off the line, in `across`
 #'   units (a truncation mark's strokes).
 #' @param max_labels Integer bound on how many are placed.
-#' @return Data frame of `i` (position in `len`) and `side` (1 above, -1 below),
-#'   in placement order.
+#' @return Data frame of `i` (position in `len`), `side` (1 above, -1 below)
+#'   and `offset`, in placement order. `offset` is how far off the line the
+#'   label is anchored: on a linear tree in millimetres square to it, signed,
+#'   to the edge facing it (drawn with `BRANCH_VJUST`); on a disc in radians,
+#'   to the text's centre (drawn centred, since a turned label's own "up" need
+#'   not point away from its branch).
 #' @export
 tree_branch_keep <- function(
   len,
@@ -966,7 +1067,7 @@ tree_branch_keep <- function(
   lift = 0,
   max_labels = BRANCH_LABEL_MAX
 ) {
-  none <- data.frame(i = integer(0), side = numeric(0))
+  none <- data.frame(i = integer(0), side = numeric(0), offset = numeric(0))
   n <- length(len)
   if (!n || is.null(geom) || !isTRUE(is.finite(height) && height > 0)) {
     return(none)
@@ -977,9 +1078,12 @@ tree_branch_keep <- function(
   from <- geom$from
   to <- geom$to
   across <- geom$across
+  at <- geom$at %||% across
+  slope <- rep_len(geom$slope %||% 0, length(across))
+  tilt <- rep_len(geom$line_slope %||% 0, length(across))
   candidates <- which(
     is.finite(len) & len > 0 & is.finite(from) & is.finite(to) &
-      is.finite(across) & is.finite(need) & to - from >= need
+      is.finite(at) & is.finite(need) & to - from >= need
   )
   if (!length(candidates)) {
     return(none)
@@ -988,30 +1092,60 @@ tree_branch_keep <- function(
   mid <- (from + to) / 2
   half_text <- need / BRANCH_LABEL_PAD / 2
   gap <- -BRANCH_VJUST * height
-  box_across <- function(i, side) {
-    if (isTRUE(geom$radial)) {
+  radial <- isTRUE(geom$radial)
+  # Where the label is anchored, off its line (see @return).
+  offset <- function(i, side) {
+    if (radial) {
+      lift[i] + (gap + height / 2) / max(mid[i], height)
+    } else {
+      side * lift[i]
+    }
+  }
+  # The box a label covers: `a` along the axis, `b` across it. On a linear tree
+  # the text runs along its line, its centre square off it, and the box is what
+  # that turned text covers.
+  box_of <- function(i, side) {
+    if (radial) {
       # Across a disc is an angle, and a millimetre is worth more of one nearer
       # the centre, so the box is measured at its inner end, where it is widest.
       reach <- (gap + height) / max(mid[i] - half_text[i], height) + lift[i]
-      across[i] + c(-1, 1) * reach
-    } else if (side > 0) {
-      across[i] + lift[i] + c(gap, gap + height)
-    } else {
-      across[i] - lift[i] - c(gap + height, gap)
+      return(list(
+        a = mid[i] + c(-1, 1) * half_text[i],
+        b = at[i] + c(-1, 1) * reach
+      ))
     }
+    k <- 1 / sqrt(1 + slope[i]^2)
+    off <- side * (lift[i] + gap + height / 2)
+    reach_a <- k * (half_text[i] + abs(slope[i]) * height / 2)
+    reach_b <- k * (abs(slope[i]) * half_text[i] + height / 2)
+    list(
+      a = mid[i] - slope[i] * k * off + c(-1, 1) * reach_a,
+      b = at[i] + k * off + c(-1, 1) * reach_b
+    )
   }
 
   placed <- integer(0)
   sides <- numeric(0)
+  offsets <- numeric(0)
   box <- list(a0 = numeric(0), a1 = numeric(0), b0 = numeric(0), b1 = numeric(0))
   free <- function(i, a, b) {
-    lines <- from < a[2] & to > a[1] & across > b[1] & across < b[2]
+    # Each line across the stretch of it under the box: level along its child's
+    # row, or straight from its parent on a slanted tree.
+    lo <- across + tilt * (pmax(from, a[1]) - to)
+    hi <- across + tilt * (pmin(to, a[2]) - to)
+    lines <- from < a[2] & to > a[1] & pmin(lo, hi) < b[2] & pmax(lo, hi) > b[1]
     lines[i] <- FALSE
     if (any(lines, na.rm = TRUE)) {
       return(FALSE)
     }
     connectors <- geom$conn_at > a[1] & geom$conn_at < a[2] &
       geom$conn_hi > b[1] & geom$conn_lo < b[2]
+    # Its own branch leaves that one: on a rectangular tree it never reaches the
+    # label, and on a curved one it stands in for the very curve it sits on.
+    own <- geom$conn_of[i]
+    if (isTRUE(own <= length(connectors))) {
+      connectors[own] <- FALSE
+    }
     if (any(connectors, na.rm = TRUE)) {
       return(FALSE)
     }
@@ -1019,13 +1153,15 @@ tree_branch_keep <- function(
   }
 
   for (i in candidates[order(priority[candidates], decreasing = TRUE)]) {
-    a <- mid[i] + c(-1, 1) * half_text[i]
-    slots <- if (isTRUE(below[i]) && !isTRUE(geom$radial)) c(1, -1) else 1
+    slots <- if (isTRUE(below[i]) && !radial) c(1, -1) else 1
     for (side in slots) {
-      b <- box_across(i, side)
+      bx <- box_of(i, side)
+      a <- bx$a
+      b <- bx$b
       if (free(i, a, b)) {
         placed <- c(placed, i)
         sides <- c(sides, side)
+        offsets <- c(offsets, offset(i, side))
         box <- list(
           a0 = c(box$a0, a[1]),
           a1 = c(box$a1, a[2]),
@@ -1039,7 +1175,7 @@ tree_branch_keep <- function(
       break
     }
   }
-  data.frame(i = placed, side = sides)
+  data.frame(i = placed, side = sides, offset = offsets)
 }
 
 # --- Branch lengths as drawn -------------------------------------------------
@@ -1354,6 +1490,17 @@ tree_open_centre <- function(tip_x) {
     BREAK_RISE_MM * scale / row_mm,
     max(BREAK_RISE_ROWS, BREAK_RISE_MIN_MM * scale / row_mm)
   )
+}
+
+# The same rise in millimetres. On a disc a row is an angle, worth less the
+# nearer the centre, so the rise is set there in millimetres at the mark's own
+# radius; set in rows, the strokes shrank to nothing on the inner branches.
+.break_rise_mm <- function(opts) {
+  row_mm <- opts$row_mm
+  if (!isTRUE(is.finite(row_mm) && row_mm > 0)) {
+    row_mm <- 25.4 * TIP_ROW_IN
+  }
+  .break_rise_rows(opts) * row_mm
 }
 
 # Inches of branch a truncated branch needs for its mark and its value: the
@@ -5502,7 +5649,12 @@ tree_branch_layer <- function(opts, tree_data, span_x, span_in, geom = NULL) {
 
   size <- .branch_label_size(opts)
   text <- tree_branch_format(len, tree_branch_digits(len))
-  rise <- .break_rise_rows(opts)
+  # Clear of the mark's strokes: millimetres square to a linear branch, the
+  # angle they make at the label's radius on a disc.
+  rise <- .break_rise_mm(opts)
+  if (isTRUE(geom$radial)) {
+    rise <- rise / pmax((geom$from + geom$to) / 2, size)
+  }
   placed <- tree_branch_keep(
     if (isTRUE(opts$branch_show)) len else replace(len, !broken, NA_real_),
     geom,
@@ -5510,25 +5662,34 @@ tree_branch_layer <- function(opts, tree_data, span_x, span_in, geom = NULL) {
     height = size,
     priority = len + ifelse(broken, max(len, na.rm = TRUE) + 1, 0),
     below = broken,
-    lift = ifelse(broken, rise * geom$across_per_row, 0)
+    lift = ifelse(broken, rise, 0)
   )
   if (!nrow(placed)) {
     return(NULL)
   }
 
   i <- placed$i
-  labels <- data.frame(
-    x = tree_data$branch[i],
-    y = tree_data$y[i] + ifelse(broken[i], placed$side * rise, 0),
-    label = text[i],
-    vjust = ifelse(placed$side > 0, BRANCH_VJUST, 1 - BRANCH_VJUST),
-    angle = 0,
-    stringsAsFactors = FALSE
-  )
+  per_row <- geom$across_per_row
   if (isTRUE(geom$radial)) {
     deg <- (geom$across[i] * 180 / pi) %% 360
-    labels$angle <- ifelse(deg > 90 & deg < 270, deg + 180, deg)
+    labels <- data.frame(
+      x = tree_data$branch[i],
+      y = (geom$at[i] + placed$offset) / per_row,
+      vjust = 0.5,
+      angle = ifelse(deg > 90 & deg < 270, deg + 180, deg)
+    )
+  } else {
+    # Along the line where it passes the midpoint, lifted square off it.
+    slope <- geom$slope[i] %||% 0
+    k <- 1 / sqrt(1 + slope^2)
+    labels <- data.frame(
+      x = tree_data$branch[i] - placed$offset * slope * k * span_x / (25.4 * span_in),
+      y = (geom$at[i] + placed$offset * k) / per_row,
+      vjust = ifelse(placed$side > 0, BRANCH_VJUST, 1 - BRANCH_VJUST),
+      angle = atan(slope) * 180 / pi
+    )
   }
+  labels$label <- text[i]
 
   geom_text(
     data = labels,
@@ -5557,8 +5718,9 @@ tree_branch_layer <- function(opts, tree_data, span_x, span_in, geom = NULL) {
 #'   `broken` column.
 #' @param span_x Numeric. The tree's x span, in tree units.
 #' @param span_in Numeric. Inches that span is drawn across.
+#' @param geom List from `tree_branch_geometry()`; built from the rest if NULL.
 #' @return A list of ggplot2 layers, or NULL when no branch is truncated.
-tree_branch_break_layers <- function(opts, tree_data, span_x, span_in) {
+tree_branch_break_layers <- function(opts, tree_data, span_x, span_in, geom = NULL) {
   rows <- which(.branch_broken(tree_data))
   if (!length(rows)) {
     return(NULL)
@@ -5568,21 +5730,45 @@ tree_branch_break_layers <- function(opts, tree_data, span_x, span_in) {
   }
 
   scale <- .scale_of(opts)
-  # Half the gap, in x units through the inches the tree's span is drawn across.
-  half_gap <- BREAK_HALF_GAP_MM * scale / 25.4 * span_x / span_in
-  rise <- .break_rise_rows(opts)
+  half_gap <- BREAK_HALF_GAP_MM * scale
 
   x <- tree_data$branch[rows]
   y <- tree_data$y[rows]
-  # A slanted branch runs straight from its parent, so its midpoint is halfway
-  # up as well as along. Every other layout has reached the child's row there.
-  if (identical(opts$layout, "slanted")) {
-    y <- (y + tree_data$y[match(tree_data$parent[rows], tree_data$node)]) / 2
+  # The mark is set on the line where it passes the midpoint, which is off the
+  # child's row on a slanted or curved branch (`tree_branch_geometry()`), and is
+  # built in that line's own frame: the gap cut along it, the strokes standing
+  # across it. Level, that is the plain "//"; a cut made level on a steep line
+  # would leave the line showing through it, and strokes leaning the same way as
+  # the line would vanish into it. Millimetres per x unit and per row; on a
+  # disc a row is an arc, as long as the mark's radius makes it, and the mark
+  # is level.
+  mm_x <- 25.4 * span_in / span_x
+  s <- 0
+  geom <- geom %||% tree_branch_geometry(tree_data, opts, span_x, span_in)
+  if (is.null(geom)) {
+    return(NULL)
   }
+  mm_y <- geom$across_per_row
+  if (isTRUE(geom$radial)) {
+    mm_y <- mm_y * pmax((geom$from[rows] + geom$to[rows]) / 2, 1e-6)
+  } else {
+    y <- geom$at[rows] / mm_y
+    s <- geom$slope[rows] %||% 0
+  }
+  k <- 1 / sqrt(1 + s^2)
+  # Unit steps along the line and across it, in data units per millimetre.
+  ux <- k / mm_x
+  uy <- s * k / mm_y
+  nx <- -s * k / mm_x
+  ny <- k / mm_y
+  rise_mm <- .break_rise_mm(opts)
 
   branch_lw <- (opts$branch_width %||% tree_branch_width(sum(tree_data$isTip))) *
     scale
-  centres <- c(x - half_gap, x + half_gap)
+  end_x <- c(x - half_gap * ux, x + half_gap * ux)
+  end_y <- c(y - half_gap * uy, y + half_gap * uy)
+  stroke_x <- rep(rise_mm * nx + half_gap * BREAK_LEAN * ux, length.out = length(x))
+  stroke_y <- rep(rise_mm * ny + half_gap * BREAK_LEAN * uy, length.out = length(x))
 
   segments <- function(d, colour, linewidth) {
     geom_segment(
@@ -5601,16 +5787,21 @@ tree_branch_break_layers <- function(opts, tree_data, span_x, span_in) {
 
   list(
     segments(
-      data.frame(x = x - half_gap, xend = x + half_gap, y = y, yend = y),
+      data.frame(
+        x = x - half_gap * ux,
+        xend = x + half_gap * ux,
+        y = y - half_gap * uy,
+        yend = y + half_gap * uy
+      ),
       opts$bg %||% "#ffffff",
       branch_lw * BREAK_MASK_WIDTH
     ),
     segments(
       data.frame(
-        x = centres - half_gap * BREAK_LEAN,
-        xend = centres + half_gap * BREAK_LEAN,
-        y = rep(y, 2) - rise,
-        yend = rep(y, 2) + rise
+        x = end_x - stroke_x,
+        xend = end_x + stroke_x,
+        y = end_y - stroke_y,
+        yend = end_y + stroke_y
       ),
       opts$line_color %||% "#000000",
       max(branch_lw, BREAK_STROKE_MIN * scale)
@@ -6699,6 +6890,17 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   # wider canvas, so they do not come out of it.
   span_in <- tree_budget_in(opts) * (1 - .tiplab_budget_frac(opts, md)) *
     tree_span / (tree_span + open_centre)
+  # One drawn geometry for the truncation marks and every branch label.
+  branch_geom <- tree_branch_geometry(
+    tree_data,
+    opts,
+    tree_span,
+    span_in,
+    x_limit = inward_xlim[1],
+    y_limit = if (circular) {
+      .radial_y_limit(sum(tree_data$isTip), open_angle)
+    }
+  )
 
   # The tip-label nudge, in x-axis units: a physical gap (mm) becomes data
   # units through how many inches the tree's own span is drawn across. The
@@ -6735,23 +6937,8 @@ build_tree_ggtree <- function(tree, metadata, opts) {
         new_scale_color()
       )
     },
-    tree_branch_break_layers(opts, tree_data, tree_span, span_in),
-    list(tree_branch_layer(
-      opts,
-      tree_data,
-      tree_span,
-      span_in,
-      tree_branch_geometry(
-        tree_data,
-        opts,
-        tree_span,
-        span_in,
-        x_limit = inward_xlim[1],
-        y_limit = if (circular) {
-          .radial_y_limit(sum(tree_data$isTip), open_angle)
-        }
-      )
-    )),
+    tree_branch_break_layers(opts, tree_data, tree_span, span_in, branch_geom),
+    list(tree_branch_layer(opts, tree_data, tree_span, span_in, branch_geom)),
     list(tree_tippoint_layer(opts, pt_l, shp_l)),
     if (!is.null(pt_l)) {
       list(
