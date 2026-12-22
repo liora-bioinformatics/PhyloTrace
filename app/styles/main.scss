@@ -214,8 +214,10 @@ html:has(.pt-splash) {
 
 // Press feedback: a held button sinks by a pixel, so a click shows it landed
 // the instant it does, before the server answers. Bootstrap's colour
-// transitions are restated with the transform added. Not under reduced
-// motion, where Bootstrap drops its own transitions too.
+// transitions are restated with the shift added. The shift uses `translate`,
+// not `transform`, so it composes with buttons that position themselves by
+// transform (the typing page's centred follow pill) instead of replacing it.
+// Not under reduced motion, where Bootstrap drops its own transitions too.
 @media (prefers-reduced-motion: no-preference) {
     .btn {
         transition:
@@ -223,11 +225,11 @@ html:has(.pt-splash) {
             background-color 0.15s ease-in-out,
             border-color 0.15s ease-in-out,
             box-shadow 0.15s ease-in-out,
-            transform 0.1s ease-out;
+            translate 0.1s ease-out;
     }
 
     .btn:not(:disabled, .disabled):active {
-        transform: translateY(1px);
+        translate: 0 1px;
     }
 }
 
