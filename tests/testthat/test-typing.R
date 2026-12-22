@@ -857,7 +857,10 @@ test_that("a typed genome whose assembly is already stored is reported, not bloc
     Typing$files <- renamed
     Typing$strains <- "A_RENAMED"
     session$setInputs(start = 1)
-    for (i in 1:5) session$elapse(50)
+    # The check hashes in a background process: let it finish, then let the
+    # next poll read its result.
+    chk$job$proc$wait(60000)
+    session$elapse(1000)
 
     # Typed, because the name is free.
     expect_identical(Typing$queued_strains, "A_RENAMED")
@@ -867,6 +870,30 @@ test_that("a typed genome whose assembly is already stored is reported, not bloc
     row <- Typing$dup_report[Typing$dup_report$strain == "A_RENAMED", ]
     expect_identical(nrow(row), 1L)
     expect_identical(row$other, "A")
+  })
+})
+
+test_that("Terminate during the genome check stops its background process", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.db")
+  build_db(path, default_local())
+
+  genome <- file.path(dir, "NEW.fna")
+  writeLines(c(">NEW_contig1", "ATGCATGCATGCATGCATGC"), genome)
+
+  testServer(typing$server, args = list(db_path = reactive(path)), {
+    Typing$files <- genome
+    Typing$strains <- "NEW"
+    session$setInputs(start = 1)
+    expect_identical(Typing$status, "checking")
+    job <- chk$job
+
+    session$setInputs(terminate = 1)
+
+    expect_identical(Typing$status, "idle")
+    expect_null(chk$job)
+    expect_false(job$proc$is_alive())
+    expect_false(any(file.exists(c(job$files, job$out, job$stderr))))
   })
 })
 

@@ -119,10 +119,11 @@ box::use(
     logic /
     genome_hash[
       classify_with_digest,
-      genome_digests,
       genome_hash_map,
       genome_hash_row,
-      resolve_hash_workers,
+      read_genome_check,
+      start_genome_check,
+      stop_genome_check,
       store_genome_hash,
     ],
   app / view / file_dialog,
@@ -136,12 +137,9 @@ genome_pattern <- "\\.(fasta|fa|fna)$"
 # stays at 0% while the status line reads "Checking genomes ...".
 check_progress_min <- 10L
 
-# Below this many typeable genomes the pre-run check hashes one assembly per
-# reactive tick: that pass is under ~4 s and already cancellable per genome, so
-# the fork/collect cost of going parallel would not pay for itself. At or above
-# it, hash in parallel chunks (see resolve_hash_workers) - a 250-genome import
-# drops from ~40 s to a handful, and Terminate still lands within one chunk.
-check_parallel_min <- 24L
+# How often the pre-run check polls its background hashing process, in ms.
+# Between polls R is idle, so the rest of the app stays usable during the check.
+check_poll_ms <- 300L
 
 # Above this many skipped-for-a-taken-name files, pause the run for an explicit
 # look before committing rather than auto-proceeding past a wall of toast text.
@@ -175,11 +173,10 @@ paging_options <- function(n) {
   }
 }
 
-# UI hold keys (app/logic/ui_hold.R). The start click holds under its own key
-# until its handler returns; the genome check then holds under another, so the
-# hand-over between them never leaves a gap and neither can end the other.
+# UI hold key (app/logic/ui_hold.R) the start click holds under until its
+# handler returns. The genome check after it holds nothing: it hashes in a
+# background process, and the app stays usable while it runs.
 start_hold_key <- "typing-start"
-check_hold_key <- "typing-check"
 
 # Two independent questions decide what a run does with a selected file, and
 # they are answered at different points because they cost different amounts:
@@ -912,19 +909,12 @@ ui <- function(id) {
       # The click holds the UI itself (hold_on_click): the start handler runs
       # its name filtering and database reads before anything reaches the
       # browser, and that gap must not take clicks. The handler releases the
-      # hold on every exit; the checking phase then holds under its own key.
+      # hold on every exit.
       hold_on_click(
         disabled(actionButton(
           ns("start"),
           "Start Typing",
-          icon = icon("play"),
-          # pt-no-lock: Start must not arm the global input shield
-          # (busy-shield.js). The checking phase keeps Shiny continuously busy
-          # (one genome per invalidateLater(0) tick), so a shield engaged by
-          # this click would never see an idle gap to release on and would stay
-          # up for the whole pass - covering Terminate. The explicit click hold
-          # above covers the start handler instead.
-          class = "pt-no-lock"
+          icon = icon("play")
         )),
         start_hold_key
       ),
@@ -935,8 +925,7 @@ ui <- function(id) {
         # The one control that must stay usable while a long operation runs, so
         # it opts out of the input shield twice over (busy-shield.js):
         # pt-no-lock keeps a click on it from arming the gesture shield, and
-        # pt-shield-passthrough keeps it clickable while the genome check holds
-        # the UI - without it the check would trap the user with no way out.
+        # pt-shield-passthrough keeps it clickable through a server-driven hold.
         class = "btn-danger pt-no-lock pt-shield-passthrough"
       ))
     ),
@@ -1107,10 +1096,10 @@ server <- function(
     log_text <- reactiveVal("")
 
     # Non-reactive scratch for the pre-run genome check. The checking observe
-    # walks one genome per reactive tick (so the pass stays interruptible and
-    # never blocks the event loop the way the old synchronous withProgress did);
-    # its loop counter and accumulating result table live here, off the reactive
-    # graph, so writing them each tick does not re-trigger the observe itself.
+    # polls the background hashing process (`job`) and classifies its digests
+    # as they arrive; its counter and accumulating result table live here, off
+    # the reactive graph, so writing them each poll does not re-trigger the
+    # observe itself. Plain env also lets onSessionEnded() reach the job.
     chk <- new.env(parent = emptyenv())
 
     # Which strains each step has already been written to the mother database
@@ -1504,6 +1493,7 @@ server <- function(
     # Non-reactive mirror of this run's AMR output dir, cleaned up the same way.
     live_amr_out <- NULL
     session$onSessionEnded(function() {
+      stop_genome_check(chk$job)
       if (!is.null(live_proc) && live_proc$is_alive()) {
         log_typing("Session ended: killing orphaned typing process")
         tryCatch(live_proc$kill_tree(), error = function(e) NULL)
@@ -1521,6 +1511,8 @@ server <- function(
           Typing$terminated <- TRUE
           tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
         }
+        stop_genome_check(chk$job)
+        chk$job <- NULL
         live_proc <<- NULL
         cleanup_cla_db(live_cla_db)
         live_cla_db <<- NULL
@@ -2848,7 +2840,7 @@ server <- function(
     observeEvent(input$start, {
       # Ends the hold the click took out (hold_on_click), whichever way this
       # handler exits: req() failing, an early return, the skip gate's modal,
-      # an error, or the hand-over to the checking phase's own hold.
+      # an error, or the hand-over to the checking phase.
       on.exit(release_ui(start_hold_key), add = TRUE)
       req(valid_db(), length(Typing$strains) > 0)
       log_typing(
@@ -2997,12 +2989,12 @@ server <- function(
     # only: does some other isolate already hold this exact assembly? That is
     # advisory and never changes the queue.
     #
-    # Hashing several hundred assemblies takes long enough that doing it inline
-    # would freeze the event loop for the whole pass and could not be cancelled.
-    # So it becomes its own phase: seed the non-reactive check state here, flip
-    # to "checking", and let the checking observe below walk one genome per tick
-    # (filling the progress bar to 100%, interruptible via Terminate) before
-    # handing off to launch_typing().
+    # Hashing several hundred assemblies takes minutes, so it runs in a
+    # background process (start_genome_check) and becomes its own phase: seed
+    # the non-reactive check state here, flip to "checking", and let the
+    # checking observe below poll the digests in (filling the progress bar,
+    # interruptible via Terminate) before handing off to launch_typing(). The
+    # rest of the app stays usable meanwhile.
     start_checking_phase <- function() {
       # The pass's database reads, taken before any state is touched: a typing
       # process orphaned by an earlier session can still hold this file's lock,
@@ -3024,6 +3016,21 @@ server <- function(
         )
         return(invisible(FALSE))
       }
+      job <- tryCatch(
+        start_genome_check(Typing$queued_files),
+        error = function(e) e
+      )
+      if (inherits(job, "error")) {
+        log_typing("Genome check not started", conditionMessage(job))
+        reset_to_idle()
+        showNotification(
+          paste("Could not start the genome check:", conditionMessage(job)),
+          type = "error",
+          duration = 6
+        )
+        return(invisible(FALSE))
+      }
+      chk$job <- job
       chk$recorded <- known$recorded
       chk$known <- known$strains
       chk$out <- data.frame(
@@ -3039,14 +3046,6 @@ server <- function(
       # Full digests kept as they are computed, keyed by strain, so the
       # post-typing store step does not hash each assembly a second time.
       chk$digests <- list()
-      # Large batches hash chk$workers assemblies per tick; small ones one at a
-      # time so a Terminate click still lands within a single file's hashing.
-      chk$workers <- if (chk$n >= check_parallel_min) {
-        resolve_hash_workers(chk$n)
-      } else {
-        1L
-      }
-      chk$chunk <- if (chk$workers > 1L) chk$workers * 6L else 1L
       # Small selections check almost instantly, so advancing the bar just makes
       # it flicker to 100% and back; only drive it for larger batches.
       chk$show_bar <- chk$n >= check_progress_min
@@ -3055,11 +3054,7 @@ server <- function(
       Typing$status <- "checking"
       log_typing(
         "Checking phase started",
-        sprintf(
-          "hashing %d typeable genome(s)%s",
-          chk$n,
-          if (chk$workers > 1L) sprintf(" | %d workers", chk$workers) else ""
-        )
+        sprintf("hashing %d typeable genome(s) in the background", chk$n)
       )
       runjs(sprintf(
         "var el = document.getElementById('%s'); if (el) el.classList.add('is-animating');",
@@ -3079,19 +3074,19 @@ server <- function(
       )
     }
 
-    # Walk the queued selection one chunk per reactive tick, classifying each
-    # file against the database (see classify_with_digest). A chunk is one genome
-    # for small selections and chk$workers-wide, hashed in parallel, for large
-    # ones (see start_checking_phase). invalidateLater(0) yields to the event
-    # loop between chunks, so a Terminate click lands within one chunk's hashing
-    # time. When the queue is exhausted, hand the classification off to
-    # launch_typing(); if Terminate fired, abandon the pass and reset to idle.
+    # Poll the background hashing process, classifying each digest it has
+    # written against the database (see classify_with_digest). R is idle
+    # between polls, so the app stays usable and a Terminate click lands at
+    # once. When every file is in, hand the classification off to
+    # launch_typing(); if Terminate fired, kill the process and reset to idle.
     observe({
       if (!identical(Typing$status, "checking")) {
         return(NULL)
       }
 
       if (isTRUE(Typing$terminated)) {
+        stop_genome_check(chk$job)
+        chk$job <- NULL
         log_typing(
           "Checking phase terminated",
           sprintf("%d/%d done", chk$i, chk$n)
@@ -3106,29 +3101,12 @@ server <- function(
         return(NULL)
       }
 
-      # Whole selection classified: proceed to the typing run.
-      if (chk$i >= chk$n) {
-        log_typing(
-          "Checking phase complete",
-          sprintf(
-            "%d hashed | %d share an assembly with a stored isolate",
-            nrow(chk$out),
-            sum(!is.na(chk$out$other))
-          )
-        )
-        launch_typing(chk$out)
-        return(NULL)
-      }
-
-      # This tick's slice of the queue, hashed in one (optionally parallel) pass.
-      idx <- (chk$i + 1L):min(chk$i + chk$chunk, chk$n)
-      digests <- genome_digests(
-        chk$out$file[idx],
-        workers = chk$workers,
-        with_file_sha256 = FALSE
-      )
-      for (k in seq_along(idx)) {
-        i <- idx[k]
+      # Read before the output: once the process has exited, every line it
+      # wrote is in the file, so a dead process with lines missing has failed.
+      alive <- chk$job$proc$is_alive()
+      digests <- read_genome_check(chk$job$out, from = chk$i)
+      for (k in seq_along(digests)) {
+        i <- chk$i + k
         r <- classify_with_digest(
           chk$out$strain[i],
           digests[[k]],
@@ -3145,31 +3123,60 @@ server <- function(
           chk$digests[[chk$out$strain[i]]] <- digests[[k]]
         }
       }
-      chk$i <- max(idx)
+      chk$i <- chk$i + length(digests)
+
+      # The worker died before hashing everything. The digest only feeds the
+      # duplicate-assembly advisory, so the run goes ahead: the files it did
+      # not reach keep their seeded row, exactly as an unreadable file would,
+      # and the post-typing store hashes them itself.
+      if (chk$i < chk$n && !alive) {
+        log_typing(
+          "Genome check stopped early",
+          sprintf(
+            "%d/%d hashed | %s",
+            chk$i,
+            chk$n,
+            paste(stop_genome_check(chk$job), collapse = " ")
+          )
+        )
+        showNotification(
+          sprintf(
+            paste(
+              "The genome check stopped after %d of %d genomes; the rest are",
+              "typed without the duplicate-assembly check."
+            ),
+            chk$i,
+            chk$n
+          ),
+          type = "warning",
+          duration = 8
+        )
+        chk$i <- chk$n
+      }
+
+      # Whole selection classified: proceed to the typing run.
+      if (chk$i >= chk$n) {
+        stop_genome_check(chk$job)
+        chk$job <- NULL
+        log_typing(
+          "Checking phase complete",
+          sprintf(
+            "%d hashed | %d share an assembly with a stored isolate",
+            nrow(chk$out),
+            sum(!is.na(chk$out$other))
+          )
+        )
+        launch_typing(chk$out)
+        return(NULL)
+      }
 
       # Advance the bar (a targeted widget message, not a reactive write, so it
-      # does not re-flush the module) and queue the next chunk. Skipped for
-      # small selections, which stay at 0%. invalidateLater drives the loop.
+      # does not re-flush the module) and poll again. Skipped for small
+      # selections, which stay at 0%.
       if (chk$show_bar) {
         updateProgressBar(session, "progress", value = chk$i, total = chk$n)
       }
-      invalidateLater(0, session)
-    })
-
-    # Hold the UI for the duration of the genome check. The check hashes one
-    # assembly per reactive tick and so keeps R busy from start to finish,
-    # which is precisely the case the gesture-driven shield cannot serve: it
-    # releases on `shiny:idle`, and no idle arrives until the pass is over (see
-    # busy-shield.js, and the pt-no-lock note on the Start button). Driving it
-    # from `Typing$status` instead means every exit from the phase - completion,
-    # Terminate, a failed start - releases the hold without having to remember
-    # to, because they all have to leave "checking" to get anywhere.
-    observe({
-      if (identical(Typing$status, "checking")) {
-        hold_ui(check_hold_key)
-      } else {
-        release_ui(check_hold_key)
-      }
+      invalidateLater(check_poll_ms, session)
     })
 
     # Shared reset back to idle once a run is abandoned after the progress bar
@@ -3514,9 +3521,10 @@ server <- function(
       )
     }
 
-    # Terminate a running or checking batch. During checking there is no process
-    # yet - the checking observe sees the flag and abandons the pass; during a
-    # run the process tree is killed and the poll loop finalises the results.
+    # Terminate a running or checking batch. During checking the checking
+    # observe sees the flag, kills the hashing process and abandons the pass;
+    # during a run the process tree is killed and the poll loop finalises the
+    # results.
     observeEvent(input$terminate, {
       if (identical(Typing$status, "checking")) {
         log_typing("Terminate requested during checking phase")

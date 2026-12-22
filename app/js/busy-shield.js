@@ -129,8 +129,8 @@ function engage() {
  *
  * The gesture-driven shield above can only release itself on `shiny:idle`, so
  * it is useless for an operation that keeps R continuously busy from start to
- * finish (typing's pre-run genome check hashes one assembly per reactive tick
- * and never yields an idle gap). Such an operation holds the UI explicitly
+ * finish (a loop driven by invalidateLater(0) never yields an idle gap). Such
+ * an operation holds the UI explicitly
  * instead: it knows precisely when it begins and ends, so it says so.
  *
  * The hold deliberately does not use `.pt-shield`. A full-screen overlay wins
