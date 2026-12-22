@@ -74,8 +74,9 @@ CATEGORY_MAX_LEVELS <- 100L
 # Word forms that make a column read as yes/no rather than as 0/1 numbers.
 .BOOL_WORDS <- c("yes", "no", "y", "n", "true", "false", "t", "f")
 
-# Strict YYYY-MM-DD: as.Date() alone accepts trailing junk ("2024-01-01x").
-.DATE_RE <- "^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$"
+# Strict YYYY-MM-DD, YYYY-MM or YYYY: as.Date() alone accepts trailing junk
+# ("2024-01-01x"). A column of bare years only still reads as "year" first.
+.DATE_RE <- "^[0-9]{4}(-[0-9]{1,2}){0,2}$"
 
 # Four digits, also as a spreadsheet's number form ("2021.0").
 .YEAR_RE <- "^[0-9]{4}([.]0+)?$"

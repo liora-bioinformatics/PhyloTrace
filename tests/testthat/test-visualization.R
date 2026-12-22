@@ -175,6 +175,14 @@ tab_names <- function(tabs) {
   unname(vapply(tabs, function(e) isolate(e$handle$name()), ""))
 }
 
+test_that("the Save picker offers only Analyses, no \"None\" target", {
+  with_saved_plots("Epi 1", quote({
+    ch <- isolate(picker_choices())
+    expect_identical(names(ch), "Analysis 1")
+    expect_false("none" %in% unlist(ch, use.names = FALSE))
+  }))
+})
+
 test_that("the suggestion follows the plot type and skips saved names", {
   with_saved_plots("Epi 1", quote({
     expect_identical(isolate(suggested_name()), "MST 1")

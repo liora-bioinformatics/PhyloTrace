@@ -62,12 +62,14 @@ box::use(
     mapping_engine[
       aesthetic_block_reason,
       AESTHETIC_LABELS,
+      apply_mapping_selection,
       assign_mapping_layer,
       COLOR_AESTHETICS,
       crowded_tips,
       eligible_aesthetics,
       granularity_profile,
       is_date_profile,
+      mapping_capacity,
       MAX_LAYERS,
       normalize_layer_records,
       rebalance_layers,
@@ -641,9 +643,9 @@ MIRRORED_IDS <- c(
 # "Reset settings" and the Analysis restore -- see control_families() and the
 # reset reference at the top of viz_helpers.R.
 #
-# `nj_layer_add` and `nj_heatmap_add` are deliberately absent: both clear
-# themselves the moment they are picked from, and the heatmap picker's choices
-# are recomputed from the panel list, so clearing the panels refills it. The
+# `nj_layer_add` and `nj_heatmap_add` are deliberately absent: the first is
+# re-ticked from the layer list whenever it changes, and the heatmap picker's
+# choices are recomputed from the panel list, so clearing the panels refills it. The
 # three metadata-backed selects (MIRRORED_SELECTS) are absent for a different
 # reason -- a catalogue restores a control by value alone, and a value is no use
 # to a picker whose *choices* the loaded database replaced
@@ -1052,7 +1054,17 @@ tree_controls <- function(ns, options_ui = NULL) {
         # ones that cannot group say so in their sub-text rather than being
         # silently withheld, which is what left the old shape picker missing
         # entries with no explanation.
-        field_select(ns, "nj_layer_add", "Map a variable"),
+        # Several at once: tick, then confirm. The picker always shows the
+        # mapped variables ticked, so unticking one and confirming removes it.
+        field_select(
+          ns,
+          "nj_layer_add",
+          "Map variables",
+          placeholder = "Pick variables ...",
+          multiple = TRUE,
+          max_values = MAX_LAYERS,
+          update_on = "close"
+        ),
         shiny$uiOutput(ns("nj_layers_ui"))
       ),
       # AMR heatmap ------------------------------------------------------------
@@ -2433,54 +2445,50 @@ server <- function(
       # `isolate` names every tip uniquely; it is a label, never a mapping.
       prof <- prof[prof$field != "isolate", , drop = FALSE]
       shiny$req(nrow(prof))
-      update_field_select(session, "nj_layer_add", prof)
+      # Ticked = mapped, re-synced whenever the layers change anywhere (card
+      # delete, reset, a restored analysis), with the ceiling in the label.
+      layers <- nj_layers()
+      update_field_select(
+        session,
+        "nj_layer_add",
+        prof,
+        selected = vapply(layers, function(l) l$field, character(1)),
+        label = sprintf(
+          "Map variables (%d of %d)",
+          length(layers),
+          mapping_capacity("tree", off_channels())
+        )
+      )
     })
 
-    shiny$observeEvent(input$nj_layer_add, {
-      field <- input$nj_layer_add
-      shiny$req(nzchar(field %||% ""))
-      # Clear the picker straight away so the same variable can be re-picked
-      # after a delete, and so the selection cannot re-fire on a later flush.
-      updateVirtualSelect(
-        inputId = "nj_layer_add",
-        session = session,
-        selected = character(0)
-      )
-
+    # The picker's confirm button reports the whole ticked set (see
+    # app/js/virtual-select-popup-confirm.js); cancel reports nothing. The
+    # difference to what is mapped is applied as one batch, so the tree
+    # redraws once however many variables changed.
+    shiny$observeEvent(input$nj_layer_add_confirm, {
       layers <- nj_layers()
-      if (
-        any(vapply(layers, function(l) identical(l$field, field), logical(1)))
-      ) {
-        return()
-      }
-      if (length(layers) >= MAX_LAYERS) {
+      res <- apply_mapping_selection(
+        layers,
+        unlist(input$nj_layer_add_confirm),
+        profiles(),
+        "tree",
+        viz_metadata(),
+        n_tips(),
+        off_channels(),
+        new_id = next_layer_id
+      )
+      if (length(res$skipped)) {
         shiny$showNotification(
-          sprintf(
-            "%d mappings is the most the tree can show at once. Remove one first.",
-            MAX_LAYERS
+          paste(
+            "Not mapped, the tree has no room left for:",
+            paste(res$skipped, collapse = ", ")
           ),
           type = "warning"
         )
-        return()
       }
-      prof <- profile_for(profiles(), field)
-      layer <- assign_mapping_layer(
-        prof,
-        layers,
-        id = next_layer_id(),
-        values = viz_metadata()[[field]],
-        n_units = n_tips(),
-        off = off_channels()
-      )
-      if (is.null(layer)) {
-        shiny$showNotification(
-          aesthetic_block_reason(prof, NULL) %||%
-            "That variable cannot be mapped.",
-          type = "warning"
-        )
-        return()
+      if (!identical(res$layers, layers)) {
+        nj_layers(res$layers)
       }
-      nj_layers(c(layers, list(layer)))
     })
 
     # One delegated handler per action rather than one observer per row: an

@@ -23,7 +23,8 @@ box::use(
       local_allele_map,
       resolve_profile,
       stage_profile_set,
-      taken_isolate_names
+      taken_isolate_names,
+      staged_isolate_names
     ],
   app /
     logic /
@@ -261,13 +262,25 @@ test_that("taken_isolate_names covers local souches and already-staged sets", {
   dir <- local_tempdir()
   db <- fixture(dir)
 
-  expect_setequal(taken_isolate_names(db), c("A", "B"))
+  expect_setequal(taken_isolate_names(db), c("A", "B", "ref"))
 
   r <- resolve_profile(db, peer_profile(dir, db, "hash"))
   stage_profile_set(db, "peer-lab", r)
 
-  expect_setequal(taken_isolate_names(db), c("A", "B", "C", "D"))
-  expect_false("ref" %in% taken_isolate_names(db))
+  expect_setequal(taken_isolate_names(db), c("A", "B", "C", "D", "ref"))
+  expect_setequal(staged_isolate_names(db), c("C", "D"))
+  expect_identical(staged_isolate_names(file.path(dir, "missing.db")), character(0))
+})
+
+test_that("a staged isolate cannot take the scheme reference's name", {
+  dir <- local_tempdir()
+  db <- fixture(dir)
+
+  r <- resolve_profile(db, peer_profile(dir, db, "hash"))
+  expect_error(
+    stage_profile_set(db, "peer-lab", r, renames = c(C = "ref")),
+    "already in use"
+  )
 })
 
 test_that("set names must be unique and non-empty", {
@@ -326,7 +339,7 @@ test_that("deleting a set removes its rows and its orphaned sequences", {
   expect_equal(nrow(list_imported_sets(db)), 0L)
   expect_equal(nrow(imported_profile_long(db, sid)), 0L)
   expect_equal(q1(db, "SELECT COUNT(*) FROM imported_sequences"), 0L)
-  expect_setequal(taken_isolate_names(db), c("A", "B"))
+  expect_setequal(taken_isolate_names(db), c("A", "B", "ref"))
 })
 
 test_that("nothing is staged when no set is asked for", {

@@ -259,6 +259,40 @@ test_that("overwrite replaces the local isolate exactly once", {
   expect_equal(q1(local, "SELECT COUNT(*) FROM metadata WHERE isolate = 'B'"), 1L)
 })
 
+test_that("the scheme reference's name cannot be an import target", {
+  dir <- local_tempdir()
+  p <- pair(dir)
+  before <- tools::md5sum(p$local)
+
+  expect_error(
+    quiet(merge_databases(p$local, p$peer, resolve("C", "rename", "ref"), backup = FALSE)),
+    "reserved for the scheme reference"
+  )
+  expect_identical(tools::md5sum(p$local), before)
+})
+
+test_that("a staged isolate's name is taken for a merge", {
+  # Staged and typed isolates share one key space in distance calculations.
+  dir <- local_tempdir()
+  p <- pair(dir)
+  con <- DBI::dbConnect(RSQLite::SQLite(), p$local)
+  DBI::dbExecute(con, "CREATE TABLE imported_profiles (set_id INTEGER, isolate TEXT, gene TEXT, hash TEXT)")
+  DBI::dbExecute(con, "INSERT INTO imported_profiles VALUES (1, 'C', 'g1', 'x')")
+  DBI::dbDisconnect(con)
+
+  cl <- classify_isolate_collisions(p$local, p$peer)
+  expect_identical(cl$status[cl$isolate == "C"], "name_clash")
+
+  expect_error(
+    quiet(merge_databases(p$local, p$peer, resolve("C", "add"), backup = FALSE)),
+    "already in the database"
+  )
+  expect_error(
+    quiet(merge_databases(p$local, p$peer, resolve("C", "overwrite"), backup = FALSE)),
+    "do not exist locally"
+  )
+})
+
 test_that("invalid resolutions are rejected before anything is written", {
   dir <- local_tempdir()
   p <- pair(dir)

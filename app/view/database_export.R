@@ -324,7 +324,6 @@ server <- function(
 
     typing_metadata <- shiny$reactive({
       selected_meta <- input$meta_cols %||% character(0)
-      selected_custom <- input$custom_fields %||% character(0)
 
       path <- db_path()
       shiny$req(!is.null(path), !is.na(path))
@@ -350,10 +349,10 @@ server <- function(
         return(NULL)
       }
 
-      if (length(selected_custom)) {
+      if (length(selected_custom())) {
         md <- guard_db_read(
           "Loading custom variables",
-          append_custom(md, path, fields = selected_custom)
+          append_custom(md, path, fields = selected_custom())
         )
       }
       md
@@ -737,6 +736,12 @@ server <- function(
       guard_db_read("Loading custom variables", exportable_custom_fields(path))
     })
 
+    # The picker is removed when no custom variables are left, but Shiny keeps
+    # its last value, so trim the input to the variables that still exist.
+    selected_custom <- shiny$reactive({
+      intersect(input$custom_fields %||% character(0), custom_choices())
+    })
+
     output$custom_picker_ui <- shiny$renderUI({
       cols <- custom_choices()
       shiny$req(length(cols) > 0)
@@ -825,7 +830,7 @@ server <- function(
           path,
           sel,
           input$meta_cols %||% character(0),
-          custom_fields = input$custom_fields %||% character(0)
+          custom_fields = selected_custom()
         )
       )
       p$columns <- full$columns
@@ -1063,7 +1068,7 @@ server <- function(
             metadata_cols = input$meta_cols %||% character(0),
             include_classical = isTRUE(input$include_classical),
             include_amr = isTRUE(input$include_amr),
-            custom_fields = input$custom_fields %||% character(0),
+            custom_fields = selected_custom(),
             progress = step
           )
         },

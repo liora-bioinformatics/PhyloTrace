@@ -976,6 +976,20 @@ $viz-tile-row-gap: 0.85rem;
     height: 100% !important;
 }
 
+// Node tooltip (PB-72). vis.js keeps it inside the canvas only while it fits:
+// a tooltip wider or taller than the canvas (long isolate lists, long metadata
+// values, the narrow canvas beside the sidebar) spilled over the sidebar and
+// past the bottom of the window. Cap it at the canvas, less vis.js's 5px
+// padding on each side, and wrap instead of growing.
+.mst-canvas-wrap .vis-tooltip {
+    box-sizing: border-box;
+    max-width: calc(100% - 10px);
+    max-height: calc(100% - 10px);
+    overflow: hidden;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 // The MST rotation slider names its two ends ("Anti-clockwise" / "Clockwise")
 // in place of the signed -180/180 bounds, which say nothing about direction.
 // display, not visibility: ionRangeSlider sets their visibility inline as the
@@ -1866,6 +1880,12 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     }
 }
 
+// Same pulse in warning colour when the plot still draws removed isolates.
+#plot-setup .btn-warning.is-pending,
+.plot-setup .btn-warning.is-pending {
+    --bs-primary-bg-subtle: var(--bs-warning-bg-subtle);
+}
+
 // A disabled Generate should read as "nothing to apply", not as "broken".
 #plot-setup .btn#generate:disabled,
 .plot-setup .btn:disabled {
@@ -1902,6 +1922,10 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     bottom: -1px;
     z-index: 5;
     padding: 8px 10px;
+    // Chromium doesn't clip a backdrop-filter layer to its ancestor's rounded
+    // overflow, so the strip has to carry the box's bottom corners itself.
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
 }
 
 .ad-plot-name {
@@ -3463,10 +3487,6 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-#app-typing-selection_summary {
-    margin-right: 1rem;
-}
-
 .typing-accordion-title {
     display: flex;
     align-items: center;
@@ -3497,6 +3517,9 @@ table.dataTable thead>tr>th.sorting {
 .typing-accordion-summary {
     display: flex;
     gap: 0.4rem;
+    // Shared by every typing accordion header, so all badge groups end the
+    // same distance before the chevron.
+    margin-right: 1rem;
     font-weight: normal;
 }
 
@@ -5230,7 +5253,20 @@ label {
     }
 }
 
-// Classical MLST scheme line in the typing sidebar.
+// Scheme / database line under each typing step header: one line, full text in
+// the title tooltip.
+.typing-step-summary {
+    margin-bottom: 0.75rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    &.is-off {
+        opacity: 0.5;
+    }
+}
+
+// Missing-scheme hint in the typing sidebar (actionable, so it keeps an icon).
 .typing-scheme-status {
     display: flex;
     gap: 0.5rem;
@@ -5240,10 +5276,6 @@ label {
 
     >i {
         margin-top: 0.2rem;
-        color: var(--bs-success);
-    }
-
-    &.is-missing>i {
         color: var(--bs-secondary-color);
     }
 }
@@ -6050,6 +6082,15 @@ html .shiny-bound-output[id^="app-typing-"] {
 // option list's max-height inline-set to the whole list's height, thousands
 // of px, so `size` never applies and the menu runs off the bottom of the
 // window. `!important` beats that inline style; the list scrolls inside.
+//
+// The outer menu's own inline max-height (also from `size`) is released, so
+// the `.inner` cap is the only height limit. With both, the outer box clipped
+// at `size` rows while the taller inner list never got a scrollbar, leaving
+// the lower options unreachable (PB-84).
+.bootstrap-select .dropdown-menu {
+    max-height: none !important;
+}
+
 .bootstrap-select .dropdown-menu .inner {
     max-height: min(24rem, 60vh) !important;
     overflow-y: auto !important;
@@ -6161,6 +6202,15 @@ table.dataTable thead>tr>th.sorting {
 
 .shiny-notification {
     word-break: break-word;
+}
+
+// Notifications always in front (PB-80). bslib puts the panel at
+// $zindex-toast (1090), but waiter overlays bound to an element (e.g. the
+// map's "Preparing map..." waiter) are absolutely positioned at z-index
+// 99999999 and painted over it. Stay just below the input shield, which is
+// transparent and has to keep swallowing clicks while R is busy.
+#shiny-notification-panel {
+    z-index: 2147482999 !important;
 }
 
 .pretty .state label {
@@ -6709,6 +6759,12 @@ table.dataTable thead>tr>th.sorting {
     .text-muted {
         white-space: nowrap;
     }
+}
+
+// A shorter cap for the wizard's menus, so a wide table's column list stays
+// inside the content-sized dialog.
+.table-import-modal .bs-container .dropdown-menu .inner {
+    max-height: min(15rem, 40vh) !important;
 }
 
 .table-import-section {

@@ -74,3 +74,15 @@ test_that("with_ui_hold releases however the expression ends", {
   expect_identical(holds, c(TRUE, FALSE, TRUE, FALSE))
   expect_identical(keys, c("k1", "k1", "k2", "k2"))
 })
+
+test_that("hold_until holds now and returns the release for its key", {
+  s <- recording_session()
+  release <- ui_hold$hold_until("k1", max_ms = 3000, session = s)
+  ui_hold$hold_ui("k2", session = s)
+  expect_length(s$sent(), 2L)
+
+  release()
+  sent <- s$sent()
+  expect_identical(sent[[1]]$message, list(key = "k1", hold = TRUE, max = 3000L))
+  expect_identical(sent[[3]]$message, list(key = "k1", hold = FALSE))
+})
