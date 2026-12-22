@@ -43,7 +43,9 @@ local_receiver <- function(statuses = 200L, env = parent.frame()) {
     list(status = status, headers = headers, body = "{\"ok\":true}")
   }))
   defer(stopServer(server), envir = env)
-  sprintf("http://127.0.0.1:%d/api/phylotrace-report", port)
+  url <- sprintf("http://127.0.0.1:%d/api/phylotrace-report", port)
+  attr(url, "hits") <- function() n
+  url
 }
 
 inquiry <- function(dir) {
@@ -143,4 +145,19 @@ test_that("only a 4xx the server would repeat counts as a rejection", {
     outcome,
     c("sent", "sent", "retry", "rejected", "retry", "rejected", "retry", "retry", "retry", "retry")
   )
+})
+
+test_that("a flush asked for during another sends each report once, the late one too", {
+  dir <- local_tempdir()
+  url <- local_receiver()
+  local_envvar(PHYLOTRACE_REPORT_URL = url)
+  file.copy(inquiry(dir), file.path(issue_report$outbox(dir), "phylotrace_inquiry_1.zip"))
+  queued <- function() list.files(issue_report$outbox(dir), "\\.zip$")
+  issue_report$flush_outbox(dir)
+  # queued while the first flush is under way, then flushed again at once
+  file.copy(file.path(issue_report$outbox(dir), "phylotrace_inquiry_1.zip"),
+            file.path(issue_report$outbox(dir), "phylotrace_inquiry_2.zip"))
+  expect_identical(issue_report$flush_outbox(dir), 0L)
+  expect_true(wait_for(function() length(queued()) == 0))
+  expect_identical(attr(url, "hits")(), 3L)
 })

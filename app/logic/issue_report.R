@@ -19,7 +19,7 @@ box::use(
 box::use(
   app / logic / app_meta[APP_VERSION],
   app / logic / logging[log_event, logdir, session_log_file],
-  app / logic / urls[REPORT_ENDPOINT],
+  app / logic / urls[REPORT_ENDPOINT, proxy_for],
 )
 
 #' Report endpoint, overridable for testing via `PHYLOTRACE_REPORT_URL`.
@@ -165,6 +165,8 @@ upload_report <- function(path, done = function(sent) NULL) {
       pool <- new_pool()
       h <- new_handle()
       handle_setopt(h, connecttimeout = 10L, timeout = 60L, followlocation = FALSE)
+      proxy <- proxy_for(endpoint())
+      if (!is.null(proxy)) handle_setopt(h, proxy = proxy)
       handle_setform(
         h,
         kind = sub("^phylotrace_([a-z]+)_.*", "\\1", basename(path)),
@@ -191,19 +193,40 @@ upload_report <- function(path, done = function(sent) NULL) {
   invisible(NULL)
 }
 
-#' Retry Reports Left in the Outbox
+# Whether a flush is under way, and whether another was asked for meanwhile.
+# Process-wide: every session flushes the same outbox, and two flushes at once
+# would send a report twice.
+.flush <- new.env(parent = emptyenv())
+.flush$busy <- FALSE
+.flush$again <- FALSE
+
+#' Send the Reports in the Outbox
 #'
 #' Uploads queued reports one after another in the background, stopping at the
-#' first failure so an unreachable server is not hammered.
+#' first failure so an unreachable server is not hammered. Asked while a flush
+#' is under way, it runs once more after that one, so a report queued meanwhile
+#' is not left behind.
 #'
 #' @param dir Log directory whose [outbox()] to flush.
+#' @return Invisibly, the number of reports queued (0 when deferred).
 #' @export
 flush_outbox <- function(dir = logdir) {
+  if (.flush$busy) {
+    .flush$again <- TRUE
+    return(invisible(0L))
+  }
+  .flush$busy <- TRUE
   files <- list.files(outbox(dir), "^phylotrace_.*\\.zip$", full.names = TRUE)
-  step <- function(i) {
-    if (i <= length(files)) {
-      upload_report(files[i], function(sent) if (sent) step(i + 1))
+  end <- function() {
+    .flush$busy <- FALSE
+    if (.flush$again) {
+      .flush$again <- FALSE
+      flush_outbox(dir)
     }
+  }
+  step <- function(i) {
+    if (i > length(files)) return(end())
+    upload_report(files[i], function(sent) if (sent) step(i + 1) else end())
   }
   step(1)
   invisible(length(files))

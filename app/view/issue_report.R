@@ -15,7 +15,7 @@ box::use(
   ],
 )
 box::use(
-  app / logic / issue_report[build_report, flush_outbox, upload_report],
+  app / logic / issue_report[build_report, flush_outbox],
   app / logic / urls[PRIVACY],
 )
 
@@ -36,6 +36,9 @@ ui <- function(id) {
   )
 }
 
+# Seconds between retries of reports that could not be sent.
+RETRY_EVERY_S <- 300
+
 #' @export
 server <- function(id) {
   moduleServer(id, function(input, output, session) {
@@ -43,8 +46,15 @@ server <- function(id) {
     pending <- reactiveVal(NULL) # the open report: {id, kind, message}
     shot <- reactiveVal(NULL) # NULL while capturing, "" if none, else data URL
 
-    # Retry reports a previous session could not send, once startup has settled.
-    later(function() tryCatch(flush_outbox(), error = function(e) NULL), 10)
+    # Send reports a previous session could not, once startup has settled, and
+    # retry every few minutes after that, so a report queued offline goes out
+    # once the connection is back rather than at the next start.
+    retry <- function() {
+      if (session$isClosed()) return()
+      tryCatch(flush_outbox(), error = function(e) NULL)
+      later(retry, RETRY_EVERY_S)
+    }
+    later(retry, 10)
 
     observeEvent(input$report_issue, {
       r <- input$report_issue
@@ -129,8 +139,9 @@ server <- function(id) {
           duration = 10
         )
       } else {
-        # Background upload; a failure stays silent and is retried at next start.
-        upload_report(zip)
+        # Background upload of the outbox, this report included; a failure
+        # stays silent and is retried later.
+        flush_outbox()
       }
       pending(NULL)
     }
