@@ -871,19 +871,11 @@ server <- function(id) {
           )
           remember_open_db(db_path)
 
+          # A reopened database comes back on the tab it was left on.
+          start_tab <- "browse_entries"
           if (!is.null(reopen)) {
-            tab <- reopen$tab
+            start_tab <- reopen$tab %||% start_tab
             report_reopen(TRUE)
-            # Deferred for the reason given at the ui_mounted bump below: the
-            # selection would reach the page before the panels it names.
-            if (!is.null(tab)) {
-              later::later(function() {
-                shiny::withReactiveDomain(
-                  session,
-                  nav_select(id = "tabs", selected = tab)
-                )
-              })
-            }
           }
 
           # Tell the modules their UI is (back) in the page, so each can re-apply
@@ -897,12 +889,14 @@ server <- function(id) {
           # next flush, hence a separate batch, which the client processes only
           # after this one's insertion has finished.
           #
-          # Browse Entries is selected here too, for the same reason: it sits in
-          # the Database Browser menu, and nav_insert(select = TRUE) on a menu
-          # would try to show every link in it, the menu's own toggle included.
+          # The start tab (Browse Entries, or a reopened database's last tab) is
+          # selected here too, for the same reason: Browse Entries sits in the
+          # Database Browser menu, and nav_insert(select = TRUE) on a menu would
+          # try to show every link in it, the menu's own toggle included. One
+          # call, so a restored tab cannot be overridden by a second selection.
           later::later(function() {
             shiny::withReactiveDomain(session, {
-              nav_select(id = "tabs", selected = "browse_entries")
+              nav_select(id = "tabs", selected = start_tab)
               ui_mounted(shiny::isolate(ui_mounted()) + 1L)
             })
           })
