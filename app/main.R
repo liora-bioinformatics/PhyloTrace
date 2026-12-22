@@ -319,9 +319,29 @@ server <- function(id) {
     # checks run: missing or not a database, damage left by a killed typing
     # run, a lock held by another writer.
     reopen <- take_open_db()
+    # Checked here rather than left to the landing page, which would refuse it
+    # with only an error toast and no load to report the outcome of.
+    if (!is.null(reopen) && !isTRUE(check_db_loadable(reopen$path)$ok)) {
+      reopen <- NULL
+    }
     reopen_db <- reactiveVal(NULL)
+    # Tells the page whether the database was reopened, once per session, so
+    # its reconnect notice (app/js/reconnect.js) says what happened. A reopen
+    # that ends in return_to_start() does not call it: that session is
+    # replaced, and the next one reports instead.
+    report_reopen <- function(reopened) {
+      reopen <<- NULL
+      session$sendCustomMessage(
+        "pt-reconnected",
+        list(reopened = reopened, input = ns("connection_closed"))
+      )
+    }
+    # How the dropped connection closed, as the reloaded page saw it.
+    observeEvent(input$connection_closed, {
+      log_event("APP", "Previous connection closed", input$connection_closed)
+    })
     if (is.null(reopen)) {
-      session$sendCustomMessage("pt-reconnected", list(reopened = FALSE))
+      report_reopen(FALSE)
     } else {
       log_event("APP", "Reopening the database of the dropped session", reopen$path)
       # Not before the first flush has run: the landing page's own selection
@@ -679,6 +699,7 @@ server <- function(id) {
       # integrity modal take over.
       problems <- routine_check(db_path)
       if (length(problems)) {
+        if (!is.null(reopen)) report_reopen(FALSE)
         db_load_waiter$hide()
         INTEGRITY$set_path(db_path)
         INTEGRITY$flag(problems)
@@ -850,8 +871,7 @@ server <- function(id) {
 
           if (!is.null(reopen)) {
             tab <- reopen$tab
-            reopen <<- NULL
-            session$sendCustomMessage("pt-reconnected", list(reopened = TRUE))
+            report_reopen(TRUE)
             # Deferred for the reason given at the ui_mounted bump below: the
             # selection would reach the page before the panels it names.
             if (!is.null(tab)) {

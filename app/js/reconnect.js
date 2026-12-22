@@ -15,6 +15,10 @@ var RETRY_MS = 1000;
 // Below RESTART_TIMEOUT_S, after which the server stops.
 var GIVE_UP_MS = 25 * 1000;
 var NOTICE_KEY = "phylotrace-reconnected";
+var CLOSE_KEY = "phylotrace-connection-closed";
+
+// How the last connection closed, handed to the reloaded page for the log.
+var lastClose = null;
 
 // The page is going away on purpose (a restart, closing the window): its
 // socket closing is expected and nothing should be reloaded.
@@ -28,6 +32,7 @@ function reloadWhenServerAnswers(deadline) {
       if (!response.ok) throw new Error(response.status);
       try {
         sessionStorage.setItem(NOTICE_KEY, "1");
+        if (lastClose) sessionStorage.setItem(CLOSE_KEY, lastClose);
         sessionStorage.setItem(
           "phylotrace-theme",
           document.documentElement.dataset.bsTheme || "light"
@@ -43,14 +48,13 @@ function reloadWhenServerAnswers(deadline) {
 }
 
 // What closed the connection on waking is not known yet (PB-88): the close
-// code says whether the browser, the server or the network gave up on it.
+// code says whether the browser, the server or the network gave up on it. The
+// socket is gone by then, so the reloaded page sends it to the app's log.
 $(document).on("shiny:connected", function (event) {
   event.socket.addEventListener("close", function (e) {
-    console.warn(
-      "PhyloTrace: connection closed at " + new Date().toISOString() +
-        " (code " + e.code + (e.reason ? ", " + e.reason : "") +
-        (e.wasClean ? ", clean" : "") + ")"
-    );
+    lastClose = new Date().toISOString() + ", code " + e.code +
+      (e.reason ? ", " + e.reason : "") + (e.wasClean ? ", clean" : "");
+    console.warn("PhyloTrace: connection closed at " + lastClose);
   });
 });
 
@@ -62,13 +66,19 @@ $(document).on("shiny:disconnected", function () {
 });
 
 // Sent by the server once per session: at its start when there was no
-// database to reopen, or once the reopened one has loaded.
+// database to reopen, or once reopening it has loaded it or stopped at damage.
+// A reopen that sends the session back to the start screen sends nothing; the
+// session after that one does, so the notice is never lost or left over.
 Shiny.addCustomMessageHandler("pt-reconnected", function (msg) {
   var reconnected = false;
+  var closed = null;
   try {
     reconnected = sessionStorage.getItem(NOTICE_KEY) === "1";
+    closed = sessionStorage.getItem(CLOSE_KEY);
     sessionStorage.removeItem(NOTICE_KEY);
+    sessionStorage.removeItem(CLOSE_KEY);
   } catch (e) {}
+  if (closed) Shiny.setInputValue(msg.input, closed, { priority: "event" });
   if (!reconnected) return;
   Shiny.notifications.show({
     html: msg.reopened
