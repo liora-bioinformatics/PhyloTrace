@@ -128,7 +128,10 @@ test_that("the removed controls are gone from the panel", {
 
 test_that("no basemap needing an API key is offered", {
   # CARTO stamps "API KEY REQUIRED" across tiles requested without one.
-  expect_false(any(grepl("Carto", c(names(impl$map_providers), impl$map_providers))))
+  expect_false(any(grepl(
+    "Carto",
+    c(names(impl$map_providers), impl$map_providers)
+  )))
   expect_true(all(impl$mode_tile_defaults %in% impl$map_providers))
 })
 
@@ -255,7 +258,10 @@ test_that("marker opacity is applied to the marker pane, not stacked per circle"
   last <- m$x$calls[[max(which(methods == "addCircleMarkers"))]]
   # Path options (stroke/color/weight/opacity/fillColor/fillOpacity/pane)
   # travel as one bundled list among addCircleMarkers()'s positional args.
-  path_opts <- Filter(function(a) is.list(a) && "fillColor" %in% names(a), last$args)[[1]]
+  path_opts <- Filter(
+    function(a) is.list(a) && "fillColor" %in% names(a),
+    last$args
+  )[[1]]
   expect_true(path_opts$stroke)
   expect_identical(path_opts$weight, 1)
   expect_identical(path_opts$opacity, 1)
@@ -318,7 +324,10 @@ test_that("a chart's popup lists only the values there, most common first", {
   coords <- coords_fixture()
   coords$specimen <- c("Urine", "Blood", "Urine", "Urine", "Blood", "Sputum")
   m <- impl$build_charts(leaflet(), coords, o)
-  call <- Filter(function(cl) identical(cl$method, "addMinicharts"), m$x$calls)[[1]]
+  call <- Filter(
+    function(cl) identical(cl$method, "addMinicharts"),
+    m$x$calls
+  )[[1]]
   popups <- unlist(call$args[[7]]$html)
   germany <- popups[grepl("Germany", popups)]
   expect_length(germany, 1L)
@@ -346,7 +355,9 @@ test_that("chart colours match the same field's marker colours, category for cat
   coords <- coords_fixture()
   expected <- impl$layer_palette(layer, coords$specimen)
   m <- impl$build_charts(leaflet(), coords, o)
-  call <- m$x$calls[[which(vapply(m$x$calls, `[[`, "", "method") == "addMinicharts")]]
+  call <- m$x$calls[[which(
+    vapply(m$x$calls, `[[`, "", "method") == "addMinicharts"
+  )]]
   cols <- call$args[[4]]
   labels <- call$args[[7]]$labels
   named <- labels != "Missing"
@@ -366,7 +377,11 @@ test_that("charts fold into Other only once a category cap is set", {
   chart_call <- function(m) {
     m$x$calls[[which(vapply(m$x$calls, `[[`, "", "method") == "addMinicharts")]]
   }
-  unfolded <- chart_call(impl$build_charts(leaflet(), coords_fixture(), o))$args[[7]]$labels
+  unfolded <- chart_call(impl$build_charts(
+    leaflet(),
+    coords_fixture(),
+    o
+  ))$args[[7]]$labels
   expect_false("Other" %in% unfolded)
   expect_true(all(c("Blood", "Sputum", "Urine") %in% unfolded))
 
@@ -541,7 +556,10 @@ test_that("a state without a country is not geocoded but reported", {
     geo_loc_coordinates = c(NA, NA, NA, "41.88, -87.63"),
     stringsAsFactors = FALSE
   )
-  expect_identical(impl$build_place_strings(meta), c("", "WA, USA", "Seattle", ""))
+  expect_identical(
+    impl$build_place_strings(meta),
+    c("", "WA, USA", "Seattle", "")
+  )
   # Only A is left with nothing to place it: no network lookup here.
   probs <- impl$build_map_coords(meta[c(1, 4), ])$status$problems
   probs <- probs[probs$kind == "state_no_country", ]
@@ -612,10 +630,16 @@ test_that("advisories stay short however many isolates are affected", {
   n <- 300L
   s <- impl$empty_geocode_status()
   s$problems <- impl$geo_problems(
-    "bad_coords", sprintf("isolate_%03d", seq_len(n)), "Coordinates", "N/A?"
+    "bad_coords",
+    sprintf("isolate_%03d", seq_len(n)),
+    "Coordinates",
+    "N/A?"
   )
   html <- as.character(impl$geo_advisories(s, "show_all"))
-  expect_identical(lengths(regmatches(html, gregexpr("geo-tip-item", html))), 5L)
+  expect_identical(
+    lengths(regmatches(html, gregexpr("geo-tip-item", html))),
+    5L
+  )
   expect_match(html, "and 295 more", fixed = TRUE)
   expect_match(html, "Show all 300 affected isolates", fixed = TRUE)
   table <- as.character(impl$geo_problem_table(s$problems))
@@ -643,7 +667,11 @@ test_that("build_map() draws the choropleth from regions, not geocoded points", 
     legend = FALSE
   )
   regions <- meta_fixture()
-  regions$country_code <- ifelse(regions$geo_loc_name_country == "Germany", "DEU", "FRA")
+  regions$country_code <- ifelse(
+    regions$geo_loc_name_country == "Germany",
+    "DEU",
+    "FRA"
+  )
   m <- impl$build_map(NULL, o, regions = regions)
   expect_match(widget_text(m), "Germany: 3 isolates", fixed = TRUE)
 })
@@ -662,11 +690,19 @@ test_that("a choropleth with all isolates in one country still draws a legend sc
     legend = TRUE,
     legend_pos = "topleft"
   )
-  rows <- data.frame(isolate = paste0("i", 1:5), geo_loc_name_country = "Switzerland")
+  rows <- data.frame(
+    isolate = paste0("i", 1:5),
+    geo_loc_name_country = "Switzerland"
+  )
   m <- impl$build_choropleth(leaflet(), rows, o)
-  legend <- Filter(function(x) x$method == "addLegend", m$x$calls)[[1]]$args[[1]]
+  legend <- Filter(function(x) x$method == "addLegend", m$x$calls)[[1]]$args[[
+    1
+  ]]
   expect_identical(legend$type, "numeric")
-  expect_identical(as.character(legend$labels[c(1, length(legend$labels))]), c("0", "5"))
+  expect_identical(
+    as.character(legend$labels[c(1, length(legend$labels))]),
+    c("0", "5")
+  )
 })
 
 test_that("isolates sharing one spot are grouped even with clustering off", {
@@ -684,7 +720,10 @@ test_that("isolates sharing one spot are grouped even with clustering off", {
   )
   m <- impl$build_markers(leaflet(), coords_fixture(), o)
   call <- Filter(function(x) x$method == "addCircleMarkers", m$x$calls)[[1]]
-  opts <- Filter(function(a) is.list(a) && "maxClusterRadius" %in% names(a), call$args)[[1]]
+  opts <- Filter(
+    function(a) is.list(a) && "maxClusterRadius" %in% names(a),
+    call$args
+  )[[1]]
   expect_identical(opts$maxClusterRadius, impl$COINCIDENT_PX)
   expect_true(opts$spiderfyOnMaxZoom)
 })
@@ -699,14 +738,19 @@ test_that("pending geocodes count only places missing from the database cache", 
     geo_loc_coordinates = c(NA, NA, "48.857, 2.352")
   )
   expect_identical(impl$geocode_pending_count(meta, db), 2L)
-  write_geocodes(db, data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4))
+  write_geocodes(
+    db,
+    data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4)
+  )
   expect_identical(impl$geocode_pending_count(meta, db), 1L)
 })
 
 test_that("isolates placed at city level get an info line naming them", {
   s <- impl$empty_geocode_status()
   s$problems <- impl$geo_problems(
-    "postcode_fallback", c("iso_1", "iso_2"), "Postal code",
+    "postcode_fallback",
+    c("iso_1", "iso_2"),
+    "Postal code",
     c("99999, placed at Berlin, Germany", "00000, placed at Munich, Germany")
   )
   html <- as.character(impl$geo_advisories(s, "show_all"))
@@ -728,13 +772,20 @@ test_that("the geocoding estimate follows the measured pace", {
   expect_match(later, "data-total=\"126\"", fixed = TRUE)
   expect_match(later, "Remaining time 2:06 / 2:36", fixed = TRUE)
 
-  expect_match(as.character(impl$geocode_waiter_html(0)), "Preparing map", fixed = TRUE)
+  expect_match(
+    as.character(impl$geocode_waiter_html(0)),
+    "Preparing map",
+    fixed = TRUE
+  )
 })
 
 test_that("a fitted view keeps a margin around the outermost isolates", {
   coords <- data.frame(longitude = c(-120, 170), latitude = c(-40, 60))
   call <- impl$frame_coords(leaflet(), coords)$x$fitBounds
-  expect_identical(call[[5]]$padding, c(impl$FIT_PADDING_PX, impl$FIT_PADDING_PX))
+  expect_identical(
+    call[[5]]$padding,
+    c(impl$FIT_PADDING_PX, impl$FIT_PADDING_PX)
+  )
 })
 
 # --- State/province choropleth ---------------------------------------------------
@@ -793,7 +844,10 @@ test_that("build_map_coords() assigns states and reports the isolates it cannot 
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   # Served from the database's geocode cache, so no network is needed.
-  write_geocodes(db, data.frame(place = "Germany", latitude = 51.0, longitude = 10.4))
+  write_geocodes(
+    db,
+    data.frame(place = "Germany", latitude = 51.0, longitude = 10.4)
+  )
   meta <- data.frame(
     isolate = c("A", "B", "C"),
     geo_loc_name_country = "Germany",
@@ -802,7 +856,10 @@ test_that("build_map_coords() assigns states and reports the isolates it cannot 
   )
   built <- impl$build_map_coords(meta, db)
   expect_identical(built$coords$isolate, c("A", "B", "C"))
-  expect_identical(built$coords$region_admin1, c(german_state("Bavaria"), NA, NA))
+  expect_identical(
+    built$coords$region_admin1,
+    c(german_state("Bavaria"), NA, NA)
+  )
   # A country-only place is mapped at the country's centre but not counted in
   # whichever state that centre lies in.
   probs <- built$status$problems
@@ -821,11 +878,22 @@ test_that("build_map_coords() assigns states and reports the isolates it cannot 
 test_that("state-level notes only show while the choropleth counts by state", {
   s <- impl$empty_geocode_status()
   s$problems <- rbind(
-    impl$geo_problems("admin1_uncounted", "a", "Country", "Germany (country only)"),
+    impl$geo_problems(
+      "admin1_uncounted",
+      "a",
+      "Country",
+      "Germany (country only)"
+    ),
     impl$geo_problems("bad_coords", "b", "Coordinates", "x")
   )
-  expect_identical(impl$status_for_view(s, "Markers", "admin1")$problems$kind, "bad_coords")
-  expect_identical(impl$status_for_view(s, "Choropleth", "country")$problems$kind, "bad_coords")
+  expect_identical(
+    impl$status_for_view(s, "Markers", "admin1")$problems$kind,
+    "bad_coords"
+  )
+  expect_identical(
+    impl$status_for_view(s, "Choropleth", "country")$problems$kind,
+    "bad_coords"
+  )
   shown <- impl$status_for_view(s, "Choropleth", "admin1")
   expect_identical(shown$problems$kind, c("admin1_uncounted", "bad_coords"))
   html <- as.character(impl$geo_advisories(shown, "show_all"))
@@ -840,7 +908,12 @@ test_that("state-level notes only show while the choropleth counts by state", {
 test_that("states are counted over every region of each country with isolates", {
   rows <- data.frame(
     isolate = paste0("i", 1:4),
-    region_admin1 = c(german_state("Bavaria"), german_state("Bavaria"), german_state("Berlin"), NA)
+    region_admin1 = c(
+      german_state("Bavaria"),
+      german_state("Bavaria"),
+      german_state("Berlin"),
+      NA
+    )
   )
   shapes <- list(admin1 = impl$admin1_shapes(rows$region_admin1))
   expect_identical(nrow(shapes$admin1), 16L)
@@ -892,7 +965,10 @@ test_that("build_map() draws the state level from the shown points, scaled over 
   expect_false(grepl("Germany", polys[[1]], fixed = TRUE))
   expect_false(grepl("France", polys[[2]], fixed = TRUE))
   legend <- m$x$calls[[which(methods == "addLegend")]]$args[[1]]
-  expect_identical(as.character(legend$labels[c(1, length(legend$labels))]), c("0", "3"))
+  expect_identical(
+    as.character(legend$labels[c(1, length(legend$labels))]),
+    c("0", "3")
+  )
 
   # Nothing counted in the window at all: the scale still has a width.
   expect_identical(impl$count_domain(c(NA_integer_, NA_integer_)), c(0, 1))
@@ -909,7 +985,7 @@ test_that("a plot saved before the state level existed restores counting by coun
       root$sendInputMessage <- function(id, message) {
         assign(id, message, envir = sent)
       }
-      restore(list(map_mode = "Choropleth", map_region_scale = "Blues"))
+      restore(list(map_mode = "Choropleth", map_region_scale = "plasma"))
       expect_identical(sent$map_region_level$selected, "country")
       restore(list(map_mode = "Choropleth", map_region_level = "admin1"))
       expect_identical(sent$map_region_level$selected, "admin1")
@@ -941,8 +1017,14 @@ test_that("the Show filter offers every country with its isolate count", {
 
 test_that("each isolate is counted once, under its point's country first", {
   coords <- data.frame(isolate = c("a", "b"), map_country = c("FRA", NA))
-  regions <- data.frame(isolate = c("a", "c", "d"), country_code = c("DEU", "DEU", "ESP"))
-  expect_identical(impl$focus_counts(coords, regions), c(DEU = 1L, ESP = 1L, FRA = 1L))
+  regions <- data.frame(
+    isolate = c("a", "c", "d"),
+    country_code = c("DEU", "DEU", "ESP")
+  )
+  expect_identical(
+    impl$focus_counts(coords, regions),
+    c(DEU = 1L, ESP = 1L, FRA = 1L)
+  )
   expect_identical(impl$focus_counts(NULL, regions), c(DEU = 2L, ESP = 1L))
   expect_identical(impl$focus_counts(coords, NULL), c(FRA = 1L))
 })
@@ -953,7 +1035,10 @@ test_that("the Show filter keeps the rows of the selected countries", {
     map_country = c("DEU", "FRA", NA),
     country_code = c("DEU", "DEU", "FRA")
   )
-  expect_identical(impl$focus_rows(rows, character(0))$isolate, c("a", "b", "c"))
+  expect_identical(
+    impl$focus_rows(rows, character(0))$isolate,
+    c("a", "b", "c")
+  )
   expect_identical(impl$focus_rows(rows, NULL)$isolate, c("a", "b", "c"))
   expect_identical(impl$focus_rows(rows, "FRA")$isolate, "b")
   expect_identical(impl$focus_rows(rows, "FRA", "country_code")$isolate, "c")
@@ -961,7 +1046,11 @@ test_that("the Show filter keeps the rows of the selected countries", {
 
 test_that("a Show selection limits what every choropleth level draws", {
   regions <- meta_fixture()
-  regions$country_code <- ifelse(regions$geo_loc_name_country == "Germany", "DEU", "FRA")
+  regions$country_code <- ifelse(
+    regions$geo_loc_name_country == "Germany",
+    "DEU",
+    "FRA"
+  )
   o <- choro_opts("country")
   o$focus <- "FRA"
   polys <- polygon_texts(impl$build_map(NULL, o, regions = regions))
@@ -980,7 +1069,12 @@ test_that("a Show selection limits what every choropleth level draws", {
   o <- choro_opts("admin1")
   o$focus <- c("DEU", "FRA")
   shapes <- list(admin1 = impl$admin1_shapes(coords$region_admin1))
-  polys <- polygon_texts(impl$build_map(coords, o, full_coords = coords, shapes = shapes))
+  polys <- polygon_texts(impl$build_map(
+    coords,
+    o,
+    full_coords = coords,
+    shapes = shapes
+  ))
   expect_identical(length(polys), 2L)
   expect_match(polys[[1]], "France", fixed = TRUE)
   expect_false(grepl("Spain", polys[[1]], fixed = TRUE))
@@ -988,7 +1082,12 @@ test_that("a Show selection limits what every choropleth level draws", {
 
   # Selecting only France leaves no state polygons, just France's outline.
   o$focus <- "FRA"
-  polys <- polygon_texts(impl$build_map(coords, o, full_coords = coords, shapes = shapes))
+  polys <- polygon_texts(impl$build_map(
+    coords,
+    o,
+    full_coords = coords,
+    shapes = shapes
+  ))
   expect_identical(length(polys), 1L)
   expect_false(grepl("Bavaria", polys[[1]], fixed = TRUE))
 })
@@ -1002,7 +1101,12 @@ test_that("a choropleth still draws its regions for an empty date window", {
     region_admin1 = german_state("Bavaria")
   )
   shapes <- list(admin1 = impl$admin1_shapes(coords$region_admin1))
-  polys <- polygon_texts(impl$build_map(coords[0, ], o, full_coords = coords, shapes = shapes))
+  polys <- polygon_texts(impl$build_map(
+    coords[0, ],
+    o,
+    full_coords = coords,
+    shapes = shapes
+  ))
   expect_identical(length(polys), 2L)
   expect_match(polys[[2]], "Bavaria, Germany: 0 isolates", fixed = TRUE)
 })
@@ -1034,14 +1138,19 @@ test_that("a Show selection masks every country outside it", {
   # The window reaches past the coast but not across a land border, and an
   # unselected enclave stays hidden.
   inside <- function(focus, lon, lat) {
-    pts <- st_sfc(lapply(seq_along(lon), function(i) st_point(c(lon[i], lat[i]))))
+    pts <- st_sfc(lapply(seq_along(lon), function(i) {
+      st_point(c(lon[i], lat[i]))
+    }))
     lengths(st_intersects(pts, impl$focus_window(focus))) > 0
   }
   # Johannesburg; 10 km off Durban; Maseru (Lesotho); Gaborone (Botswana).
   lon <- c(28.05, 31.15, 27.48, 25.91)
   lat <- c(-26.20, -29.86, -29.31, -24.65)
   expect_identical(inside("ZAF", lon, lat), c(TRUE, TRUE, FALSE, FALSE))
-  expect_identical(inside(c("ZAF", "LSO"), lon, lat), c(TRUE, TRUE, TRUE, FALSE))
+  expect_identical(
+    inside(c("ZAF", "LSO"), lon, lat),
+    c(TRUE, TRUE, TRUE, FALSE)
+  )
 
   o <- choro_opts("country")
   o$mode <- "Markers"
@@ -1049,7 +1158,10 @@ test_that("a Show selection masks every country outside it", {
   # The frame reaches past +-180, which sf warns about on a long/lat layer.
   expect_no_warning(m <- impl$build_map(NULL, o))
   expect_identical(length(polygon_texts(m)), 0L)
-  expect_identical(sum(vapply(m$x$calls, `[[`, "", "method") == "addPolygons"), 1L)
+  expect_identical(
+    sum(vapply(m$x$calls, `[[`, "", "method") == "addPolygons"),
+    1L
+  )
   expect_match(widget_text(m), impl$FOCUS_MASK_PANE, fixed = TRUE)
   expect_match(widget_text(m), impl$FOCUS_MASK_COLOR, fixed = TRUE)
   # Its own padded renderer, redrawn while the map pans or flies, so no tiles
@@ -1058,7 +1170,11 @@ test_that("a Show selection masks every country outside it", {
   hooks <- vapply(m$jsHooks$render, `[[`, "", "code")
   expect_true(impl$FOCUS_MASK_FOLLOW_JS %in% hooks)
   o$focus <- NULL
-  expect_false(grepl(impl$FOCUS_MASK_PANE, widget_text(impl$build_map(NULL, o)), fixed = TRUE))
+  expect_false(grepl(
+    impl$FOCUS_MASK_PANE,
+    widget_text(impl$build_map(NULL, o)),
+    fixed = TRUE
+  ))
 })
 
 test_that("re-clustering charts on zoom keeps the one legend", {
@@ -1074,7 +1190,10 @@ test_that("re-clustering charts on zoom keeps the one legend", {
       root <- .subset2(session, "parent")
       root$sendCustomMessage <- function(type, message) {
         if (identical(type, "leaflet-calls")) {
-          sent$methods <- c(sent$methods, vapply(message$calls, `[[`, "", "method"))
+          sent$methods <- c(
+            sent$methods,
+            vapply(message$calls, `[[`, "", "method")
+          )
         }
       }
       session$setInputs(
@@ -1135,7 +1254,10 @@ test_that("Play shows each marker from the frame its date is reached", {
     setNames(c(1L, 2L, 2L, 2L, 3L, 3L), paste0("ISO-", 1:6))
   )
   # The last frame is the window as drawn.
-  expect_identical(unclass(tl$labels)[3], impl$format_daterange_label(p$opts$daterange))
+  expect_identical(
+    unclass(tl$labels)[3],
+    impl$format_daterange_label(p$opts$daterange)
+  )
   # A scale fixed to the full range keeps the drawn colours and legend.
   expect_null(tl$markers$fills)
   expect_null(tl$legends)
@@ -1151,7 +1273,10 @@ test_that("Play's markers are the ones the map draws, by the same ids", {
   o$permanent <- FALSE
   o$label_size <- 12
   m <- impl$build_markers(leaflet(), coords_fixture(), o)
-  call <- Filter(function(cl) identical(cl$method, "addCircleMarkers"), m$x$calls)[[1]]
+  call <- Filter(
+    function(cl) identical(cl$method, "addCircleMarkers"),
+    m$x$calls
+  )[[1]]
   # layerId, then clusterId, as leaflet serialises them.
   expect_identical(call$args[[4]], coords_fixture()$isolate)
   expect_identical(call$args[[8]], impl$MARKER_CLUSTER_ID)
@@ -1159,7 +1284,11 @@ test_that("Play's markers are the ones the map draws, by the same ids", {
 
 test_that("Play restyles every region per frame, with the legend following an unfixed scale", {
   regions <- meta_fixture()
-  regions$country_code <- ifelse(regions$geo_loc_name_country == "Germany", "DEU", "FRA")
+  regions$country_code <- ifelse(
+    regions$geo_loc_name_country == "Germany",
+    "DEU",
+    "FRA"
+  )
   o <- anim_opts("Choropleth")
   o$region_fixed_scale <- FALSE
   p <- list(opts = o, coords = coords_fixture(), regions = regions)
@@ -1170,7 +1299,10 @@ test_that("Play restyles every region per frame, with the legend following an un
   de <- grep("^Germany: ", labels[[1]])
   expect_identical(labels[[1]][de], "Germany: 1 isolates")
   expect_identical(labels[[3]][de], "Germany: 3 isolates")
-  expect_identical(lengths(lapply(tl$regions$fills, unclass)), rep(length(ids), 3L))
+  expect_identical(
+    lengths(lapply(tl$regions$fills, unclass)),
+    rep(length(ids), 3L)
+  )
   # The count range grows with the window, so the legend changes with it.
   expect_identical(length(tl$legends$idx), 3L)
   expect_true(length(tl$legends$items) > 1L)
@@ -1190,9 +1322,16 @@ test_that("a window below the fixed scale's start still shades its regions", {
   # The full range's scale starts at its smallest final count; a partial window
   # counting fewer used to fall outside it and draw as the no-data grey.
   regions <- meta_fixture()
-  regions$country_code <- ifelse(regions$geo_loc_name_country == "Germany", "DEU", "FRA")
+  regions$country_code <- ifelse(
+    regions$geo_loc_name_country == "Germany",
+    "DEU",
+    "FRA"
+  )
   o <- anim_opts("Choropleth")
-  first <- impl$filter_coords(regions, modifyList(o, list(daterange = anim_bins()[c(1, 1)])))
+  first <- impl$filter_coords(
+    regions,
+    modifyList(o, list(daterange = anim_bins()[c(1, 1)]))
+  )
   st <- impl$choropleth_state(first, o, regions)
   de <- grep("^Germany: 1 isolates", st$label)
   expect_false(identical(st$fill[de], "#f0f0f0"))
@@ -1211,9 +1350,13 @@ test_that("Play updates each drawn chart in place, by the id it was drawn with",
   p <- list(opts = o, coords = coords_fixture())
   drawn <- impl$build_charts(leaflet(), coords_fixture(), o, coords_fixture())
   # One options entry per chart, each carrying its id.
-  chart_ids <- function(options) vapply(options, function(x) x$static$layerId, "")
+  chart_ids <- function(options) {
+    vapply(options, function(x) x$static$layerId, "")
+  }
   drawn_ids <- chart_ids(
-    Filter(function(cl) identical(cl$method, "addMinicharts"), drawn$x$calls)[[1]]$args[[1]]
+    Filter(function(cl) identical(cl$method, "addMinicharts"), drawn$x$calls)[[
+      1
+    ]]$args[[1]]
   )
   tl <- impl$anim_timeline(p, anim_bins())
   expect_identical(tl$kind, "charts")
@@ -1226,7 +1369,10 @@ test_that("Play updates each drawn chart in place, by the id it was drawn with",
 # Metadata with one isolate carrying coordinates, one whose place is cached and
 # one whose place is not (Paris), which only an online lookup can place.
 consent_meta <- function(db) {
-  write_geocodes(db, data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4))
+  write_geocodes(
+    db,
+    data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4)
+  )
   data.frame(
     isolate = c("A", "B", "C"),
     sample_collection_date = c("2026-01-14", "2026-02-18", "2026-03-03"),
@@ -1239,14 +1385,20 @@ consent_meta <- function(db) {
 
 test_that("a declined lookup sends nothing and maps what is known offline", {
   stub <- nominatim_stub()
-  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  local_envvar(
+    PHYLOTRACE_NOMINATIM_URL = stub$url,
+    PHYLOTRACE_GEOCODER_ONLINE = "true"
+  )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   meta <- consent_meta(db)
 
   built <- impl$build_map_coords(meta, db, skip_lookup = "declined")
   expect_length(stub$requests(), 0L)
-  expect_identical(built$coords$isolate[!is.na(built$coords$latitude)], c("A", "B"))
+  expect_identical(
+    built$coords$isolate[!is.na(built$coords$latitude)],
+    c("A", "B")
+  )
   expect_identical(built$status$geocode_stop, "declined")
   # Countries still reach the choropleth.
   expect_identical(built$regions$isolate, c("A", "B", "C"))
@@ -1259,7 +1411,10 @@ test_that("a declined lookup sends nothing and maps what is known offline", {
 
 test_that("with the lookup switched off in config.yml nothing is sent", {
   stub <- nominatim_stub()
-  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "false")
+  local_envvar(
+    PHYLOTRACE_NOMINATIM_URL = stub$url,
+    PHYLOTRACE_GEOCODER_ONLINE = "false"
+  )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   meta <- consent_meta(db)
@@ -1274,18 +1429,44 @@ test_that("the consent dialog says what is sent, to whom, and what is not", {
   html <- as.character(impl$geocode_consent_dialog(NS("x"), 3L, 2L, 9L, osm))
   expect_match(html, "Look up isolate locations online?", fixed = TRUE)
   expect_match(html, "name 3 places whose coordinates", fixed = TRUE)
-  expect_match(html, "Nominatim service (nominatim.openstreetmap.org)", fixed = TRUE)
-  expect_match(html, "postcode, city, state/province and country, and your IP address", fixed = TRUE)
-  expect_match(html, "isolate IDs, sequences or any other metadata", fixed = TRUE)
+  expect_match(
+    html,
+    "Nominatim service (nominatim.openstreetmap.org)",
+    fixed = TRUE
+  )
+  expect_match(
+    html,
+    "postcode, city, state/province and country, and your IP address",
+    fixed = TRUE
+  )
+  expect_match(
+    html,
+    "isolate IDs, sequences or any other metadata",
+    fixed = TRUE
+  )
   expect_match(html, "load from OpenStreetMap or Esri servers", fixed = TRUE)
-  expect_match(html, "Without the lookup, 2 of 9 isolates can be placed", fixed = TRUE)
-  expect_match(html, "https://operations.osmfoundation.org/policies/nominatim/", fixed = TRUE)
-  expect_match(html, "https://osmfoundation.org/wiki/Privacy_Policy", fixed = TRUE)
+  expect_match(
+    html,
+    "Without the lookup, 2 of 9 isolates can be placed",
+    fixed = TRUE
+  )
+  expect_match(
+    html,
+    "https://operations.osmfoundation.org/policies/nominatim/",
+    fixed = TRUE
+  )
+  expect_match(
+    html,
+    "https://osmfoundation.org/wiki/Privacy_Policy",
+    fixed = TRUE
+  )
   expect_match(html, "Skip lookup", fixed = TRUE)
   expect_match(html, "Cancel", fixed = TRUE)
   expect_match(html, "without asking", fixed = TRUE)
 
-  lab <- geocoder_settings(function(k) if (k == "nominatim_url") "https://geo.lab.example")
+  lab <- geocoder_settings(function(k) {
+    if (k == "nominatim_url") "https://geo.lab.example"
+  })
   html <- as.character(
     impl$geocode_consent_dialog(NS("x"), 1L, 0L, 1L, lab, can_store = FALSE)
   )
@@ -1333,52 +1514,69 @@ with_map_engine <- function(db, meta, expr, ..., db_path = reactive(db)) {
 
 test_that("Generate asks before it takes effect and remembers consent per database", {
   stub <- nominatim_stub()
-  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  local_envvar(
+    PHYLOTRACE_NOMINATIM_URL = stub$url,
+    PHYLOTRACE_GEOCODER_ONLINE = "true"
+  )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   meta <- consent_meta(db)
 
-  with_map_engine(db, meta, stub = stub, quote({
-    # Asked first; nothing is sent, applied or drawn while the question is open.
-    press(1L)
-    expect_true(is.function(consent_pending()))
-    expect_null(generate())
-    expect_false(isTRUE(generated()))
+  with_map_engine(
+    db,
+    meta,
+    stub = stub,
+    quote({
+      # Asked first; nothing is sent, applied or drawn while the question is open.
+      press(1L)
+      expect_true(is.function(consent_pending()))
+      expect_null(generate())
+      expect_false(isTRUE(generated()))
 
-    # Cancel leaves it that way, with Generate still on offer.
-    session$setInputs(geocode_consent_cancel = 1)
-    expect_null(consent_pending())
-    expect_null(generate())
-    expect_false(isTRUE(generated()))
-    expect_true(retry_generate())
+      # Cancel leaves it that way, with Generate still on offer.
+      session$setInputs(geocode_consent_cancel = 1)
+      expect_null(consent_pending())
+      expect_null(generate())
+      expect_false(isTRUE(generated()))
+      expect_true(retry_generate())
 
-    # Mapping without the lookup draws what is known, and can be retried.
-    press(2L)
-    session$setInputs(geocode_consent_skip = 1)
-    expect_identical(generate(), 2L)
-    expect_true(isTRUE(generated()))
-    expect_length(stub$requests(), 0L)
-    expect_identical(map_geocode_status()$geocode_stop, "declined")
-    expect_identical(map_geocode_status()$n_mapped, 2L)
-    expect_true(retry_generate())
+      # Mapping without the lookup draws what is known, and can be retried.
+      press(2L)
+      session$setInputs(geocode_consent_skip = 1)
+      expect_identical(generate(), 2L)
+      expect_true(isTRUE(generated()))
+      expect_length(stub$requests(), 0L)
+      expect_identical(map_geocode_status()$geocode_stop, "declined")
+      expect_identical(map_geocode_status()$n_mapped, 2L)
+      expect_true(retry_generate())
 
-    # Agreeing sends the one new place and stores the consent when told to.
-    press(3L)
-    session$setInputs(geocode_consent_remember = TRUE, geocode_consent_yes = 1)
-    expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Paris%2C%20France")
-    expect_true(read_geocode_consent(db))
-    expect_identical(map_geocode_status()$n_mapped, 3L)
-    expect_false(retry_generate())
+      # Agreeing sends the one new place and stores the consent when told to.
+      press(3L)
+      session$setInputs(
+        geocode_consent_remember = TRUE,
+        geocode_consent_yes = 1
+      )
+      expect_identical(
+        stub$requests(),
+        "format=jsonv2&limit=1&q=Paris%2C%20France"
+      )
+      expect_true(read_geocode_consent(db))
+      expect_identical(map_geocode_status()$n_mapped, 3L)
+      expect_false(retry_generate())
 
-    # Clearing the cache gives the next Generate something to do again.
-    session$setInputs(map_clear_cache_confirm = 1)
-    expect_true(retry_generate())
-  }))
+      # Clearing the cache gives the next Generate something to do again.
+      session$setInputs(map_clear_cache_confirm = 1)
+      expect_true(retry_generate())
+    })
+  )
 })
 
 test_that("stored consent skips the question, and revoking it brings it back", {
   stub <- nominatim_stub()
-  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  local_envvar(
+    PHYLOTRACE_NOMINATIM_URL = stub$url,
+    PHYLOTRACE_GEOCODER_ONLINE = "true"
+  )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   meta <- consent_meta(db)
@@ -1387,63 +1585,90 @@ test_that("stored consent skips the question, and revoking it brings it back", {
   build_db(other, default_local(), metadata = meta_df(c("A", "B", "C")))
   path <- reactiveVal(db)
 
-  with_map_engine(db, meta, db_path = path, path = path, other = other, stub = stub, quote({
-    press(1L)
-    expect_null(consent_pending())
-    expect_identical(stub$requests(), "format=jsonv2&limit=1&q=Paris%2C%20France")
+  with_map_engine(
+    db,
+    meta,
+    db_path = path,
+    path = path,
+    other = other,
+    stub = stub,
+    quote({
+      press(1L)
+      expect_null(consent_pending())
+      expect_identical(
+        stub$requests(),
+        "format=jsonv2&limit=1&q=Paris%2C%20France"
+      )
 
-    # Another database has its own answer: it asks.
-    path(other)
-    press(2L)
-    expect_true(is.function(consent_pending()))
-    session$setInputs(geocode_consent_cancel = 1)
-    expect_length(stub$requests(), 1L)
+      # Another database has its own answer: it asks.
+      path(other)
+      press(2L)
+      expect_true(is.function(consent_pending()))
+      session$setInputs(geocode_consent_cancel = 1)
+      expect_length(stub$requests(), 1L)
 
-    # Revoked in the sidebar, the first database asks again once a place is new.
-    path(db)
-    session$setInputs(map_revoke_consent = 1)
-    expect_false(read_geocode_consent(db))
-    press(3L)
-    expect_null(consent_pending())
-    clear_geocodes(db)
-    press(4L)
-    expect_true(is.function(consent_pending()))
-    expect_length(stub$requests(), 1L)
-  }))
+      # Revoked in the sidebar, the first database asks again once a place is new.
+      path(db)
+      session$setInputs(map_revoke_consent = 1)
+      expect_false(read_geocode_consent(db))
+      press(3L)
+      expect_null(consent_pending())
+      clear_geocodes(db)
+      press(4L)
+      expect_true(is.function(consent_pending()))
+      expect_length(stub$requests(), 1L)
+    })
+  )
 })
 
 test_that("with the lookup switched off Generate neither asks nor sends", {
   stub <- nominatim_stub()
-  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "false")
+  local_envvar(
+    PHYLOTRACE_NOMINATIM_URL = stub$url,
+    PHYLOTRACE_GEOCODER_ONLINE = "false"
+  )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   meta <- consent_meta(db)
 
-  with_map_engine(db, meta, stub = stub, quote({
-    press(1L)
-    expect_null(consent_pending())
-    expect_length(stub$requests(), 0L)
-    expect_identical(map_geocode_status()$geocode_stop, "disabled")
-    # Generating again would change nothing, so it is not offered.
-    expect_false(retry_generate())
-    html <- as.character(output$map_geocode_status_ui$html)
-    expect_match(html, "Online place lookup is switched off", fixed = TRUE)
-  }))
+  with_map_engine(
+    db,
+    meta,
+    stub = stub,
+    quote({
+      press(1L)
+      expect_null(consent_pending())
+      expect_length(stub$requests(), 0L)
+      expect_identical(map_geocode_status()$geocode_stop, "disabled")
+      # Generating again would change nothing, so it is not offered.
+      expect_false(retry_generate())
+      html <- as.character(output$map_geocode_status_ui$html)
+      expect_match(html, "Online place lookup is switched off", fixed = TRUE)
+    })
+  )
 })
 
 test_that("a Generate that was never asked about sends nothing without consent", {
   stub <- nominatim_stub()
-  local_envvar(PHYLOTRACE_NOMINATIM_URL = stub$url, PHYLOTRACE_GEOCODER_ONLINE = "true")
+  local_envvar(
+    PHYLOTRACE_NOMINATIM_URL = stub$url,
+    PHYLOTRACE_GEOCODER_ONLINE = "true"
+  )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
   meta <- consent_meta(db)
 
-  with_map_engine(db, meta, stub = stub, quote({
-    generate(1L)
-    session$flushReact()
-    expect_length(stub$requests(), 0L)
-    expect_identical(map_geocode_status()$geocode_stop, "declined")
-  }))
+  with_map_engine(
+    db,
+    meta,
+    stub = stub,
+    quote({
+      generate(1L)
+      session$flushReact()
+      expect_length(stub$requests(), 0L)
+      expect_identical(map_geocode_status()$geocode_stop, "declined")
+    })
+  )
 })
 
 test_that("a map that fails to build leaves the earlier one and can be retried", {
@@ -1458,12 +1683,16 @@ test_that("a map that fails to build leaves the earlier one and can be retried",
     lockBinding("admin1_of", impl)
   })
   assign("admin1_of", function(...) stop("no projection"), envir = impl)
-  with_map_engine(db, meta, quote({
-    press(1L)
-    expect_false(isTRUE(generated()))
-    expect_null(map_coords())
-    expect_true(retry_generate())
-  }))
+  with_map_engine(
+    db,
+    meta,
+    quote({
+      press(1L)
+      expect_false(isTRUE(generated()))
+      expect_null(map_coords())
+      expect_true(retry_generate())
+    })
+  )
 })
 
 test_that("the OpenStreetMap basemap credits its contributors", {

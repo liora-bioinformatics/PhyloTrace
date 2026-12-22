@@ -1902,6 +1902,10 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     bottom: -1px;
     z-index: 5;
     padding: 8px 10px;
+    // Chromium doesn't clip a backdrop-filter layer to its ancestor's rounded
+    // overflow, so the strip has to carry the box's bottom corners itself.
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
 }
 
 .ad-plot-name {
