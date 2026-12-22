@@ -150,7 +150,7 @@ server <- function(id) {
         showNotification(
           paste(
             "Could not create the report. Please try again or email",
-            "info@liora-bioinformatics.com."
+            "info@phylotrace.com."
           ),
           type = "warning",
           duration = 10
