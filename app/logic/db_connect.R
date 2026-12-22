@@ -54,14 +54,16 @@ LIVE_BUSY_TIMEOUT_MS <- 250L
 #' Callers remain responsible for [DBI::dbDisconnect()].
 #'
 #' @param db_path Character path to the SQLite database file.
-#' @param ... Further arguments passed to [DBI::dbConnect()], e.g.
-#'   `synchronous = NULL` or `flags`.
+#' @param ... Further arguments passed to [DBI::dbConnect()], e.g. `flags`.
+#' @param synchronous SQLite synchronous mode, as for [RSQLite::SQLite()]'s
+#'   `dbConnect()` method (default `"off"`, as there); `NULL` leaves it alone.
+#'   Applied after the busy timeout, best effort.
 #' @param create Logical. `TRUE` to allow SQLite to create `db_path` when it
 #'   does not exist - for a caller whose job is to build a new database file,
 #'   such as the export module's atomic `.part` file. Defaults to `FALSE`.
 #' @return DBI connection object.
 #' @export
-connect <- function(db_path, ..., create = FALSE) {
+connect <- function(db_path, ..., synchronous = "off", create = FALSE) {
   # Do not conjure the database. RSQLite's default flags include SQLITE_CREATE,
   # so a path that no longer resolves - a database deleted, renamed or unmounted
   # while the session is open - comes back as a brand new *empty* file. That is
@@ -86,7 +88,11 @@ connect <- function(db_path, ..., create = FALSE) {
     )
   }
 
-  con <- dbConnect(SQLite(), db_path, ...)
+  # RSQLite would set the synchronous mode inside dbConnect(), before the busy
+  # timeout below is armed, so while a typing run holds the write lock it
+  # failed at once and every connection warned "Couldn't set synchronous mode:
+  # database is locked" (PB-68). Set it here instead, once the wait is armed.
+  con <- dbConnect(SQLite(), db_path, ..., synchronous = NULL)
   # Succeeds even when the file is not a database - the PRAGMA touches no page,
   # so probing callers still get their error from the first real query.
   dbExecute(
@@ -96,6 +102,20 @@ connect <- function(db_path, ..., create = FALSE) {
       getOption("phylotrace.busy_timeout", BUSY_TIMEOUT_MS)
     )
   )
+  # Best effort, as in RSQLite: a database still locked after the wait keeps
+  # its default mode, and probing callers get their error from the first query.
+  if (!is.null(synchronous)) {
+    tryCatch(
+      dbExecute(
+        con,
+        sprintf(
+          "PRAGMA synchronous = %s",
+          match.arg(synchronous, c("off", "normal", "full"))
+        )
+      ),
+      error = function(e) NULL
+    )
+  }
   con
 }
 

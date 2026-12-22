@@ -148,6 +148,11 @@ check_parallel_min <- 24L
 # threshold the inline warning is legible enough on its own.
 name_conflict_gate_min <- 5L
 
+# The Process Log panel shows this many of the run log's last lines. The whole
+# log of a long run is megabytes, and re-sending it to the browser on every
+# change kept the session busy (PB-68); the full log stays on disk.
+log_tail_lines <- 1000L
+
 # UI hold keys (app/logic/ui_hold.R). The start click holds under its own key
 # until its handler returns; the genome check then holds under another, so the
 # hand-over between them never leaves a gap and neither can end the other.
@@ -953,6 +958,8 @@ server <- function(
       # closing sweep only - those the log called added but that have none.
       persisted$calls <- character(0)
       persisted$missing <- character(0)
+      # parse_typing_log()'s memo of the log sections already classified.
+      persisted$parsed <- new.env(parent = emptyenv())
     }
     reset_persisted()
 
@@ -3321,7 +3328,19 @@ server <- function(
         character(0)
       }
 
-      log_text(paste(lines, collapse = "\n"))
+      log_text(paste(
+        c(
+          if (length(lines) > log_tail_lines) {
+            sprintf(
+              "... %d earlier line(s) omitted, full log: %s",
+              length(lines) - log_tail_lines,
+              Typing$log_file
+            )
+          },
+          utils::tail(lines, log_tail_lines)
+        ),
+        collapse = "\n"
+      ))
 
       # The stored scheme's profile table, read at launch, resolves the STs
       # claMLST leaves undetermined - including profiles with a locus recorded
@@ -3329,7 +3348,8 @@ server <- function(
       results <- parse_typing_log(
         lines,
         Typing$queued_strains,
-        Typing$cla_scheme$profiles
+        Typing$cla_scheme$profiles,
+        cache = persisted$parsed
       )
       Typing$results <- results
 

@@ -738,3 +738,35 @@ test_that("clamlst_alembic reads the reference's schema marker", {
   expect_identical(pymlst$clamlst_alembic(file.path(dirname(db), "missing.db")), NA_character_)
   expect_identical(pymlst$clamlst_alembic(NA_character_), NA_character_)
 })
+
+test_that("a cached parse of a growing log matches a fresh one (PB-68)", {
+  section <- function(name, closed = TRUE) {
+    c(
+      paste("Processing Strain:", name),
+      "[INFO: 2026-12-18 19:03:30,000] found 2350 genes",
+      "[INFO: 2026-12-18 19:03:42,810] DONE",
+      "cgMLST exit: 0",
+      paste0("AMR: done ", name, " (2 elements)"),
+      if (closed) "Strain finished: 19:03:50"
+    )
+  }
+  strains <- c("s1", "s2", "s3", "s4")
+  cache <- new.env(parent = emptyenv())
+  # Each poll sees the same log with more appended: the open section grows,
+  # then closes, then the next one starts.
+  polls <- list(
+    character(0),
+    section("s1", closed = FALSE)[1:2],
+    section("s1", closed = FALSE),
+    c(section("s1"), section("s2", closed = FALSE)[1:3]),
+    c(section("s1"), section("s2"), section("s3"), "Done!")
+  )
+  for (lines in polls) {
+    expect_identical(
+      pymlst$parse_typing_log(lines, strains, cache = cache),
+      pymlst$parse_typing_log(lines, strains)
+    )
+  }
+  final <- pymlst$parse_typing_log(polls[[5]], strains)
+  expect_identical(final$status, c("Added", "Added", "Added", "Pending"))
+})
