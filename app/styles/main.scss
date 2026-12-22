@@ -6075,7 +6075,9 @@ html .shiny-bound-output[id^="app-typing-"] {
     max-height: none !important;
 }
 
-.bootstrap-select .dropdown-menu .inner {
+// The import wizard is exempt: its pickers set `size`, and their exact row
+// count is kept (see `.table-import-modal` below).
+.bootstrap-select .dropdown-menu .inner:not(.table-import-modal *) {
     max-height: min(24rem, 60vh) !important;
     overflow-y: auto !important;
 }
@@ -6101,6 +6103,16 @@ html .shiny-bound-output[id^="app-typing-"] {
 .bootstrap-select .dropdown-menu .dropdown-item .text {
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+// Except in the hidden copy bootstrap-select builds to measure a row (liHeight
+// in its bundled JS): a wrapper with inline `width: 0`, so with wrapping on,
+// every label broke onto one line per few characters and a "row" measured
+// ~10x too tall. `size` then never capped anything, and the dropup choice
+// went wrong (PB-84). No real picker has an inline zero width.
+.bootstrap-select[style*="width: 0px"] .dropdown-item,
+.bootstrap-select[style*="width: 0px"] .dropdown-item .text {
+    white-space: nowrap;
 }
 
 // The live-search box tracks the menu rather than the (wider) option list, so
@@ -6737,6 +6749,22 @@ table.dataTable thead>tr>th.sorting {
 .table-import-modal .bs-container .dropdown-menu {
     min-width: 100%;
     width: max-content;
+
+    // `size` caps the list at a row count (inline max-height on `.inner`);
+    // this caps the whole menu against the viewport, for screens too short
+    // for even that. The list shrinks and scrolls inside the cap rather than
+    // being clipped. bootstrap-select opens the menu towards the side with
+    // more room, at least ~48vh, so 40vh always fits.
+    &.show {
+        display: flex;
+        flex-direction: column;
+        max-height: 40vh !important;
+    }
+
+    .inner {
+        flex: 0 1 auto;
+        overflow-y: auto;
+    }
 
     .dropdown-item,
     .text,

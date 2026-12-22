@@ -10,7 +10,7 @@ box::use(
   rlang[`%||%`],
   shiny,
   shinyjs[hidden, html, toggle, toggleState],
-  shinyWidgets[pickerInput, virtualSelectInput],
+  shinyWidgets[pickerInput, pickerOptions],
   stats[setNames],
   utils[head],
 )
@@ -30,11 +30,10 @@ box::use(
 # scrolled the dialog to its first control whenever a menu opened.
 .MENU_CONTAINER <- "#shiny-modal"
 
-# Step-1 menus (sheet, key column): rows shown before the list scrolls, so a
-# wide table's column list stays inside the content-sized dialog, and the
-# toggle's width (virtual-select sizes its dropbox to the toggle).
+# Entries the step-1 menus (sheet, key column) show before scrolling, so a wide
+# table's column list stays inside the content-sized dialog. main.scss also caps
+# the wizard's menus at 40vh, for screens too short for even that.
 .MENU_ROWS <- 6L
-.MENU_WIDTH <- "16rem"
 
 # Isolate names listed inline before the rest is summarised as "and N more".
 .LIST_MAX <- 8L
@@ -259,32 +258,33 @@ server <- function(
               shiny$div(
                 class = "table-import-pick",
                 shiny$span(class = "text-muted", "Sheet"),
-                virtualSelectInput(
+                pickerInput(
                   ns("sheet"),
                   label = NULL,
                   choices = r$sheets,
                   selected = r$sheet,
-                  optionsCount = .MENU_ROWS,
-                  hideClearButton = TRUE,
-                  dropboxWrapper = .MENU_CONTAINER,
-                  width = .MENU_WIDTH
+                  width = "fit",
+                  options = list(container = .MENU_CONTAINER, size = .MENU_ROWS)
                 )
               )
             },
             shiny$div(
               class = "table-import-pick",
               shiny$span(class = "text-muted", "Match isolates on"),
-              virtualSelectInput(
+              pickerInput(
                 ns("key"),
                 label = NULL,
                 choices = names(r$data),
                 selected = a$key,
-                search = ncol(r$data) > 10L,
-                searchPlaceholderText = "Search columns ...",
-                optionsCount = .MENU_ROWS,
-                hideClearButton = TRUE,
-                dropboxWrapper = .MENU_CONTAINER,
-                width = .MENU_WIDTH
+                width = "fit",
+                # pickerOptions(), not list(): it turns liveSearch into the
+                # data-live-search attribute bootstrap-select reads.
+                options = pickerOptions(
+                  container = .MENU_CONTAINER,
+                  size = .MENU_ROWS,
+                  liveSearch = ncol(r$data) > 10L,
+                  liveSearchPlaceholder = "Search columns ..."
+                )
               )
             )
           ),
