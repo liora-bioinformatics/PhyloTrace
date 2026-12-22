@@ -3613,8 +3613,7 @@ table.dataTable thead>tr>th.sorting {
     gap: var(--bslib-spacer, 1rem);
 }
 
-#scheme-load,
-#db-load {
+#scheme-load {
     font-size: 2em;
     font-family: monospace;
 }
@@ -5667,6 +5666,29 @@ html .shiny-bound-output[id^="app-typing-"] {
     display: flex;
     flex-direction: column;
     gap: 2rem;
+}
+
+// Database loading overlay (main.R): the start screen's database card above
+// the spinner and the stage title.
+.db-load-stage {
+    align-items: center;
+    gap: 1.5rem;
+
+    h5 {
+        margin: 0;
+    }
+}
+
+.db-load-card {
+    width: min(28rem, calc(100vw - 2rem));
+    margin-bottom: 0.5rem;
+    color: var(--bs-body-color);
+    text-align: left;
+
+    .landing-db_thumb {
+        width: 4.5rem;
+        height: 4.5rem;
+    }
 }
 
 .tab-pane[data-value="database_panel"] .sidebar-menu {

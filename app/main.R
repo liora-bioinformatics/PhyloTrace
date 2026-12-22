@@ -623,19 +623,15 @@ server <- function(id) {
       ))
     }
 
-    # Builds the loading-overlay content for one stage of a database load,
-    # keeping the database name under the title so it stays visible while the
-    # title itself changes to narrate progress.
-    loading_stage_html <- function(stage, db_path) {
+    # Builds the loading-overlay content for one stage of a database load:
+    # the database's card (see landing_page$loading_card()) stays put above
+    # the spinner while the title under it changes to narrate progress.
+    loading_stage_html <- function(stage) {
       div(
-        class = "spinner-custom",
+        class = "spinner-custom db-load-stage",
+        db_load_card,
         spin_flower(),
-        div(
-          tags$h5(stage),
-          if (length(db_path) && !is.na(db_path)) {
-            div(id = "db-load", basename(db_path))
-          }
-        )
+        tags$h5(stage)
       )
     }
 
@@ -646,6 +642,10 @@ server <- function(id) {
     # already run inside a reactive context of their own, and this only needs
     # to survive between them, not itself trigger anything.
     db_load_waiter <- NULL
+
+    # The loaded database's card, built once per load by the first observer
+    # below - it reads the database, so not again for every stage's update.
+    db_load_card <- NULL
 
     # Fires the instant a load is requested (button click or external db),
     # strictly before LANDING_PAGE_vals$load_database() below - that reactive
@@ -659,9 +659,10 @@ server <- function(id) {
     observeEvent(
       LANDING_PAGE_vals$loading_started(),
       {
+        db_load_card <<- landing_page$loading_card(LANDING_PAGE_vals$selected_db())
         db_load_waiter <<- Waiter$new(
           id = NULL,
-          html = loading_stage_html("Loading Database ...", NULL)
+          html = loading_stage_html("Loading Database ...")
         )
         db_load_waiter$show()
       },
@@ -710,10 +711,9 @@ server <- function(id) {
       db_gone(FALSE)
       db_gone_handled(FALSE)
 
-      # The overlay is already showing (from the loading_started observer
-      # above) - just point it at the actual file now that db_path is known.
+      # The overlay is already showing, with the database's card (from the
+      # loading_started observer above).
       w <- db_load_waiter
-      w$update(html = loading_stage_html("Loading Database ...", db_path))
 
       # Step 2 (deferred to a later tick): db_path() changing in this same
       # flush also wakes every other module's eager (suspendWhenHidden =
@@ -746,16 +746,10 @@ server <- function(id) {
           # abandoned and the session sent back to the start screen, where
           # loading can simply be retried.
           synced <- guard_db("Loading the database", {
-            w$update(html = loading_stage_html(
-              "Computing allele hashes ...",
-              db_path
-            ))
+            w$update(html = loading_stage_html("Computing allele hashes ..."))
             hash_database(db_path)
 
-            w$update(html = loading_stage_html(
-              "Synchronizing isolate metadata ...",
-              db_path
-            ))
+            w$update(html = loading_stage_html("Synchronizing isolate metadata ..."))
             sync_metadata_table(db_path)
           })
           if (db_failed(synced)) {
@@ -766,7 +760,7 @@ server <- function(id) {
             return()
           }
 
-          w$update(html = loading_stage_html("Preparing workspace ...", db_path))
+          w$update(html = loading_stage_html("Preparing workspace ..."))
 
           # Both of the above write. Readers keyed on db_path() invalidate
           # anyway when it changes, but a reload of the *same* path (the landing

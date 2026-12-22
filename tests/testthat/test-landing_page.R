@@ -1,5 +1,5 @@
 box::use(
-  testthat[expect_equal, expect_identical, expect_true, test_that],
+  testthat[expect_equal, expect_false, expect_identical, expect_null, expect_true, test_that],
   withr[local_tempdir],
 )
 box::use(
@@ -43,4 +43,29 @@ test_that("an unloadable file shows its reason", {
   html <- as.character(impl$db_entry_invalid("Selected", "/x/y/broken.db", "Not a database."))
   expect_true(grepl("broken.db", html, fixed = TRUE))
   expect_true(grepl("Not a database.", html, fixed = TRUE))
+})
+
+test_that("the loading card shows the database without the card's label", {
+  dir <- local_tempdir()
+  db <- file.path(dir, "local.db")
+  build_db(db, default_local(), metadata = meta_df(c("A", "B")))
+
+  html <- as.character(landing_page$loading_card(db))
+  expect_true(grepl("db-load-card", html, fixed = TRUE))
+  expect_true(grepl("local.db", html, fixed = TRUE))
+  expect_true(grepl("Testus organismus", html, fixed = TRUE))
+  expect_false(grepl("landing-db_kicker", html, fixed = TRUE))
+})
+
+test_that("the loading card degrades for an unreadable file and no path", {
+  dir <- local_tempdir()
+  junk <- file.path(dir, "junk.db")
+  writeLines("not a database", junk)
+
+  html <- as.character(landing_page$loading_card(junk))
+  expect_true(grepl("junk.db", html, fixed = TRUE))
+  expect_true(grepl("landing-db_thumb--icon", html, fixed = TRUE))
+
+  expect_null(landing_page$loading_card(NULL))
+  expect_null(landing_page$loading_card(NA_character_))
 })
