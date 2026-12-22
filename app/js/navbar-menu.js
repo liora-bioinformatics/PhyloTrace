@@ -6,3 +6,16 @@ document.addEventListener("shown.bs.tab", function (event) {
   var menu = event.target.closest(".navbar .dropdown-menu");
   if (menu) menu.classList.remove("show");
 });
+
+// The menu also opens on hover (main.scss), which would keep it over the newly
+// shown tab for as long as the pointer rests on the item just picked. Shut the
+// hover rule until the pointer leaves the menu.
+document.addEventListener("click", function (event) {
+  var item = event.target.closest(".navbar .dropdown-item");
+  if (!item) return;
+  var dropdown = item.closest(".dropdown");
+  dropdown.classList.add("pt-menu-picked");
+  dropdown.addEventListener("mouseleave", function () {
+    dropdown.classList.remove("pt-menu-picked");
+  }, { once: true });
+});

@@ -3344,12 +3344,6 @@ td {
     padding-top: 0;
 }
 
-#app-database-menu_custom_fields {
-    .action-label {
-        white-space: nowrap;
-    }
-}
-
 .isolate-selection-table .datatables .dataTables_wrapper div.dataTables_info {
     align-content: center;
 }
@@ -7668,9 +7662,11 @@ table.dataTable.overview-table thead>tr>th,
 // The Database Browser menu (app/view/database.R) opens on hover as well as on
 // click, on the expanded navbar and with a mouse. Without data-bs-popper (set
 // only when Bootstrap opens it) it sits flush under the toggle, so moving the
-// pointer down onto it does not cross a gap that would close it.
+// pointer down onto it does not cross a gap that would close it. After a pick
+// (.pt-menu-picked, app/js/navbar-menu.js) it stays shut until the pointer
+// leaves, so it does not cover the tab that was just opened.
 @media (min-width: 992px) and (hover: hover) {
-    .navbar .dropdown:hover>.dropdown-menu {
+    .navbar .dropdown:not(.pt-menu-picked):hover>.dropdown-menu {
         display: block;
     }
 }
