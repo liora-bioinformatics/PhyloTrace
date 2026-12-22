@@ -42,6 +42,10 @@ RESTART_TIMEOUT_S <- 30
 .state$epoch <- 0L
 .state$notice <- NULL
 .state$tab <- NULL
+# The database the app has open and the tab it shows, kept for a session that
+# ends without the user closing the database (PB-88): see remember_open_db().
+.state$open_db <- NULL
+.state$open_tab <- NULL
 
 #' Restart the Shiny Session
 #'
@@ -60,6 +64,10 @@ RESTART_TIMEOUT_S <- 30
 restart_session <- function(notice = NULL, tab = NULL) {
   .state$notice <- notice
   .state$tab <- tab
+  # Every deliberate way off a database ends here (closing it, a failed load,
+  # the file vanishing, leaving a damaged one), so it is never reopened against
+  # the user's will.
+  forget_open_db()
   runjs(
     "try {
        sessionStorage.setItem(
@@ -95,6 +103,62 @@ take_start_tab <- function() {
   tab <- .state$tab
   .state$tab <- NULL
   tab
+}
+
+#' Remember the Open Database
+#'
+#' Called when a database has finished loading. A session can end without the
+#' user closing the database - standby drops the page's connection (PB-86) -
+#' and the page then reloads into a new session. The path kept here lets that
+#' session open the same database again (PB-88). Closing the database on
+#' purpose always goes through [restart_session()], which forgets it.
+#'
+#' @param path Path of the loaded database.
+#' @return Called for its side effect.
+#' @export
+remember_open_db <- function(path) {
+  .state$open_db <- path
+  .state$open_tab <- NULL
+  invisible(NULL)
+}
+
+#' Remember the Tab Shown With the Open Database
+#'
+#' A plain copy of the navbar selection, kept so a reopened database comes back
+#' on the same tab; reactives cannot be read once the session has ended.
+#'
+#' @param tab Character value of the selected navbar tab.
+#' @return Called for its side effect.
+#' @export
+remember_open_tab <- function(tab) {
+  .state$open_tab <- tab
+  invisible(NULL)
+}
+
+forget_open_db <- function() {
+  .state$open_db <- NULL
+  .state$open_tab <- NULL
+}
+
+#' Take the Database a Dropped Session Had Open
+#'
+#' Called once at the start of a session, after `begin_session()`. Hands the
+#' database over only to a session that is the only one live: a second window
+#' opened next to the first must not open it as well. A file that is no longer
+#' there is not handed over.
+#'
+#' @return `list(path, tab)`, or NULL; cleared on read.
+#' @export
+take_open_db <- function() {
+  if (.state$active > 1L || is.null(.state$open_db)) {
+    return(NULL)
+  }
+  open <- list(path = .state$open_db, tab = .state$open_tab)
+  forget_open_db()
+  if (!file.exists(open$path)) {
+    return(NULL)
+  }
+  open
 }
 
 #' Deregister a Session
