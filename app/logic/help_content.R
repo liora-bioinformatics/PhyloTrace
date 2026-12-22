@@ -7,7 +7,7 @@
 
 box::use(
   rlang[`%||%`],
-  shiny[tagList, tags],
+  shiny[icon, tagList, tags],
   stats[setNames],
 )
 
@@ -15,6 +15,7 @@ box::use(
   app / logic / custom_fields[CUSTOM_TYPES],
   app / logic / custom_import[IMPORT_EXTENSIONS, MISSING_TOKENS, READONLY_METADATA_COLS],
   app / logic / field_labels[field_labels_for],
+  app / logic / urls[WEBSITE],
 )
 
 # Standard metadata fields an import may fill, with what belongs in them.
@@ -214,8 +215,58 @@ box::use(
   )
 }
 
+# The navbar's general Help page: where to look, and how to reach support.
+# app/view/help.R adds the database check below it.
+.getting_help <- function() {
+  tagList(
+    tags$h1("Help"),
+    tags$p(
+      class = "help-lead",
+      "Where to find answers, and how to reach us when something does not",
+      "work as expected."
+    ),
+
+    tags$h2("In PhyloTrace"),
+    tags$ul(
+      tags$li(
+        "A module with a help page of its own shows a", tags$strong("?"),
+        "button at its bottom right."
+      ),
+      tags$li(
+        "Background, features and news: ",
+        tags$a(href = WEBSITE, target = "_blank", rel = "noopener noreferrer", WEBSITE)
+      )
+    ),
+
+    tags$h2("Contact support"),
+    tags$p(
+      "Ask a question or report a problem from within PhyloTrace. Your",
+      "message can include the recent logs and a screenshot, which usually",
+      "lets us find the cause without asking back. Error messages have a",
+      tags$strong("Report"), "button of their own."
+    ),
+    # Opened by app/js/report-issue.js, like the navbar's support button.
+    tags$button(
+      type = "button",
+      class = "btn btn-primary",
+      `data-report-issue` = NA,
+      icon("life-ring"),
+      " Contact support"
+    ),
+    tags$p(
+      class = "mt-3",
+      "Or write to ",
+      tags$a(href = "mailto:info@phylotrace.com", "info@phylotrace.com", .noWS = "after"),
+      "."
+    )
+  )
+}
+
 # Registered help pages, by topic.
-.TOPICS <- list(custom_variables = .custom_variables)
+.TOPICS <- list(
+  custom_variables = .custom_variables,
+  getting_help = .getting_help
+)
 
 #' Help Page Content
 #'

@@ -1,8 +1,8 @@
 // Issue reporting: a Report button on every error notification, plus the
-// navbar #report-issue button. Both open the report modal of
-// app/view/issue_report.R at once, via the input named in the button's
-// data-report-input, then screenshot the page behind it and post that to the
-// same input name + "_shot" while the user writes.
+// navbar #report-issue button and any [data-report-issue] button. All open the
+// report modal of app/view/issue_report.R at once, via the input named in the
+// navbar button's data-report-input, then screenshot the page behind it and
+// post that to the same input name + "_shot" while the user writes.
 //
 // The screenshot uses modern-screenshot (vendored in app/static/js), which has
 // the browser itself render the page. html2canvas re-implements CSS layout and
@@ -94,7 +94,8 @@ function decorate(note) {
 }
 
 document.addEventListener("click", function (event) {
-  if (event.target.closest("#report-issue")) {
+  // [data-report-issue]: the Contact support button on the Help page.
+  if (event.target.closest("#report-issue, [data-report-issue]")) {
     sendReport("inquiry", "");
     return;
   }

@@ -75,6 +75,7 @@ box::use(
       theme_restore_script
     ],
   app / view / about,
+  app / view / help,
   app / view / landing_page,
   app / view / database,
   app / view / db_wizard,
@@ -168,6 +169,7 @@ ui <- function(id) {
             app_version_label()
           ),
           about$ui(ns("about")),
+          help$ui(ns("help"), variant = "navbar"),
           issue_report$ui(ns("issue_report")),
           actionButton(
             inputId = ns("toggle_dark"),
@@ -385,6 +387,24 @@ server <- function(id) {
     session$userData$flag_db_damage <- INTEGRITY$flag
     session$userData$check_db_integrity <- INTEGRITY$check
     observe(INTEGRITY$set_path(LANDING_PAGE_vals$db_path()))
+
+    # The navbar's Help page offers the full check on demand.
+    help$server(
+      "help",
+      topic = "getting_help",
+      diagnose = list(
+        run = INTEGRITY$check,
+        blocked = function() {
+          path <- isolate(LANDING_PAGE_vals$db_path())
+          if (!length(path) || is.na(path) || !nzchar(path)) {
+            "Load a database first."
+          } else if (isTRUE(isolate(TYPING_vals$typing_active()))) {
+            # Its read lock would make pyMLST's commits fail.
+            "Available once the typing run has finished or been stopped."
+          }
+        }
+      )
+    )
 
     # The cheap check, after the database was written by something other than
     # this session's own small edits.
