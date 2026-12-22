@@ -30,10 +30,6 @@ box::use(
 # scrolled the dialog to its first control whenever a menu opened.
 .MENU_CONTAINER <- "#shiny-modal"
 
-# Entries the step-1 menus (sheet, key column) show before scrolling, so a wide
-# table's column list stays inside the content-sized dialog.
-.MENU_ROWS <- 6L
-
 # Isolate names listed inline before the rest is summarised as "and N more".
 .LIST_MAX <- 8L
 
@@ -263,7 +259,7 @@ server <- function(
                   choices = r$sheets,
                   selected = r$sheet,
                   width = "fit",
-                  options = list(container = .MENU_CONTAINER, size = .MENU_ROWS)
+                  options = list(container = .MENU_CONTAINER)
                 )
               )
             },
@@ -278,7 +274,6 @@ server <- function(
                 width = "fit",
                 options = list(
                   container = .MENU_CONTAINER,
-                  size = .MENU_ROWS,
                   liveSearch = ncol(r$data) > 10L
                 )
               )

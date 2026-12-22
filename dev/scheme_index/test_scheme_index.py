@@ -77,6 +77,22 @@ class BigsdbTests(unittest.TestCase):
         self.assertEqual(rows[0]["source_id"], "pubmlst_x_seqdef/1")
         self.assertEqual(rows[0]["species"], "Testus spp")
 
+    def test_bigsdb_reads_the_taxa_a_scheme_declares(self):
+        schemes = [{"description": "cgMLST", "scheme": "https://rest.pubmlst.org/db/pubmlst_k_seqdef/schemes/2"}]
+        details = [{"locus_count": 1273, "ncbi_taxon": [
+            {"rank": "species", "taxid": 571, "name": "Klebsiella oxytoca"},
+            {"rank": "species", "taxid": 2058152, "name": "Klebsiella grimontii"},
+            {"rank": "genus", "taxid": 570, "name": "Raoultella"},
+            {"rank": "subspecies", "taxid": 1, "name": "Klebsiella oxytoca subsp. x"},
+            {"rank": "species", "taxid": 2, "name": "Klebsiella <b>bad</b>"},
+            {"rank": "species", "taxid": 571, "name": "Klebsiella oxytoca"},
+        ]}]
+        rows = si.parse_bigsdb_schemes("Klebsiella oxytoca sequence/profile definitions",
+                                       "https://pubmlst.org/bigsdb?db=pubmlst_k_seqdef", schemes, details)
+        self.assertEqual(rows[0]["taxa"], "Klebsiella oxytoca;Klebsiella grimontii;Raoultella spp")
+        # A scheme without declared taxa (Institut Pasteur) has none.
+        self.assertEqual(si.format_taxa(None), "")
+
     def test_fetch_reads_only_typing_scheme_metadata(self):
         class FakeClient:
             def __init__(self):
@@ -168,6 +184,22 @@ class MergeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(si.build_index(curation, Path(tmp) / "index.csv"), 0)
 
+    def test_declared_taxa_are_taken_over_without_review(self):
+        curation = [row(source_id="Kept"), row(source_id="NoTaxa", taxa="Testus alter")]
+        found = [
+            {"source_id": "Kept", "scheme": "T. organismus cgMLST", "species": "Testus organismus",
+             "type": "cgMLST", "loci": 100, "url": URL, "taxa": "Testus organismus;Testus alter"},
+            # A source that declares no taxa (cgMLST.org, Chewie-NS) keeps the row's.
+            {"source_id": "NoTaxa", "scheme": "T. organismus cgMLST", "species": "Testus organismus",
+             "type": "cgMLST", "loci": 100, "url": URL},
+        ]
+        changes = si.merge(curation, "cgmlst_org", found, "2026-11-17")
+        by_id = {r["source_id"]: r for r in curation}
+        self.assertEqual(by_id["Kept"]["taxa"], "Testus organismus;Testus alter")
+        self.assertEqual(by_id["Kept"]["status"], "include")
+        self.assertEqual(by_id["NoTaxa"]["taxa"], "Testus alter")
+        self.assertEqual([r["source_id"] for r, _ in changes["updated"]], ["Kept"])
+
     def test_an_unchanged_listing_changes_nothing(self):
         curation = [row(source_id="Kept")]
         found = [{"source_id": "Kept", "scheme": "T. organismus cgMLST", "species": "Testus organismus",
@@ -198,9 +230,10 @@ class BuildTests(unittest.TestCase):
             row(source_id="bad-species", species="klebsiella"),
             row(source_id="bad-url", url="javascript:alert(1)"),
             row(source_id="bad-type", type="rMLST"),
+            row(source_id="bad-taxa", taxa="Testus alter;<script>"),
             row(source_id="pending-anything", status="pending", species="?"),
         ])
-        self.assertEqual(len(problems), 3)
+        self.assertEqual(len(problems), 4)
 
     def test_only_https_addresses_on_the_providers_host_pass(self):
         good = [

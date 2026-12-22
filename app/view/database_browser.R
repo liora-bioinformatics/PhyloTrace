@@ -735,12 +735,19 @@ server <- function(
       )
     })
 
-    observeEvent(metadata_base(), {
-      State$data <- metadata_base()
-      State$metadata_dirty <- NULL
-      State$custom_dirty <- NULL
-      State$pending <- FALSE
-    })
+    # ignoreNULL = FALSE: removing the last isolate turns metadata_base() NULL,
+    # and the grid must follow it, or the removed rows linger in State$data
+    # (and in the selection read-out that reads it).
+    observeEvent(
+      metadata_base(),
+      {
+        State$data <- metadata_base()
+        State$metadata_dirty <- NULL
+        State$custom_dirty <- NULL
+        State$pending <- FALSE
+      },
+      ignoreNULL = FALSE
+    )
 
     # Columns the user can toggle: everything except the always-visible
     # `isolate`. Choice *values* are the raw column names (stable across
@@ -1455,6 +1462,13 @@ server <- function(
                 var raw = api.cell(td[0]).data();
                 raw = (raw === null || raw === undefined) ? '' : String(raw).trim();
                 if (!raw) return;
+                // A date known only to the month or year has no native-input
+                // form; edit it as text rather than invent a day for it.
+                if (/^\\d{4}(-\\d{1,2})?$/.test(raw)) {
+                  this.type = 'text';
+                  this.value = raw;
+                  return;
+                }
                 var d = new Date(raw);
                 if (!isNaN(d.getTime())) this.value = d.toISOString().split('T')[0];
               });

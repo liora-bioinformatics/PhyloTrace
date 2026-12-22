@@ -8,6 +8,7 @@ box::use(
     expect_identical,
     expect_match,
     expect_no_error,
+    expect_no_match,
     expect_null,
     expect_setequal,
     expect_true,
@@ -973,7 +974,8 @@ test_that("Classical MLST stays open on a database with a scheme", {
       profiles = data.frame(st = 1L, locus = "adk", allele = 1L),
       alleles = data.frame(locus = "adk", allele = 1L, sequence = "ATGAAATAA")
     ),
-    list(name = "Toy MLST", source = "own", source_label = "Own / in-house scheme")
+    # A stored name that repeats its leading phrase, as some imports do.
+    list(name = "Toy spp Toy spp MLST", source = "own", source_label = "Own / in-house scheme")
   )
   mounted <- reactiveVal(0L)
 
@@ -991,6 +993,11 @@ test_that("Classical MLST stays open on a database with a scheme", {
         sent(),
         list(list(method = "open", values = list("Classical MLST")))
       )
+      # One muted line: name without the repeat, loci, STs; no provider.
+      shown <- paste(unlist(output$cla_scheme_status), collapse = "")
+      expect_match(shown, "Toy spp MLST \u00b7 1 loci \u00b7 1 STs", fixed = TRUE)
+      expect_no_match(shown, "Toy spp Toy", fixed = TRUE)
+      expect_no_match(shown, "in-house", fixed = TRUE)
     }
   )
 })

@@ -1766,3 +1766,50 @@ test_that("a reopened map keeps its date range, heat maximum and view", {
     }
   )
 })
+
+test_that("the choropleth legend colours a count as the map fills it, Raw and Log", {
+  # Log used to fill on log1p(count) while the legend stayed linear, so a
+  # count of 5 out of 1..10 filled mid-scale but sat near the light end of the
+  # legend.
+  cc <- c(DEU = 1, FRA = 2, ITA = 5, ESP = 10)
+  rows <- data.frame(
+    geo_loc_name_country = rep(c("Germany", "France", "Italy", "Spain"), cc),
+    country_code = rep(names(cc), cc),
+    sample_collection_date = "2026-01-14"
+  )
+  o <- anim_opts("Choropleth")
+  o$region_fixed_scale <- FALSE
+  fill_of <- function(st, count) st$fill[grep(paste0(": ", count, " isolates$"), st$label)]
+  legend_args <- function(st, o) {
+    impl$choropleth_legend(leaflet(), st, o)$x$calls[[1]]$args[[1]]
+  }
+
+  # Raw: leaflet's gradient, "#hex pct%" stops spread linearly over 1..10.
+  st <- impl$choropleth_state(rows, o)
+  args <- legend_args(st, o)
+  stops <- regmatches(args$colors, gregexpr("#[0-9A-F]{6} [0-9.]+%", args$colors))[[1]]
+  stop_col <- sub(" .*", "", stops)
+  stop_pct <- as.numeric(sub("^\\S+ ([0-9.]+)%$", "\\1", stops))
+  for (count in cc) {
+    at <- which.min(abs(stop_pct - (count - 1) / 9 * 100))
+    expect_identical(stop_col[at], fill_of(st, count))
+  }
+  expect_identical(args$title, "Isolate count")
+
+  # Log: a swatch per round count, each the fill that count gets.
+  o$region_transform <- "Log"
+  st <- impl$choropleth_state(rows, o)
+  args <- legend_args(st, o)
+  expect_identical(unclass(args$labels), c("1", "2", "5", "10"))
+  for (k in seq_along(cc)) {
+    expect_identical(unclass(args$colors)[k], fill_of(st, cc[[k]]))
+  }
+  expect_identical(args$title, "Isolate count (log scale)")
+})
+
+test_that("the log legend's round counts stay inside the range, ends included", {
+  expect_identical(impl$log_legend_breaks(c(1, 38)), c(1, 2, 5, 10, 20, 38))
+  expect_identical(impl$log_legend_breaks(c(0, 1)), c(0, 1))
+  # 10 is too close under 11 to print beside it.
+  expect_identical(impl$log_legend_breaks(c(3, 11)), c(3, 5, 11))
+})

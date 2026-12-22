@@ -132,7 +132,7 @@ db_entry <- function(label, path) {
       db_fact("Scheme", info$scheme),
       db_fact(
         "Isolates",
-        if (!is.na(info$isolates)) format(info$isolates, big.mark = ",") else NA
+        if (!is.na(info$isolates)) format(info$isolates, big.mark = ",") else "unknown"
       ),
       db_fact("Size", format_size(meta$size)),
       db_fact("Last changed", format(meta$mtime, "%Y-%m-%d %H:%M"))

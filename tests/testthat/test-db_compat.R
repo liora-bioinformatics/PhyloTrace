@@ -124,11 +124,28 @@ test_that("describe_db summarises a database and tolerates missing tables", {
   expect_identical(info$isolates, 2L)
   expect_true(nzchar(info$scheme))
 
-  # No metadata table yet: the count is unknown, not an error.
+  # No metadata table (a pyMLST-built database): typed strains in mlst count,
+  # the synthetic ref strain does not.
   bare <- file.path(dir, "bare.db")
   build_db(bare, default_local())
-  expect_true(is.na(describe_db(bare)$isolates))
+  expect_identical(describe_db(bare)$isolates, 2L)
   expect_identical(describe_db(bare)$species, "Testus organismus")
+
+  # Empty database: only the ref strain, no metadata table yet.
+  fresh <- file.path(dir, "fresh.db")
+  build_db(fresh, list(ref = ref_alleles()))
+  expect_identical(describe_db(fresh)$isolates, 0L)
+
+  # Empty metadata table.
+  emptied <- file.path(dir, "emptied.db")
+  build_db(emptied, list(ref = ref_alleles()), metadata = meta_df("A")[0, ])
+  expect_identical(describe_db(emptied)$isolates, 0L)
+
+  # A count that cannot be read stays NA (shown as "unknown"), never an error.
+  con <- DBI::dbConnect(RSQLite::SQLite(), bare)
+  DBI::dbExecute(con, "CREATE TABLE metadata (other TEXT)")
+  DBI::dbDisconnect(con)
+  expect_true(is.na(describe_db(bare)$isolates))
 
   # Not a database at all.
   junk <- file.path(dir, "notes.txt")

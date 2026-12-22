@@ -439,6 +439,9 @@ field_select <- function(
     # selection from pushing the toggle button onto several lines.
     maxValues = as.integer(max_values),
     noOfDisplayValues = 2,
+    # The clear button empties a multi-select outside the confirm/cancel step
+    # (app/js/virtual-select-popup-confirm.js), so a multi picker drops it.
+    hideClearButton = multiple,
     # Eight rows, not five: with the AMR screen filed one drug class per
     # heading, a five-row box shows barely one class at a time.
     optionsCount = 8,
@@ -459,6 +462,7 @@ field_select <- function(
 #' @param disable_ungroupable Logical. Grey out columns that cannot group the
 #'   isolates. Off for pickers that only *show* a value, such as a popup, where a
 #'   column unique per isolate is exactly what a reader wants to see.
+#' @param label Character. New label, or NULL to keep the current one.
 #' @export
 update_field_select <- function(
   session,
@@ -466,7 +470,8 @@ update_field_select <- function(
   profiles,
   selected = NULL,
   extra = NULL,
-  disable_ungroupable = TRUE
+  disable_ungroupable = TRUE,
+  label = NULL
 ) {
   if (is.null(profiles) || !nrow(profiles)) {
     return(invisible(NULL))
@@ -478,6 +483,7 @@ update_field_select <- function(
   updateVirtualSelect(
     inputId = id,
     session = session,
+    label = label,
     choices = .field_choices(profiles, extra),
     selected = selected %||% character(0),
     disabledChoices = if (disable_ungroupable) {
@@ -552,8 +558,9 @@ update_scale_select <- function(session, id, choices, selected = NULL) {
 #'   whatever `values` warrants.
 #' @param label Character. Control label.
 #' Only intervals at or above the column's own precision are offered: a column
-#' of bare years groups by year and nothing else, and has no "Exact date" — a
-#' continuous scale would place every year on its 1 January.
+#' of bare years groups by year and nothing else, and neither it nor a column of
+#' year-months has "Exact date" — a continuous scale would place every value on
+#' its first day.
 #'
 #' @param allow_none Logical. Offer the ungrouped option (a continuous scale).
 #' @param values The column's own values, for that starting interval.
@@ -562,7 +569,7 @@ update_scale_select <- function(session, id, choices, selected = NULL) {
 granularity_select <- function(ns, id, selected = NULL, label = "Group dates by",
                                allow_none = TRUE, values = NULL) {
   choices <- as.list(available_granularities(values))
-  if (allow_none && !identical(date_precision(values), "year")) {
+  if (allow_none && identical(date_precision(values), "day")) {
     choices <- c(setNames(list(DATE_GRANULARITY_NONE), "Exact date"), choices)
   }
   # Nothing chosen yet: start at the interval the dates themselves warrant

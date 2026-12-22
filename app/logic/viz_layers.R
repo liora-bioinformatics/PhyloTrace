@@ -13,6 +13,7 @@ box::use(
 )
 box::use(
   app / logic / date_bins[granularity_label],
+  app / logic / field_labels[field_labels_for],
   app / logic / mapping_engine[aesthetic_labels, normalize_layer_records],
   app / logic / viz_helpers[layer_action_btn],
 )
@@ -200,4 +201,28 @@ layer_id_source <- function(seq_val) {
     seq_val(n)
     paste0("L", n)
   }
+}
+
+#' Default name for a plot saved into an Analysis.
+#'
+#' "<type> - <variable>" when the snapshot maps exactly one variable, otherwise
+#' just "<type>". Variables are the distinct fields of the engine's `.layers`
+#' plus, for the Tree, one per AMR heatmap panel (keyed by its element type).
+#'
+#' @param plot_type The short type key ("MST", "Tree", "Map", "Epi", "AMR").
+#' @param snapshot The engine's `snapshot()` list.
+#' @return A single string.
+#' @export
+default_save_name <- function(plot_type, snapshot) {
+  fields <- unlist(lapply(snapshot$.layers, function(l) l$field))
+  fields <- unique(fields[!is.na(fields) & nzchar(fields)])
+  labels <- field_labels_for(fields)
+  for (h in snapshot$.heatmaps) {
+    key <- h$element %||% NA_character_
+    if (is.na(key) || key %in% fields) next
+    fields <- c(fields, key)
+    title <- h$title %||% NA_character_
+    labels <- c(labels, if (is.na(title) || !nzchar(title)) key else title)
+  }
+  if (length(fields) == 1L) paste(plot_type, "-", labels) else plot_type
 }
