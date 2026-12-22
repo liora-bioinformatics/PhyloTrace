@@ -5829,6 +5829,13 @@ html .shiny-bound-output[id^="app-typing-"] {
     min-height: 0;
 }
 
+// Report-issue / contact dialog (issue_report.R): an .info-modal wide enough
+// for the form and the screenshot preview side by side, so it fits a laptop
+// screen without scrolling.
+.issue-report-modal .modal-dialog {
+    max-width: min(960px, 95vw);
+}
+
 .info-modal .modal-body dt {
     font-weight: 600;
 }
