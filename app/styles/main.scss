@@ -2064,6 +2064,90 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     background-color: rgba(60, 50, 10, 0.75);
 }
 
+// A note, on the same card a saved plot has: its text where the plot's
+// thumbnail would be, clipped above the title strip.
+.ad-note-box {
+    display: flex;
+    flex-direction: column;
+    background-color: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+}
+
+.ad-note-box:hover {
+    box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.18);
+}
+
+.ad-note-text {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 0.75rem 0.75rem 0;
+    overflow: hidden;
+    font-size: 0.8rem;
+}
+
+// The button's ::after covers the card, so the strip it sits in must not be
+// the positioned ancestor (nor its backdrop-filter, which makes it one).
+.ad-note-box .ad-plot-overlay-info {
+    position: static;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.ad-note-open {
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font-weight: inherit;
+    text-align: left;
+}
+
+.ad-note-preview {
+    min-height: 12rem;
+    max-height: 55vh;
+    overflow-y: auto;
+    padding: 0.75rem 0;
+}
+
+// Headings scaled to a card / dialog rather than to a page.
+.ad-note-text,
+.ad-note-preview {
+    overflow-wrap: anywhere;
+
+    h1, h2, h3, h4, h5, h6 {
+        font-size: 1.15em;
+        font-weight: 600;
+    }
+
+    h1 {
+        font-size: 1.4em;
+    }
+
+    h2 {
+        font-size: 1.25em;
+    }
+
+    td, th {
+        padding: 0.2rem 0.6rem;
+        border: 1px solid var(--bs-border-color);
+    }
+}
+
+.ad-note-editor .tab-content {
+    padding-top: 0.75rem;
+}
+
+.ad-add-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    height: 100%;
+
+    .add-box {
+        flex: 1;
+    }
+}
+
 // Hidden trigger the thumbnail click forwards to (open in Visualization).
 .ad-open-trigger {
     position: absolute;

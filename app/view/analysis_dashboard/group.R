@@ -1,6 +1,6 @@
 # app/view/analysis_dashboard/group.R
-# Tier 2: one Analysis container. Holds the saved Plot boxes for a single
-# `analysis_id` and offers "Add Plot" (which hands off to Visualization).
+# Tier 2: one Analysis container. Holds the saved Plot boxes and notes (see
+# note.R) for a single `analysis_id` and offers "Add Plot" (which hands off to Visualization).
 #
 # Data-driven like the item tier: the plot list comes from the database and is
 # refreshed when the `analyses` revision advances (app/logic/db_events.R).
@@ -41,6 +41,7 @@ box::use(
     value_box,
   ],
   app / view / analysis_dashboard / item,
+  app / view / analysis_dashboard / note,
   app / logic / analysis_store,
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
@@ -94,6 +95,8 @@ server <- function(
         analysis_store$list_plots(db_path(), analysis_id)
       )
     })
+
+    notes <- note$server("notes", analysis_id, db_path, db_rev)
 
     # The isolate set this Analysis resolves to *right now*: its restriction if
     # it has one, otherwise every isolate currently in the database. Computed
@@ -188,7 +191,7 @@ server <- function(
         paste0(
           "Permanently delete '",
           if (is.null(row)) "this analysis" else row$name,
-          "' and all its saved plots? This cannot be undone."
+          "' and all its saved plots and notes? This cannot be undone."
         ),
         footer = list(
           actionButton(
@@ -226,11 +229,15 @@ server <- function(
         item$ui(ns(paste0("box_", i)))
       })
 
-      add_card_placeholder <- actionButton(
-        ns("add_box_btn"),
-        "Add Plot",
-        icon = icon("plus"),
-        class = "add-box"
+      add_card_placeholder <- div(
+        class = "ad-add-stack",
+        actionButton(
+          ns("add_box_btn"),
+          "Add Plot",
+          icon = icon("plus"),
+          class = "add-box"
+        ),
+        note$add_button(ns("notes"))
       )
 
       name_content <- tags$strong(row$name)
@@ -320,7 +327,11 @@ server <- function(
           },
           layout_column_wrap(
             width = "250px",
-            !!!c(box_uis, list(add_card_placeholder))
+            !!!c(
+              note$cards(ns("notes"), notes()),
+              box_uis,
+              list(add_card_placeholder)
+            )
           )
         )
       )

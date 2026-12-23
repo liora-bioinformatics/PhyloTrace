@@ -109,6 +109,18 @@ SCHEMA_VERSION <- "1"
        modified TEXT NOT NULL
      )"
   )
+
+  dbExecute(
+    con,
+    "CREATE TABLE IF NOT EXISTS phylotrace_notes (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       analysis_id INTEGER NOT NULL,
+       title TEXT NOT NULL,
+       body TEXT NOT NULL,
+       created TEXT NOT NULL,
+       modified TEXT NOT NULL
+     )"
+  )
   invisible(NULL)
 }
 
@@ -372,10 +384,10 @@ update_analysis_settings <- function(
   invisible(NULL)
 }
 
-#' Delete an Analysis and Associated Plots
+#' Delete an Analysis and Associated Plots and Notes
 #'
-#' Cascades deletion to remove all child plot records associated with the target
-#' analysis ID.
+#' Cascades deletion to remove all child plot and note records associated with
+#' the target analysis ID.
 #'
 #' @param db_path Character path to the SQLite database file.
 #' @param id Integer analysis identifier.
@@ -394,10 +406,15 @@ delete_analysis <- function(db_path, id) {
   )
   dbExecute(
     con,
+    "DELETE FROM phylotrace_notes WHERE analysis_id = ?",
+    params = list(id)
+  )
+  dbExecute(
+    con,
     "DELETE FROM phylotrace_analyses WHERE id = ?",
     params = list(id)
   )
-  log_event("DB", "analysis", sprintf("id=%s deleted (+ its plots)", id))
+  log_event("DB", "analysis", sprintf("id=%s deleted (+ its plots and notes)", id))
   invisible(NULL)
 }
 
@@ -642,5 +659,98 @@ delete_plot <- function(db_path, id) {
     params = list(as.integer(id))
   )
   log_event("DB", "plot", sprintf("id=%s deleted", id))
+  invisible(NULL)
+}
+
+#' List the Notes of an Analysis
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param analysis_id Integer analysis identifier.
+#' @return Data frame of notes (`id`, `title`, `body`, `created`, `modified`);
+#'   no rows when the database is unusable or predates notes.
+#' @export
+list_notes <- function(db_path, analysis_id) {
+  empty <- data.frame(
+    id = integer(0),
+    title = character(0),
+    body = character(0),
+    created = character(0),
+    modified = character(0)
+  )
+  if (!.usable(db_path)) {
+    return(empty)
+  }
+
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  if (!"phylotrace_notes" %in% dbListTables(con)) {
+    return(empty)
+  }
+
+  dbGetQuery(
+    con,
+    "SELECT id, title, body, created, modified
+       FROM phylotrace_notes
+      WHERE analysis_id = ?
+      ORDER BY id ASC",
+    params = list(as.integer(analysis_id))
+  )
+}
+
+#' Create or Overwrite a Note
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param analysis_id Integer analysis identifier.
+#' @param note_id Integer note identifier, or `NULL` to create one.
+#' @param title Display title.
+#' @param body Markdown text.
+#' @return Integer note identifier.
+#' @export
+upsert_note <- function(db_path, analysis_id, note_id, title, body) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  .ensure_tables(con)
+  now <- .now()
+
+  if (is.null(note_id)) {
+    dbExecute(
+      con,
+      "INSERT INTO phylotrace_notes
+         (analysis_id, title, body, created, modified)
+         VALUES (?, ?, ?, ?, ?)",
+      params = list(as.integer(analysis_id), title, body, now, now)
+    )
+    note_id <- .last_id(con)
+  } else {
+    dbExecute(
+      con,
+      "UPDATE phylotrace_notes SET title = ?, body = ?, modified = ?
+        WHERE id = ?",
+      params = list(title, body, now, as.integer(note_id))
+    )
+  }
+  log_event("DB", "note", sprintf("id=%s saved (analysis=%s)", note_id, analysis_id))
+  as.integer(note_id)
+}
+
+#' Delete a Note
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer note identifier.
+#' @return Invisible `NULL`.
+#' @export
+delete_note <- function(db_path, id) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  .ensure_tables(con)
+  dbExecute(
+    con,
+    "DELETE FROM phylotrace_notes WHERE id = ?",
+    params = list(as.integer(id))
+  )
+  log_event("DB", "note", sprintf("id=%s deleted", id))
   invisible(NULL)
 }
