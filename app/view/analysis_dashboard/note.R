@@ -196,6 +196,8 @@ server <- function(
       if (db_failed(saved)) {
         return()
       }
+      # A second press of Save before the dialog closes updates the same note.
+      editing(saved)
       removeModal()
       db_events$bump(db_rev, "analyses")
     })
@@ -205,12 +207,18 @@ server <- function(
         title = "Delete Note",
         "Permanently delete this note? This cannot be undone.",
         footer = tagList(
-          modalButton("Cancel"),
+          actionButton(ns("cancel_delete"), "Cancel"),
           actionButton(ns("confirm_delete"), "Delete Note", class = "btn-danger")
         ),
-        easyClose = TRUE
+        easyClose = FALSE
       ))
     })
+
+    # Back to the editor, with whatever had been typed there.
+    observeEvent(
+      input$cancel_delete,
+      show_editor(input$title %||% "", input$body %||% "")
+    )
 
     observeEvent(input$confirm_delete, {
       removeModal()

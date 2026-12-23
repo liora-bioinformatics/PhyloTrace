@@ -688,7 +688,7 @@ list_notes <- function(db_path, analysis_id) {
     return(empty)
   }
 
-  dbGetQuery(
+  notes <- dbGetQuery(
     con,
     "SELECT id, title, body, created, modified
        FROM phylotrace_notes
@@ -696,6 +696,11 @@ list_notes <- function(db_path, analysis_id) {
       ORDER BY id ASC",
     params = list(as.integer(analysis_id))
   )
+  # SQLite does not check encodings, and a note with broken text written by
+  # another tool must not keep the whole Analysis from being shown.
+  notes$title <- iconv(notes$title, "UTF-8", "UTF-8", sub = "?")
+  notes$body <- iconv(notes$body, "UTF-8", "UTF-8", sub = "?")
+  notes
 }
 
 #' Create or Overwrite a Note

@@ -16,6 +16,9 @@ test_that("Markdown is rendered", {
     'target="_blank" rel="noopener noreferrer" href="https://example.org"',
     fixed = TRUE
   )
+  for (x in c("<https://example.org>", "[x](<https://example.org>)")) {
+    expect_match(html(x), 'href="https://example.org"', fixed = TRUE)
+  }
   expect_match(html("`p < 0.05`"), "<code>p &lt; 0.05</code>", fixed = TRUE)
 })
 
@@ -28,6 +31,8 @@ test_that("nothing active gets through", {
     "[x](JaVaScRiPt:alert(1))",
     "[x](java&#115;cript:alert(1))",
     "[x](data:text/html;base64,AAAA)",
+    "<javascript:alert(1)>",
+    "<https://e.org/<script>alert(1)</script>>",
     "![x](https://example.org/track.png)",
     "![x](https://example.org/a.png \"t\")",
     "[x]: javascript:alert(1)\n\n[x]",

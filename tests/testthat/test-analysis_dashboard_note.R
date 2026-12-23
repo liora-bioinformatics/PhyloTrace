@@ -31,7 +31,9 @@ test_that("a note is added, edited and deleted from the dialog", {
     args = list(analysis_id = fx$id, db_path = reactive(fx$path)),
     {
       session$setInputs(add = 1, title = " Outbreak: ward 3 ", body = "**ü** 'q'")
+      # Pressed twice before the dialog is gone: still one note.
       session$setInputs(save = 1)
+      session$setInputs(save = 10)
       got <- notes()
       expect_identical(got$title, c("Kept", "Outbreak: ward 3"))
       expect_identical(got$body[2], "**ü** 'q'")
@@ -62,6 +64,21 @@ test_that("deleting an Analysis removes its notes only", {
   analysis_store$delete_analysis(fx$path, fx$id)
   expect_identical(nrow(analysis_store$list_notes(fx$path, fx$id)), 0L)
   expect_identical(analysis_store$list_notes(fx$path, fx$other)$title, "b")
+})
+
+test_that("a note with broken encoding is still shown", {
+  dir <- local_tempdir()
+  fx <- fixture(dir)
+  con <- DBI::dbConnect(RSQLite::SQLite(), fx$path)
+  DBI::dbExecute(con, sprintf(
+    "INSERT INTO phylotrace_notes (analysis_id, title, body, created, modified)
+       VALUES (%d, CAST(X'636166E9' AS TEXT), CAST(X'636166E9' AS TEXT), '', '')",
+    fx$id
+  ))
+  DBI::dbDisconnect(con)
+  notes <- analysis_store$list_notes(fx$path, fx$id)
+  expect_identical(notes$title, "caf?")
+  expect_identical(length(note$cards("n", notes)), 1L)
 })
 
 test_that("cards escape the title and carry the note's id", {

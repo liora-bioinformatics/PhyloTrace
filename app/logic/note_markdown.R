@@ -23,8 +23,16 @@ LT <- "\uE000"
 #' @return Marked HTML, for use in a tag list.
 #' @export
 note_html <- function(text) {
+  # The one use of "<" Markdown itself has, <https://...>, works without it.
+  text <- gsub(
+    "<((?:https?://|mailto:)[^<>\\s]*)>",
+    "\\1",
+    enc2utf8(text),
+    perl = TRUE,
+    ignore.case = TRUE
+  )
   html <- markdown_html(
-    gsub("<", LT, enc2utf8(text), fixed = TRUE),
+    gsub("<", LT, text, fixed = TRUE),
     hardbreaks = TRUE,
     extensions = c("table", "strikethrough", "autolink")
   )
