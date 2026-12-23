@@ -874,7 +874,8 @@ server <- function(
                 class = "export-note mb-0",
                 shiny$tagList(
                   shiny$icon("circle-info"),
-                  " The cgMLST scheme is always included."
+                  " The cgMLST scheme is always included. Export Analyses",
+                  " from the Analysis Dashboard."
                 )
               )
             }

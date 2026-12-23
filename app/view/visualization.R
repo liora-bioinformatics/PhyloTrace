@@ -57,6 +57,7 @@ box::use(
   shinyWidgets[radioGroupButtons],
 )
 box::use(
+  app / logic / analysis_data[plot_changes, plot_isolates],
   app / logic / analysis_store,
   app / logic / custom_fields[append_custom],
   app /
@@ -651,10 +652,16 @@ server <- function(
     picker_choices <- reactive({
       saved <- saved_plots()
       df_a <- saved$analyses
-      if (!nrow(df_a)) {
+      # Nothing can be saved into a finalized Analysis.
+      open <- if (is.null(df_a$finalized)) {
+        seq_len(nrow(df_a))
+      } else {
+        which(is.na(df_a$finalized))
+      }
+      if (!length(open)) {
         return(list())
       }
-      groups <- lapply(seq_len(nrow(df_a)), function(i) {
+      groups <- lapply(open, function(i) {
         ch <- c("+ New plot" = paste0("analysis:", df_a$id[i]))
         pl <- saved$plots[[i]]
         if (nrow(pl)) {
@@ -662,7 +669,7 @@ server <- function(
         }
         ch
       })
-      stats::setNames(groups, df_a$name)
+      stats::setNames(groups, df_a$name[open])
     })
 
     # ------------------------------------------------------- tab registry --
@@ -780,6 +787,7 @@ server <- function(
         name = name,
         db_path = db_path,
         viz_metadata = viz_metadata,
+        data_state = store$state,
         viz_field_profiles = viz_field_profiles,
         staged_sets = staged_sets,
         picker_choices = picker_choices,
@@ -1207,36 +1215,96 @@ server <- function(
         } else {
           visualization_plot$parse_static(arow$isolate_selection)
         }
-        effective <- astatic %||% snap$selection
+        pool <- store$isolates()
+        shown <- intersect(plot_isolates(row), pool)
+        changes <- plot_changes(
+          row,
+          if (is.null(astatic)) pool else intersect(astatic, pool),
+          store$state
+        )
+        req_open <- list(
+          row = row,
+          snap = snap,
+          selection = astatic %||% snap$selection,
+          shown = shown,
+          changes = changes
+        )
 
-        # The Analysis's selection may have been edited after this plot was
-        # saved, in which case it is about to be regenerated against a
-        # different isolate set than it was built from — say so, rather than
-        # leaving the user to wonder why it no longer matches its thumbnail.
-        if (analysis_store$selection_differs(snap$selection, effective)) {
+        # "All isolates" means others than it did when the plot was saved. Which
+        # of the two the user wants to see is not ours to guess.
+        if (
+          is.null(req_open$selection) &&
+            length(shown) &&
+            !setequal(shown, pool)
+        ) {
+          pending_open(req_open)
+          showModal(modalDialog(
+            title = "Data changed",
+            tags$p("Since this plot was saved:"),
+            tags$ul(lapply(changes, tags$li)),
+            footer = tagList(
+              modalButton("Cancel"),
+              actionButton(
+                ns("open_current"),
+                sprintf("Use all %d isolates", length(pool))
+              ),
+              actionButton(
+                ns("open_saved"),
+                sprintf("Use the %d saved isolates", length(shown)),
+                class = "btn-primary"
+              )
+            ),
+            easyClose = TRUE
+          ))
+          return()
+        }
+
+        if (length(changes)) {
           showNotification(
-            paste(
-              "The isolate selection has changed since this plot was saved.",
-              "The plot was updated and may look different."
+            tagList(
+              tags$strong("Data changed since this plot was saved."),
+              tags$ul(lapply(changes, tags$li)),
+              "It is drawn from the current data and may look different."
             ),
             type = "warning",
             duration = 12
           )
         }
-        snap$selection <- effective
-
-        create_tab(
-          snap$plot_type %||% "MST",
-          row$name,
-          preset = list(
-            save_target = paste0("plot:", ctx$plot_id),
-            plot_id = ctx$plot_id,
-            snapshot = snap
-          )
-        )
+        open_saved_plot(req_open, req_open$selection)
       },
       ignoreInit = TRUE
     )
+
+    # A saved plot waiting for the answer to the question above.
+    pending_open <- reactiveVal(NULL)
+
+    observeEvent(input$open_saved, {
+      removeModal()
+      p <- pending_open()
+      req(p)
+      open_saved_plot(p, p$shown)
+    })
+
+    observeEvent(input$open_current, {
+      removeModal()
+      p <- pending_open()
+      req(p)
+      open_saved_plot(p, NULL)
+    })
+
+    open_saved_plot <- function(p, selection) {
+      # list(NULL) keeps the element, so "all isolates" stays spelled out.
+      p$snap["selection"] <- list(selection)
+      create_tab(
+        p$snap$plot_type %||% "MST",
+        p$row$name,
+        preset = list(
+          save_target = paste0("plot:", p$row$id),
+          plot_id = p$row$id,
+          snapshot = p$snap
+        )
+      )
+    }
 
     # Plot tabs holding a plot not saved to an Analysis; main.R names them
     # when asking before the database is closed.

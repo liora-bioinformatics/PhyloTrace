@@ -21,6 +21,7 @@ box::use(
   app /
     logic /
     geocode_cache[
+      build_place_strings,
       clear_geocodes,
       read_geocode_consent,
       write_geocode_consent,
@@ -538,11 +539,11 @@ test_that("place strings lead with the postcode and drop it for the fallback", {
     stringsAsFactors = FALSE
   )
   expect_identical(
-    impl$build_place_strings(meta),
+    build_place_strings(meta),
     c("10115 Berlin, Berlin, Germany", "Lyon, France", "75001, France")
   )
   expect_identical(
-    impl$build_place_strings(meta, postcode = FALSE),
+    build_place_strings(meta, postcode = FALSE),
     c("Berlin, Berlin, Germany", "Lyon, France", "France")
   )
 })
@@ -557,7 +558,7 @@ test_that("a state without a country is not geocoded but reported", {
     stringsAsFactors = FALSE
   )
   expect_identical(
-    impl$build_place_strings(meta),
+    build_place_strings(meta),
     c("", "WA, USA", "Seattle", "")
   )
   # Only A is left with nothing to place it: no network lookup here.

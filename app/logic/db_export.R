@@ -22,7 +22,7 @@ box::use(
   app / logic / amr[AMR_ORGANISM_KEY],
   app / logic / db_compat[REF_SOUCHE, attach_ro, connect_ro],
   app / logic / db_connect[connect],
-  app / logic / geocode_cache[GEOCODE_TABLE],
+  app / logic / geocode_cache[build_place_strings, GEOCODE_TABLE],
   app / logic / logging[log_event],
   app / logic / mlst_scheme[MLST_SCHEME_TABLES],
   app / logic / species[TAXID_KEY],
@@ -55,6 +55,16 @@ GENOME_TABLES <- c("genome_hashes", "typing_provenance")
 # Variable selection is managed individually per field to permit targeted sharing.
 #' @export
 CUSTOM_TABLES <- c("phylotrace_custom_fields", "phylotrace_custom_values")
+
+# The Analysis Dashboard's tables. Only an export of one Analysis carries them:
+# plot previews can show any isolate and any variable, so they must not slip
+# into an export that leaves some of those out.
+ANALYSIS_TABLES <- c(
+  "phylotrace_analyses",
+  "phylotrace_plots",
+  "phylotrace_notes",
+  "phylotrace_analysis_log"
+)
 
 # Resolves requested analysis result tables that exist in the source database.
 .result_tables <- function(src_tables, include_classical, include_amr) {
@@ -310,6 +320,9 @@ export_preview <- function(
 #' @param include_classical Logical indicating whether to include classical MLST data.
 #' @param include_amr Logical indicating whether to include AMR screening results.
 #' @param custom_fields Character vector of custom field names to include.
+#' @param analysis_id Integer id of an Analysis to include with its plots, notes
+#'   and history, or `NULL`. `isolates` must then cover every isolate its plots
+#'   show, as their previews are copied as they are.
 #' @param progress Optional callback function for reporting progress.
 #' @return A list detailing exported records, field selections, and output file size.
 #' @export
@@ -322,6 +335,7 @@ export_database <- function(
   include_classical = FALSE,
   include_amr = FALSE,
   custom_fields = character(0),
+  analysis_id = NULL,
   progress = NULL
 ) {
   progress <- progress %||% .noop_progress
@@ -365,8 +379,8 @@ export_database <- function(
   out_custom <- .custom_out_fields(src, src_tables, custom_fields)
   custom_tables <- if (length(out_custom)) CUSTOM_TABLES else character(0)
 
-  # Geocoded places go wherever the metadata they were looked up from goes.
-  # Copied whole: places are not tied to isolates, and the table stays small.
+  # Geocoded places go wherever the metadata they were looked up from goes:
+  # only those the exported isolates and columns still name (see below).
   geocode_tables <- if (write_meta) intersect(GEOCODE_TABLE, src_tables) else character(0)
 
   # Build target database in a temporary partial file to ensure atomic file generation
@@ -391,6 +405,10 @@ export_database <- function(
 
   attach_ro(con, src_path, "src")
 
+  analysis_tables <- if (!is.null(analysis_id)) {
+    intersect(ANALYSIS_TABLES, src_tables)
+  }
+
   copy_tables <- c(
     intersect(SCHEME_TABLES, src_tables),
     "mlst",
@@ -398,7 +416,8 @@ export_database <- function(
     intersect("hashes", src_tables),
     result_tables,
     custom_tables,
-    geocode_tables
+    geocode_tables,
+    analysis_tables
   )
 
   table_ddl <- .source_ddl(src, "table", copy_tables)
@@ -498,8 +517,17 @@ export_database <- function(
         )
       }
 
-      for (nm in geocode_tables) {
-        DBI$dbExecute(con, sprintf("INSERT INTO %1$s SELECT * FROM src.%1$s", nm))
+      if (length(geocode_tables)) {
+        meta <- DBI$dbReadTable(con, "metadata", check.names = FALSE)
+        places <- unique(c(
+          build_place_strings(meta),
+          build_place_strings(meta, postcode = FALSE)
+        ))
+        DBI$dbExecute(
+          con,
+          sprintf("INSERT INTO %1$s SELECT * FROM src.%1$s WHERE place = ?", GEOCODE_TABLE),
+          params = list(places)
+        )
       }
 
       # Filter and write optional analysis results for selected isolates
@@ -542,6 +570,28 @@ export_database <- function(
              SELECT * FROM src.phylotrace_custom_values
             WHERE isolate IN (SELECT isolate FROM sel)
               AND field_id IN (SELECT id FROM phylotrace_custom_fields)"
+        )
+      }
+
+      for (nm in analysis_tables) {
+        DBI$dbExecute(
+          con,
+          sprintf(
+            "INSERT INTO %1$s SELECT * FROM src.%1$s WHERE %2$s = ?",
+            nm,
+            if (nm == "phylotrace_analyses") "id" else "analysis_id"
+          ),
+          params = list(as.integer(analysis_id))
+        )
+      }
+      if (length(analysis_tables)) {
+        # The isolates this Analysis was set up among: the other ones' names
+        # are none of the recipient's business.
+        DBI$dbExecute(
+          con,
+          "UPDATE phylotrace_analyses SET isolate_universe =
+             (SELECT json_group_array(isolate) FROM sel)
+            WHERE isolate_universe IS NOT NULL"
         )
       }
 
@@ -604,5 +654,43 @@ export_database <- function(
     metadata_cols = meta_cols,
     custom_fields = out_custom,
     bytes = file.size(dest_path)
+  )
+}
+
+#' Export One Analysis
+#'
+#' Writes a database holding everything about the isolates of one Analysis and
+#' the Analysis itself, so it can be archived or opened elsewhere and its plots
+#' redrawn from the same data, whatever happens to the source since.
+#'
+#' @param src_path Character path to the source SQLite database file.
+#' @param dest_path Character path for the output SQLite database file.
+#' @param analysis_id Integer analysis identifier.
+#' @param isolates Character vector of the isolates in the Analysis and its
+#'   plots.
+#' @param progress Optional callback function for reporting progress.
+#' @return Result of [export_database()].
+#' @export
+export_analysis <- function(
+  src_path,
+  dest_path,
+  analysis_id,
+  isolates,
+  progress = NULL
+) {
+  src <- connect_ro(src_path)
+  tables <- DBI$dbListTables(src)
+  cols <- if ("metadata" %in% tables) DBI$dbListFields(src, "metadata")
+  DBI$dbDisconnect(src)
+  export_database(
+    src_path,
+    dest_path,
+    isolates,
+    metadata_cols = cols %||% character(0),
+    include_classical = TRUE,
+    include_amr = TRUE,
+    custom_fields = exportable_custom_fields(src_path),
+    analysis_id = analysis_id,
+    progress = progress
   )
 }

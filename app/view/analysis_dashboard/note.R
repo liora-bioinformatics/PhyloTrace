@@ -57,7 +57,7 @@ cards <- function(id, notes) {
     div(
       class = "ad-plot-box ad-note-box",
       # Clipped by the card; the dialog shows all of it.
-      div(class = "ad-note-text", note_html(notes$body[i])),
+      div(class = "ad-note-text", note_html(substr(notes$body[i], 1, 2000))),
       div(
         class = "ad-plot-overlay-info",
         div(
@@ -89,7 +89,9 @@ server <- function(
   id,
   analysis_id,
   db_path = shiny::reactive(NULL),
-  db_rev = db_events$new_bus()
+  db_rev = db_events$new_bus(),
+  # TRUE while the Analysis is finalized: notes can only be read.
+  locked = shiny::reactive(FALSE)
 ) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -106,8 +108,18 @@ server <- function(
     editing <- reactiveVal(NULL)
 
     # An existing note opens for reading, a new one for writing.
-    show_editor <- function(title = "", body = "") {
+    show_editor <- function(title = "", body = "", read_only = locked()) {
       is_new <- is.null(editing())
+      if (isTRUE(read_only)) {
+        showModal(modalDialog(
+          title = title,
+          div(class = "ad-note-preview", note_html(body)),
+          footer = modalButton("Close"),
+          size = "l",
+          easyClose = TRUE
+        ))
+        return()
+      }
       showModal(modalDialog(
         title = if (is_new) "New Note" else "Note",
         # allow-free-text: display text (isExemptFromCharset, app/js/index.js).
@@ -136,6 +148,10 @@ server <- function(
               div(
                 class = "form-text",
                 "**bold**, *italic*, # heading, - list, [link](https://...)"
+              ),
+              div(
+                class = "form-text",
+                "Anyone who gets this database file can read its notes."
               )
             )
           )
@@ -172,7 +188,8 @@ server <- function(
         return()
       }
       editing(note$id)
-      show_editor(note$title, note$body)
+      # Saving a note that was only read in part would lose the rest.
+      show_editor(note$title, note$body, locked() || note$cut)
     })
 
     # Stays open when the write fails, so the text is not lost.

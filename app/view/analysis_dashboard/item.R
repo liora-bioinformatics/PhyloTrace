@@ -35,36 +35,11 @@ box::use(
   bslib[
     value_box,
   ],
+  app / logic / analysis_data[plot_changes],
   app / logic / analysis_store,
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
-  jsonlite[fromJSON],
 )
-
-# The concrete isolate set a saved plot was built from, or NULL when it can't
-# be determined (plots saved before `selection_resolved` was recorded fall back
-# to the stored restriction; if that is absent too there is nothing to compare
-# against, so no staleness is claimed).
-.plot_isolates <- function(inputs_json) {
-  if (
-    is.null(inputs_json) || length(inputs_json) != 1 || is.na(inputs_json)
-  ) {
-    return(NULL)
-  }
-  snap <- tryCatch(fromJSON(inputs_json), error = function(e) NULL)
-  if (is.null(snap)) {
-    return(NULL)
-  }
-  resolved <- snap$selection_resolved
-  if (!is.null(resolved)) {
-    return(as.character(unlist(resolved, use.names = FALSE)))
-  }
-  sel <- snap$selection
-  if (is.null(sel)) {
-    return(NULL)
-  }
-  as.character(unlist(sel, use.names = FALSE))
-}
 
 #' @export
 ui <- function(id) {
@@ -110,6 +85,10 @@ server <- function(
   db_rev = db_events$new_bus(),
   on_open = function(plot_id) NULL,
   analysis_isolates = shiny::reactive(NULL),
+  # Checksums of the isolate data (db_store's `state`).
+  data_state = shiny::reactive(NULL),
+  # TRUE while the Analysis is finalized: the plot can only be opened.
+  locked = shiny::reactive(FALSE),
   session_reset = shiny::reactive(0L)
 ) {
   moduleServer(id, function(input, output, session) {
@@ -128,27 +107,10 @@ server <- function(
 
     observeEvent(session_reset(), is_editing(FALSE), ignoreInit = TRUE)
 
-    # Whether this plot was built from a different isolate set than the
-    # Analysis currently resolves to — either because the Analysis's selection
-    # was edited afterwards, or because isolates were added to / removed from
-    # the database while the Analysis is unrestricted. NULL when undeterminable.
-    stale_isolates <- reactive({
-      row <- plot_row()
-      if (is.null(row)) {
-        return(NULL)
-      }
-      built_from <- .plot_isolates(row$inputs_json)
-      current <- analysis_isolates()
-      if (is.null(built_from) || is.null(current)) {
-        return(NULL)
-      }
-      if (!analysis_store$selection_differs(built_from, current)) {
-        return(NULL)
-      }
-      list(
-        added = setdiff(current, built_from),
-        removed = setdiff(built_from, current)
-      )
+    # What has changed since this plot was drawn: the isolates its Analysis
+    # stands for, or the data behind them.
+    changes <- reactive({
+      plot_changes(plot_row(), analysis_isolates(), data_state)
     })
 
     # Clicking the thumbnail opens the plot (via the hidden .ad-open-trigger
@@ -242,7 +204,7 @@ server <- function(
         class = "ad-plot-box",
         # Fills the box edge-to-edge; everything else overlays on top of it.
         .thumb_ui(row$thumb_b64, ns),
-        div(
+        if (!isTRUE(locked())) div(
           class = "ad-box-actions",
           actionButton(
             ns("duplicate_plot"),
@@ -266,26 +228,17 @@ server <- function(
             title = "Delete"
           )
         ),
-        # Flagged when the Analysis's isolate set no longer matches the one this
-        # plot was built from, so a card that silently no longer represents its
-        # Analysis is visible at a glance.
-        {
-          stale <- stale_isolates()
-          if (!is.null(stale)) {
-            parts <- c(
-              if (length(stale$added)) sprintf("+%d", length(stale$added)),
-              if (length(stale$removed)) sprintf("-%d", length(stale$removed))
-            )
-            span(
-              class = "ad-plot-stale",
-              title = paste(
-                "The isolate selection has changed since this plot was saved.",
-                "Reopen the plot to update it."
-              ),
-              icon("triangle-exclamation"),
-              sprintf(" Isolates changed (%s)", paste(parts, collapse = " "))
-            )
-          }
+        # A card that no longer shows what the database holds says so.
+        if (length(changes())) {
+          span(
+            class = "ad-plot-stale",
+            title = paste(
+              c("Since this plot was saved:", changes()),
+              collapse = "\n"
+            ),
+            icon("triangle-exclamation"),
+            " Data changed"
+          )
         },
         div(
           class = "ad-plot-overlay-info",

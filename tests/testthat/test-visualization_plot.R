@@ -13,6 +13,7 @@ box::use(
   withr[local_tempdir],
 )
 box::use(
+  app / logic / analysis_data[parse_record, read_state],
   app / logic / analysis_store,
   app / logic / viz_export,
   app / view / visualization_plot,
@@ -535,4 +536,36 @@ test_that("Save and close without a target reports failure and saves nothing", {
     expect_false(result)
     expect_identical(saved_names(), character(0))
   }))
+})
+
+test_that("a plot drawn from other isolates is not saved into a fixed selection", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  analysis_store$ensure_schema(path)
+  aid <- analysis_store$add_analysis(path, "Fixed", isolate_selection = '["A"]')
+  testServer(
+    visualization_plot$server,
+    args = list(
+      plot_type = "AMR",
+      name = "AMR 1",
+      viz_metadata = reactive(meta_for(c("A", "B"))),
+      data_state = reactive(read_state(path)),
+      db_path = reactive(path)
+    ),
+    {
+      session$flushReact()
+      session$setInputs(generate = 1)
+      session$setInputs(save_target = paste0("analysis:", aid), save_plot = 1)
+      expect_identical(nrow(analysis_store$list_plots(path, aid)), 0L)
+      # The selection is offered for drawing, and saves once it is drawn.
+      expect_true(isolate(pending_changes()))
+      session$setInputs(generate = 2)
+      session$setInputs(save_plot = 2)
+      saved <- analysis_store$list_plots(path, aid)
+      expect_identical(nrow(saved), 1L)
+      rec <- parse_record(analysis_store$get_plot(path, saved$id)$data_json)
+      expect_identical(rec$isolates, "A")
+    }
+  )
 })

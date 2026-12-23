@@ -45,11 +45,13 @@ note_html <- function(text) {
     perl = TRUE,
     ignore.case = TRUE
   )
+  # The tooltip is the true address, never one the author wrote: the text of a
+  # link can already claim to lead somewhere else.
   html <- gsub(
-    '<a href="',
-    '<a target="_blank" rel="noopener noreferrer" href="',
+    '<a href="([^"]*)"[^>]*>',
+    '<a target="_blank" rel="noopener noreferrer" href="\\1" title="\\1">',
     html,
-    fixed = TRUE
+    perl = TRUE
   )
   HTML(html)
 }
