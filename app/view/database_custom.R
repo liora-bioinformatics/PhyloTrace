@@ -190,7 +190,6 @@ server <- function(
         border = FALSE,
         sidebar = bslib$sidebar(
           id = ns("controls_sidebar"),
-          position = "right",
           width = 300,
           open = TRUE,
           fillable = TRUE,

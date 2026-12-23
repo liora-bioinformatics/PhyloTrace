@@ -250,7 +250,6 @@ ui <- function(id) {
         padding = 0,
         border = FALSE,
         sidebar = sidebar(
-          position = "right",
           width = 300,
           open = TRUE,
           fillable = TRUE,
