@@ -1856,6 +1856,8 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     display: flex;
     gap: 6px;
     align-items: center;
+    // Stays at the right when it wraps below the title.
+    margin-left: auto;
 
     .btn {
         white-space: nowrap;
@@ -2081,7 +2083,7 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     border-radius: var(--bs-border-radius);
     padding: .25rem 1rem;
     cursor: default;
-    height: 47px;
+    min-height: 47px;
     gap: 1rem;
     margin-left: auto;
 }
@@ -2179,6 +2181,15 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     padding-top: 0.75rem;
 }
 
+// Read / Write stay in reach while a long note scrolls below them.
+.ad-note-editor .nav-tabs {
+    position: sticky;
+    // Over the dialog body's top padding, or the text shows above the tabs.
+    top: -1.5rem;
+    z-index: 1;
+    background-color: var(--bs-modal-bg, var(--bs-body-bg));
+}
+
 .ad-add-stack {
     display: flex;
     flex-direction: column;
@@ -2238,6 +2249,12 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+
+        // There a long name would widen the whole navbar instead.
+        @media (max-width: 991.98px) {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
     }
 
     // Scrolls by itself, so "Add Analysis" stays in reach below a long list.
@@ -2248,10 +2265,10 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 }
 
 // The picked entry is only marked while the dashboard is the open tab.
-.navbar .dropdown-toggle:not(.active)+.dropdown-menu .ad-menu .dropdown-item.active {
-    background-color: transparent;
-    color: inherit;
-    font-weight: inherit;
+.navbar .dropdown-toggle.active+.dropdown-menu .ad-menu .ad-current {
+    background-color: var(--bs-dropdown-link-active-bg);
+    color: var(--bs-dropdown-link-active-color);
+    font-weight: 600;
 }
 
 // Setup of an Analysis, in place of the stack: fields on top, buttons at the
@@ -2265,9 +2282,8 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     }
 
     >.ad-setup-host {
-        flex: 1 1 auto;
+        flex: 1 0 auto;
         display: flex;
-        min-height: 30rem;
     }
 }
 
@@ -2276,14 +2292,18 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     display: flex;
     flex-direction: column;
     min-width: 0;
-    min-height: 0;
     padding: 1.25rem;
     background-color: var(--bs-body-bg);
     border: 1px solid var(--bs-border-color);
     border-radius: 4px;
 
+    .selection-modal-toolbar {
+        flex-wrap: wrap;
+    }
+
+    // Room for some rows even in a low window, where the page scrolls.
     .isolate-selection-table {
-        flex: 1 1 0;
+        flex: 1 0 18rem;
         min-height: 0;
 
         .datatables,
@@ -6163,6 +6183,12 @@ html .shiny-bound-output[id^="app-typing-"] {
 // The same for a dialog that may be read at length (a note, a history).
 .scroll-modal .modal-content {
     max-height: calc(100vh - 3.5rem);
+}
+
+// A finalized Analysis's note has its own title there.
+.scroll-modal .modal-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 // A width of its own: shrunk to its content, a note's dialog would change size

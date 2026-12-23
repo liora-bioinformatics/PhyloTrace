@@ -1,6 +1,6 @@
 box::use(
   shiny[isolate, reactive, testServer],
-  testthat[expect_false, expect_identical, expect_match, expect_null, test_that],
+  testthat[expect_false, expect_identical, expect_match, expect_null, expect_setequal, test_that],
   withr[local_tempdir],
 )
 box::use(
@@ -54,6 +54,30 @@ test_that("an Analysis is created, edited and left alone from the menu", {
   })
 })
 
+test_that("ticks outlast the time filter, which does not outlast its setup", {
+  path <- fixture(local_tempdir())
+  testServer(analysis_dashboard$server, args = list(db_path = reactive(path)), {
+    session$flushReact()
+    session$setInputs(pick = "add", wiz_table_rows_selected = 1:2)
+    expect_identical(wiz_checked(), c("A", "B"))
+    session$setInputs(wiz_date_field = "sample_collection_date")
+    # On its own span, whatever the date fields still hold.
+    expect_identical(wiz_filtered()$isolate, c("A", "B"))
+    day <- as.Date("2024-01-02")
+    session$setInputs(wiz_date_range = c(day, day))
+    expect_identical(wiz_filtered()$isolate, "B")
+    # The narrowed table only reports the row it shows.
+    session$setInputs(wiz_table_rows_selected = 1L)
+    expect_setequal(wiz_checked(), c("A", "B"))
+
+    session$setInputs(wiz_cancel = 1)
+    session$setInputs(pick = "add")
+    expect_identical(wiz_filtered()$isolate, c("A", "B"))
+    expect_identical(selected_from_table(), c("A", "B"))
+    expect_identical(wiz_checked(), character(0))
+  })
+})
+
 test_that("a deleted Analysis gives way to all of them", {
   path <- fixture(local_tempdir())
   testServer(analysis_dashboard$server, args = list(db_path = reactive(path)), {
@@ -75,6 +99,9 @@ test_that("menu entries escape the names in the database", {
     sync_db()
     session$flushReact()
     html <- as.character(output$menu$html)
+    # Bootstrap's `active` in there would leave Shiny without an open tab.
+    expect_false(grepl("active", html, fixed = TRUE))
+    expect_match(html, "ad-current", fixed = TRUE)
     expect_false(grepl("<img", html, fixed = TRUE))
     expect_match(html, "&lt;img src=x", fixed = TRUE)
   })

@@ -252,6 +252,7 @@ server <- function(
         return()
       }
       wiz_checked(values$selection %||% character(0))
+      wiz_field("")
       setup(values)
     }
 
@@ -273,6 +274,13 @@ server <- function(
     # re-renders) so a tick survives narrowing or widening the window. Seeded
     # each time a setup is opened; see open_setup().
     wiz_checked <- reactiveVal(character(0))
+
+    # The time filter: the column it works along ("" for none) and its window.
+    # Held here rather than read from the inputs, which still report the last
+    # setup's filter when the next one opens. Every setup starts without one: a
+    # leftover filter would restrict the new selection unasked.
+    wiz_field <- reactiveVal("")
+    wiz_range <- reactiveVal(NULL)
 
     # Isolate metadata backing the selection step — the same table the
     # Visualization module's isolate picker shows, drawn from the same shared
@@ -308,8 +316,8 @@ server <- function(
     # free-text collection date) unreadable. NULL when no column is chosen.
     wiz_dates <- reactive({
       meta <- settings_meta()
-      col <- input$wiz_date_field
-      if (is.null(meta) || is.null(col) || !nzchar(col)) {
+      col <- wiz_field()
+      if (is.null(meta) || !nzchar(col)) {
         return(NULL)
       }
       if (!col %in% names(meta)) {
@@ -324,11 +332,14 @@ server <- function(
       meta <- settings_meta()
       req(meta)
       d <- wiz_dates()
-      rng <- input$wiz_date_range
-      if (is.null(d) || is.null(rng) || length(rng) != 2 || anyNA(rng)) {
+      if (is.null(d)) {
         return(meta)
       }
-      keep <- in_date_range(meta[[input$wiz_date_field]], rng)
+      rng <- wiz_range()
+      if (length(rng) != 2 || anyNA(rng)) {
+        return(meta)
+      }
+      keep <- in_date_range(meta[[wiz_field()]], rng)
       meta[keep, , drop = FALSE]
     })
 
@@ -355,26 +366,7 @@ server <- function(
     })
 
     setup_ui <- function(s) {
-      # The time filter comes back holding what it was last set to.
       dates <- wiz_date_choices()
-      field <- input$wiz_date_field %||% ""
-      if (!field %in% dates) {
-        field <- ""
-      }
-      rng <- input$wiz_date_range
-      range_input <- dateRangeInput(
-        ns("wiz_date_range"),
-        label = NULL,
-        start = rng[1],
-        end = rng[2],
-        separator = "–",
-        width = "17rem"
-      )
-      # Without a column it has nothing to filter; the observer on
-      # input$wiz_date_field owns its state from then on.
-      if (!nzchar(field)) {
-        range_input <- shinyjs::disabled(range_input)
-      }
 
       div(
         class = "ad-setup",
@@ -420,7 +412,7 @@ server <- function(
           ),
           span(
             class = "ad-setup-hint",
-            "Isolates for every plot of this Analysis. None selected means all."
+            "Isolates for every plot of this Analysis. None selected means all shown."
           ),
           # The isolate set is what the saved plots were built from.
           if (s$n_plots > 0L) {
@@ -458,10 +450,16 @@ server <- function(
                 ns("wiz_date_field"),
                 label = NULL,
                 choices = c("No time filter" = "", dates),
-                selected = field,
                 width = "fit"
               ),
-              range_input
+              # Without a column it has nothing to filter; the observer on
+              # input$wiz_date_field owns its state from then on.
+              shinyjs::disabled(dateRangeInput(
+                ns("wiz_date_range"),
+                label = NULL,
+                separator = "–",
+                width = "17rem"
+              ))
             )
           },
           actionButton(ns("wiz_cancel"), "Cancel"),
@@ -506,6 +504,8 @@ server <- function(
     # span, since a window tuned for the collection date is meaningless on,
     # say, the date an isolate entered the database.
     observeEvent(input$wiz_date_field, {
+      wiz_range(NULL)
+      wiz_field(input$wiz_date_field)
       d <- wiz_dates()
       shinyjs::toggleState("wiz_date_range", condition = !is.null(d))
       if (is.null(d) || all(is.na(d))) {
@@ -513,6 +513,7 @@ server <- function(
       }
       # A bare year runs to 31 December, so the window ends there too.
       span <- date_extent(settings_meta()[[input$wiz_date_field]])
+      wiz_range(c(span[[1]], span[[2]]))
       updateDateRangeInput(
         session,
         "wiz_date_range",
@@ -523,15 +524,18 @@ server <- function(
       )
     })
 
+    observeEvent(input$wiz_date_range, wiz_range(input$wiz_date_range))
+
     # Isolates ticked in the table, held by name rather than by row index so
     # that changing the window — which re-renders the table and renumbers its
-    # rows — does not silently discard them.
+    # rows — does not silently discard them. The table only speaks for the rows
+    # it shows: those outside the window keep their tick.
     observeEvent(
       input$wiz_table_rows_selected,
       {
-        rows <- input$wiz_table_rows_selected
-        tbl <- wiz_filtered()
-        wiz_checked(if (length(rows)) tbl$isolate[rows] else character(0))
+        shown <- wiz_filtered()$isolate
+        ticked <- shown[input$wiz_table_rows_selected]
+        wiz_checked(c(setdiff(wiz_checked(), shown), ticked))
       },
       ignoreNULL = FALSE
     )
@@ -551,10 +555,9 @@ server <- function(
         # column the time filter is currently set to, moved to sit right
         # after it — mirrors the Visualization module's isolate picker (see
         # app/view/visualization_plot.R).
-        date_col <- input$wiz_date_field
+        date_col <- wiz_field()
         pin_cols <- if (
-          !is.null(date_col) &&
-            nzchar(date_col) &&
+          nzchar(date_col) &&
             !identical(date_col, "isolate") &&
             date_col %in% names(tbl)
         ) {
@@ -793,16 +796,38 @@ server <- function(
       commit_settings()
     })
 
-    # The entries of the navbar menu.
+    # The menu entry that stands for what the tab shows.
+    current_entry <- reactive({
+      s <- setup()
+      if (is.null(s)) shown_view() else as.character(s$id %||% "add")
+    })
+
+    # Marked in the page: drawing the menu again on a pick would take it from
+    # under the pointer, which opens it once more (app/js/navbar-menu.js).
+    observeEvent(current_entry(), {
+      shinyjs::runjs(sprintf(
+        "$('#%s .dropdown-item').each(function() {
+           var on = $(this).attr('data-entry') === '%s';
+           $(this).toggleClass('ad-current', on).attr('aria-current', on ? 'page' : null);
+         });",
+        ns("menu"),
+        current_entry()
+      ))
+    })
+
+    # The entries of the navbar menu. The current one must not be marked with
+    # Bootstrap's `active`: Shiny takes that for a second open tab and then
+    # reports none at all, so a reopened database forgets its tab.
     output$menu <- renderUI({
       df <- analyses()
-      s <- setup()
-      active <- if (is.null(s)) shown_view() else as.character(s$id %||% "add")
+      current <- isolate(current_entry())
 
       entry <- function(value, label, icon = NULL) {
         tags$a(
           href = "#",
-          class = paste("dropdown-item", if (value == active) "active"),
+          class = paste("dropdown-item", if (value == current) "ad-current"),
+          `aria-current` = if (value == current) "page",
+          `data-entry` = value,
           title = label,
           onclick = sprintf(
             "Shiny.setInputValue('%s', '%s', {priority: 'event'}); return false;",
@@ -815,7 +840,10 @@ server <- function(
       }
 
       div(
-        class = "ad-menu",
+        # pt-no-lock: like the links of the real tabs, a pick must not raise the
+        # busy shield (app/js/busy-shield.js). It would cover the pointer, which
+        # counts as leaving the menu and opens it again once the shield is gone.
+        class = "ad-menu pt-no-lock",
         entry("all", "All Analyses"),
         if (nrow(df)) {
           div(class = "ad-menu-list", Map(entry, as.character(df$id), df$name))
