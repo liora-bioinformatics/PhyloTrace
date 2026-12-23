@@ -454,6 +454,15 @@ resolve_hash_workers <- function(
   if (is.na(n_items) || n_items < 2L || !.can_fork()) {
     return(1L)
   }
+  .worker_count(n_items, reserve, cap)
+}
+
+# The arithmetic of resolve_hash_workers(), whatever kind of worker it is for.
+.worker_count <- function(
+  n_items,
+  reserve = HASH_WORKER_RESERVE,
+  cap = HASH_WORKER_CAP
+) {
   override <- getOption("phylotrace.hash_workers", NA)
   if (!is.na(override)) {
     return(max(1L, min(suppressWarnings(as.integer(override)), n_items)))
@@ -463,6 +472,22 @@ resolve_hash_workers <- function(
     return(1L)
   }
   max(1L, min(cores - as.integer(reserve), n_items, as.integer(cap)))
+}
+
+# Fewest assemblies worth an R process of their own where fork() is missing:
+# starting one costs about as much as hashing two to eight 5 MB assemblies.
+CHECK_PROCESS_MIN <- 4L
+
+# Number of background processes for a genome check. One where fork() works,
+# as that process then forks its own workers; several where it does not
+# (Windows, Positron, RStudio), each hashing its share serially. Plain
+# processes rather than a PSOCK cluster, whose master socket listens on every
+# network interface and can raise a Windows firewall prompt.
+.check_processes <- function(n_items) {
+  if (n_items < 2L * CHECK_PROCESS_MIN || .can_fork()) {
+    return(1L)
+  }
+  min(.worker_count(n_items), n_items %/% CHECK_PROCESS_MIN)
 }
 
 #' Hash Several Assemblies, Optionally in Parallel
@@ -538,7 +563,7 @@ genome_digests <- function(files, workers = 1L, with_file_sha256 = TRUE) {
 
 #' Hash Assemblies into a File, One Line per Assembly as It Is Done
 #'
-#' The worker half of `start_genome_check()`, run in a background R process.
+#' The worker half of `start_genome_check()`, run in each background R process.
 #' Lines are written in the order of `files` and flushed after every chunk, so
 #' `read_genome_check()` can follow the pass while it runs. Chunks are as wide
 #' as the fork workers allow (one file when hashing serially, as on Windows).
@@ -569,43 +594,85 @@ hash_genomes_to <- function(
 
 #' Read the Digests a Background Genome Check Has Written So Far
 #'
-#' @param out The job's output file (`job$out` from `start_genome_check()`).
+#' @param out The job's output files (`job$out` from `start_genome_check()`).
+#'   File `i` is line `(i - 1) %/% k + 1` of output `(i - 1) %% k + 1`, for `k`
+#'   outputs.
 #' @param from Number of digests already read; only later ones are returned.
 #' @return List of `genome_digest()` lists (without `file_sha256`), `NULL` for
-#'   an unreadable input, in file order. A line still being written is left for
-#'   the next call.
+#'   an unreadable input, in file order. Stops at the first file without a
+#'   complete line; what lies beyond it is left for a later call.
 #' @export
 read_genome_check <- function(out, from = 0L) {
-  size <- file.size(out)
-  if (is.na(size) || size == 0) {
-    return(list())
-  }
-  txt <- readChar(out, size, useBytes = TRUE)
-  lines <- strsplit(txt, "\n", fixed = TRUE)[[1]]
-  if (!endsWith(txt, "\n")) {
-    lines <- lines[-length(lines)]
+  parts <- lapply(out, .complete_lines)
+  k <- length(parts)
+  # Output p runs dry at file length * k + p: the first of these is the gap.
+  done <- min(lengths(parts) * k + seq_len(k)) - 1L
+  lines <- character(done)
+  for (p in seq_len(k)) {
+    idx <- seq_len(done)[(seq_len(done) - 1L) %% k + 1L == p]
+    lines[idx] <- parts[[p]][seq_along(idx)]
   }
   lapply(lines[seq_along(lines) > from], .parse_digest_line)
 }
 
-#' Hash Assemblies in a Background R Process
+.complete_lines <- function(path) {
+  size <- file.size(path)
+  if (is.na(size) || size == 0) {
+    return(character(0))
+  }
+  txt <- readChar(path, size, useBytes = TRUE)
+  lines <- strsplit(txt, "\n", fixed = TRUE)[[1]]
+  if (!endsWith(txt, "\n")) {
+    lines <- lines[-length(lines)]
+  }
+  lines
+}
+
+#' Hash Assemblies in Background R Processes
 #'
 #' Hashing a large selection takes minutes; done in the app's own R process it
 #' keeps the event loop busy and the rest of the app unusable for as long. In
-#' its own process the app stays free: poll the output with
+#' processes of its own the app stays free: poll the output with
 #' `read_genome_check()`, and end the job with `stop_genome_check()`.
 #'
 #' @param files Character vector of assembly file paths.
-#' @return A job list: `proc` (a processx process), and the `files`, `out` and
-#'   `stderr` files.
+#' @param processes Number of processes, dealt the files in turn. The default
+#'   is one where that process can fork workers itself.
+#' @return A job list: `procs` (processx processes), and their `files`, `out`
+#'   and `stderr` files.
 #' @export
-start_genome_check <- function(files) {
+start_genome_check <- function(
+  files,
+  processes = .check_processes(length(files))
+) {
   job <- list(
-    files = tempfile("genome_check_in_", fileext = ".rds"),
-    out = tempfile("genome_check_out_", fileext = ".tsv"),
-    stderr = tempfile("genome_check_err_", fileext = ".log")
+    procs = list(),
+    files = tempfile(rep("genome_check_in_", processes), fileext = ".rds"),
+    out = tempfile(rep("genome_check_out_", processes), fileext = ".tsv"),
+    stderr = tempfile(rep("genome_check_err_", processes), fileext = ".log")
   )
-  saveRDS(as.character(files), job$files)
+  # A later process failing to start must not leave the earlier ones running.
+  ok <- FALSE
+  on.exit(if (!ok) stop_genome_check(job), add = TRUE)
+  for (p in seq_len(processes)) {
+    share <- (seq_along(files) - 1L) %% processes + 1L == p
+    saveRDS(as.character(files)[share], job$files[p])
+    job$procs[[p]] <- .start_hashing(job$files[p], job$out[p], job$stderr[p])
+  }
+  ok <- TRUE
+  job
+}
+
+#' Whether Any Process of a Background Genome Check Is Still Running
+#'
+#' @param job From `start_genome_check()`.
+#' @return `TRUE` or `FALSE`.
+#' @export
+genome_check_alive <- function(job) {
+  any(vapply(job$procs, function(p) p$is_alive(), logical(1)))
+}
+
+.start_hashing <- function(files, out, stderr) {
   # One line: Rscript -e drops everything after a line break on Windows.
   code <- sprintf(
     paste(
@@ -614,21 +681,20 @@ start_genome_check <- function(files) {
       "genome_hash$hash_genomes_to(readRDS(%s), %s)"
     ),
     paste(deparse(getOption("box.path", getwd())), collapse = ""),
-    deparse(job$files),
-    deparse(job$out)
+    deparse(files),
+    deparse(out)
   )
   rscript <- file.path(
     R.home("bin"),
     if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
   )
-  job$proc <- process$new(
+  process$new(
     rscript,
     c("-e", code),
     stdout = NULL,
-    stderr = job$stderr,
+    stderr = stderr,
     cleanup_tree = TRUE
   )
-  job
 }
 
 #' Stop a Background Genome Check and Remove Its Files
@@ -642,16 +708,22 @@ stop_genome_check <- function(job) {
   if (is.null(job)) {
     return(invisible(character(0)))
   }
-  tryCatch(job$proc$kill_tree(), error = function(e) NULL)
-  # Until the process is gone it holds the stderr file open, and Windows
-  # refuses to delete an open file.
-  tryCatch(job$proc$wait(2000), error = function(e) NULL)
-  err <- tryCatch(
-    tail(readLines(job$stderr, warn = FALSE), 3),
-    error = function(e) character(0)
-  )
+  for (proc in job$procs) {
+    tryCatch(proc$kill_tree(), error = function(e) NULL)
+  }
+  # Until a process is gone it holds its stderr file open, and Windows refuses
+  # to delete an open file.
+  for (proc in job$procs) {
+    tryCatch(proc$wait(2000), error = function(e) NULL)
+  }
+  err <- unlist(lapply(job$stderr[file.exists(job$stderr)], function(path) {
+    tryCatch(
+      tail(readLines(path, warn = FALSE), 3),
+      error = function(e) character(0)
+    )
+  }))
   unlink(c(job$files, job$out, job$stderr))
-  invisible(err)
+  invisible(as.character(err))
 }
 
 #' Batch Check and Classify Multiple Genome Assemblies

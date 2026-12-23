@@ -119,6 +119,7 @@ box::use(
     logic /
     genome_hash[
       classify_with_digest,
+      genome_check_alive,
       genome_hash_map,
       genome_hash_row,
       read_genome_check,
@@ -3056,11 +3057,11 @@ server <- function(
       )
     }
 
-    # Poll the background hashing process, classifying each digest it has
+    # Poll the background hashing processes, classifying each digest it has
     # written against the database (see classify_with_digest). R is idle
     # between polls, so the app stays usable and a Terminate click lands at
     # once. When every file is in, hand the classification off to
-    # launch_typing(); if Terminate fired, kill the process and reset to idle.
+    # launch_typing(); if Terminate fired, kill the processes and reset to idle.
     observe({
       if (!identical(Typing$status, "checking")) {
         return(NULL)
@@ -3083,9 +3084,9 @@ server <- function(
         return(NULL)
       }
 
-      # Read before the output: once the process has exited, every line it
-      # wrote is in the file, so a dead process with lines missing has failed.
-      alive <- chk$job$proc$is_alive()
+      # Read before the output: once every process has exited, all they wrote
+      # is in their files, so lines still missing mean one of them failed.
+      alive <- genome_check_alive(chk$job)
       digests <- read_genome_check(chk$job$out, from = chk$i)
       for (k in seq_along(digests)) {
         i <- chk$i + k

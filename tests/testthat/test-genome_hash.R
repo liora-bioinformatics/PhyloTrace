@@ -14,6 +14,7 @@ box::use(
     GENOME_HASH_ALGORITHM,
     check_genomes,
     genome_digest,
+    genome_check_alive,
     genome_digests,
     genome_hash_map,
     hash_genomes_to,
@@ -290,9 +291,9 @@ test_that("start_genome_check hashes in a background R process", {
     file.path(dir, "gone.fa")
   )
   job <- start_genome_check(files)
-  job$proc$wait(60000)
+  job$procs[[1]]$wait(60000)
 
-  expect_identical(job$proc$get_exit_status(), 0L)
+  expect_identical(job$procs[[1]]$get_exit_status(), 0L)
   expect_identical(
     read_genome_check(job$out),
     genome_digests(files, with_file_sha256 = FALSE)
@@ -300,6 +301,45 @@ test_that("start_genome_check hashes in a background R process", {
   stop_genome_check(job)
   expect_false(any(file.exists(c(job$files, job$out, job$stderr))))
   expect_identical(stop_genome_check(NULL), character(0))
+})
+
+test_that("a check split over several processes keeps the file order", {
+  dir <- local_tempdir()
+  files <- vapply(1:7, function(i) {
+    fasta(dir, paste0(i, ".fa"), c(">c1", strrep(C1, i)))
+  }, character(1))
+  files[4] <- file.path(dir, "gone.fa")
+  expected <- genome_digests(files, with_file_sha256 = FALSE)
+
+  job <- start_genome_check(files, processes = 3L)
+  expect_identical(length(job$procs), 3L)
+  for (p in job$procs) p$wait(60000)
+  expect_false(genome_check_alive(job))
+  expect_identical(read_genome_check(job$out), expected)
+  expect_identical(read_genome_check(job$out, from = 5L), expected[6:7])
+
+  # The second process (files 2 and 5) is behind: nothing past file 4 counts.
+  writeLines(readLines(job$out[2])[1], job$out[2])
+  expect_identical(read_genome_check(job$out), expected[1:4])
+  stop_genome_check(job)
+  expect_false(any(file.exists(c(job$files, job$out, job$stderr))))
+})
+
+test_that("only a check without fork() is split over processes", {
+  env <- environment(start_genome_check)
+  fork_state <- env$.fork_state
+  saved <- fork_state$ok
+  on.exit(fork_state$ok <- saved, add = TRUE)
+
+  with_options(list(phylotrace.hash_workers = 6L), {
+    fork_state$ok <- FALSE
+    expect_identical(env$.check_processes(1L), 1L)
+    expect_identical(env$.check_processes(7L), 1L)
+    expect_identical(env$.check_processes(8L), 2L)
+    expect_identical(env$.check_processes(500L), 6L)
+    fork_state$ok <- TRUE
+    expect_identical(env$.check_processes(500L), 1L)
+  })
 })
 
 test_that("resolve_hash_workers leaves headroom and never over-forks", {
