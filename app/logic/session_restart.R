@@ -32,8 +32,16 @@ box::use(
 # connect before concluding the window was closed and stopping the app. A
 # restart reloads the page; a page whose connection dropped (the machine slept,
 # PB-86) reloads itself (app/js/reconnect.js). Counted in awake seconds: see
-# wait_for_session().
+# wait_for_session(). The desktop launcher sets a longer wait through
+# PHYLOTRACE_RESTART_TIMEOUT: it stops R itself when its window closes, so there
+# the countdown is only a backstop, and a machine that dozes off again while
+# waking must not run it out.
 RESTART_TIMEOUT_S <- 30
+
+restart_timeout <- function() {
+  set <- suppressWarnings(as.numeric(Sys.getenv("PHYLOTRACE_RESTART_TIMEOUT")))
+  if (is.na(set) || set <= 0) RESTART_TIMEOUT_S else set
+}
 
 .state <- new.env(parent = emptyenv())
 .state$active <- 0L
@@ -164,7 +172,7 @@ take_open_db <- function() {
 #' Deregister a Session
 #'
 #' Called from `session$onSessionEnded()`. When the last session ends the app
-#' keeps running for `RESTART_TIMEOUT_S` and stops only if no page connects in
+#' keeps running for `restart_timeout()` seconds and stops only if no page connects in
 #' that time. A restart reloads the page, and a page whose connection dropped
 #' while the machine slept reloads itself on waking (PB-86); both open a new
 #' session within the grace period. A closed window never does. Counting live
@@ -185,7 +193,7 @@ end_session <- function(stop = stopApp, schedule = later) {
   # closure from the session would keep the old session reachable through its
   # enclosing environment, and the collection would free nothing.
   schedule(purge_process_state, delay = 0)
-  wait_for_session(RESTART_TIMEOUT_S, .state$epoch, stop, schedule)
+  wait_for_session(restart_timeout(), .state$epoch, stop, schedule)
   invisible(NULL)
 }
 

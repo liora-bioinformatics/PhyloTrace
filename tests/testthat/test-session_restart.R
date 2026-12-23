@@ -78,6 +78,26 @@ test_that("a page that reconnects in time keeps the app running", {
   expect_identical(length(rec$calls()), 0L)
 })
 
+test_that("the launcher can lengthen the grace period, nonsense is ignored", {
+  fresh_state()
+  stopped <- FALSE
+  rec <- recorder()
+  withr::local_envvar(PHYLOTRACE_RESTART_TIMEOUT = "40")
+  session_restart$begin_session()
+  session_restart$end_session(
+    stop = function() stopped <<- TRUE,
+    schedule = rec$schedule
+  )
+  tick(rec, 39)
+  expect_false(stopped)
+  tick(rec, 1)
+  expect_true(stopped)
+  for (bad in c("", "abc", "-1")) {
+    withr::local_envvar(PHYLOTRACE_RESTART_TIMEOUT = bad)
+    expect_identical(impl$restart_timeout(), impl$RESTART_TIMEOUT_S)
+  }
+})
+
 test_that("the new session starting first never starts a countdown", {
   fresh_state()
   stopped <- FALSE

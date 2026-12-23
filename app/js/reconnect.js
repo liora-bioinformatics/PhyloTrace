@@ -12,8 +12,9 @@
  */
 
 var RETRY_MS = 1000;
-// Below RESTART_TIMEOUT_S, after which the server stops.
-var GIVE_UP_MS = 25 * 1000;
+// Longest wait for one answer: R may be busy, but a request that a standby cut
+// off must not end the retries.
+var ANSWER_TIMEOUT_MS = 60 * 1000;
 var NOTICE_KEY = "phylotrace-reconnected";
 var CLOSE_KEY = "phylotrace-connection-closed";
 
@@ -25,9 +26,15 @@ var lastClose = null;
 var leaving = false;
 window.addEventListener("beforeunload", function () { leaving = true; });
 
-function reloadWhenServerAnswers(deadline) {
+// Tries for as long as the page is open. A deadline by the clock would run out
+// during the standby itself, and a machine can doze off again right after
+// waking; a stopped server costs one refused local request per second.
+function reloadWhenServerAnswers() {
   if (leaving) return;
-  fetch(location.href, { cache: "no-store" }).then(
+  fetch(location.href, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS)
+  }).then(
     function (response) {
       if (!response.ok) throw new Error(response.status);
       try {
@@ -41,9 +48,7 @@ function reloadWhenServerAnswers(deadline) {
       location.reload();
     }
   ).catch(function () {
-    if (Date.now() < deadline) {
-      setTimeout(function () { reloadWhenServerAnswers(deadline); }, RETRY_MS);
-    }
+    setTimeout(reloadWhenServerAnswers, RETRY_MS);
   });
 }
 
@@ -60,9 +65,7 @@ $(document).on("shiny:connected", function (event) {
 
 $(document).on("shiny:disconnected", function () {
   // Let a deliberate unload that is already under way set `leaving` first.
-  setTimeout(function () {
-    reloadWhenServerAnswers(Date.now() + GIVE_UP_MS);
-  }, RETRY_MS);
+  setTimeout(reloadWhenServerAnswers, RETRY_MS);
 });
 
 // Sent by the server once per session: at its start when there was no
