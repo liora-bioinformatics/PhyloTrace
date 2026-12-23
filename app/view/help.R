@@ -13,6 +13,7 @@ box::use(
 
 box::use(
   app / logic / help_content[help_page],
+  app / logic / overview_ui[hint_icon],
 )
 
 #' @param variant `"fab"` floats the button over its module (`.help-fab`),
@@ -40,13 +41,15 @@ diagnosis_section <- function(ns, blocked) {
     icon = shiny$icon("stethoscope")
   )
   shiny$tagList(
-    shiny$tags$h2("Check the database"),
-    shiny$tags$p(
-      "Isolates missing from one view but not another, or errors when opening",
-      "the database, can mean the file is damaged. The integrity check runs",
-      "SQLite's full integrity check and compares the isolates of every table.",
-      "It takes minutes on a large database and can be cancelled; its report",
-      "can be saved and emailed to support."
+    shiny$tags$h2(
+      "Check the database",
+      hint_icon(
+        "the database check",
+        paste(
+          "Looks for damage in the file, e.g. when isolates are missing from a",
+          "view. Can take minutes on a large database."
+        )
+      )
     ),
     if (is.null(blocked)) check else disabled(check),
     if (!is.null(blocked)) shiny$tags$p(class = "help-note mt-2", blocked)

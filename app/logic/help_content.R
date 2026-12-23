@@ -220,12 +220,6 @@ box::use(
 .getting_help <- function() {
   tagList(
     tags$h1("Help"),
-    tags$p(
-      class = "help-lead",
-      "Where to find answers, and how to reach us when something does not",
-      "work as expected."
-    ),
-
     tags$h2("In PhyloTrace"),
     tags$ul(
       tags$li(
