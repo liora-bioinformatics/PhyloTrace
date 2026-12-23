@@ -837,9 +837,8 @@ amr_status <- function(n_items, noun, n_classes, no_hit) {
       status_line(
         sprintf("%s with no AMR hit", count_label(length(no_hit), "isolate")),
         tip = paste(
-          "No hit passes the current filters for these isolates. They were not",
-          "screened, nothing was found, or the identity, coverage and element-type",
-          "filters removed it."
+          "These isolates were not screened, or no hit matches the current",
+          "filters."
         ),
         items = no_hit,
         warn = TRUE
@@ -1737,7 +1736,7 @@ server <- function(
       input,
       session,
       reset_amr_settings,
-      "Mapped variables and the per-panel gene-call colours go with the rest."
+      "This also removes mapped variables and gene-call colours."
     )
 
     # The layout fit, applied: the three label rows switched to whatever this
@@ -1819,10 +1818,7 @@ server <- function(
           shiny$tagList(
             shiny$tags$b("No AMR screening in this database."),
             shiny$br(),
-            paste(
-              "Screening runs alongside cgMLST typing. Re-type these",
-              "assemblies under Typing to populate it."
-            )
+            "Retype the isolates with AMR screening turned on."
           ),
           duration = 12
         ))
@@ -1834,10 +1830,7 @@ server <- function(
         !ncol(presence_mat())
       )
       if (isTRUE(empty)) {
-        return(bail(paste(
-          "Nothing to plot: no screening result for the selected isolates",
-          "clears the current filters."
-        )))
+        return(bail("Nothing to plot. No results match the current filters."))
       }
 
       # Fitted before the plot is published, so the first draw is already at the

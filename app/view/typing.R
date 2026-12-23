@@ -198,11 +198,7 @@ skipped_status <- "name_taken"
 # Why a file was left out, in the user's terms rather than classifier
 # vocabulary. One reason only: the name axis is the sole thing that skips a
 # file, and it is not hashed, so nothing finer is known about it.
-name_taken_reason <- paste(
-  "Isolate name already in this database. pyMLST identifies an isolate by",
-  "name, so this file cannot be added under it - rename it to type it as a",
-  "new isolate."
-)
+name_taken_reason <- "Isolate name already exists. Rename the file to add it as a new isolate."
 
 # Rows of the pre-run check worth reporting, rendered for display: the outcome
 # spelled out per file, plus the reason. Skipped files (name axis) and typed
@@ -434,15 +430,16 @@ dup_report_columns <- list(
     name = "Outcome",
     class = "pt-col-outcome",
     tip = paste(
-      "Whether this file is typed in this run. Decided by the isolate name",
-      "alone: pyMLST rejects a name the database already holds."
+      "Whether this file is typed in this run. Files whose isolate name",
+      "already exists in the database are skipped."
     )
   ),
   list(
     name = "Why",
     tip = paste(
-      "The isolate-name verdict, and whether the assembly's content matches",
-      "an isolate already stored under a different name."
+      "Why the file is skipped, or which isolate has an identical assembly.",
+      "Identical assemblies are not necessarily the same isolate, so check",
+      "the metadata before merging records."
     )
   )
 )
@@ -2130,16 +2127,12 @@ server <- function(
         tags$p(
           class = "mb-1",
           tags$strong("Isolate name"),
-          " decides whether a file can be typed: the database already holds",
-          " that name, so pyMLST would reject the file and it is skipped."
+          " already in the database: the file is skipped."
         ),
         tags$p(
           class = "mb-0",
           tags$strong("Identical assembly"),
-          " is advisory only: the file's content matches an isolate already",
-          " stored under a different name. It is still typed - identical",
-          " content is not necessarily the same epidemiological isolate, so",
-          " check the metadata before merging the two records."
+          " stored under another name: the file is still typed."
         )
       )
     })
@@ -2175,10 +2168,7 @@ server <- function(
       if (!dup_report_initialized()) {
         return(datatable(
           data.frame(
-            " " = paste(
-              "Nothing flagged. Start an analysis to check the selected",
-              "genomes against this database."
-            ),
+            " " = "No duplicates found. Genomes are checked when typing starts.",
             check.names = FALSE
           ),
           rownames = FALSE,
@@ -2754,10 +2744,7 @@ server <- function(
       p(
         class = "text-muted small mb-0 px-3 pb-3",
         sprintf(
-          paste(
-            "%d strain%s failed. Hover the red badge for the cause,",
-            "or open the Process Log."
-          ),
+          "%d strain%s failed. Hover the red badge for details.",
           failed,
           if (failed == 1L) "" else "s"
         )
@@ -2894,9 +2881,8 @@ server <- function(
         showNotification(
           if (sum(name_taken) > 0) {
             paste(
-              "Nothing to type: every selected genome's isolate name is",
-              "already in this database. Rename the files to add them as new",
-              "isolates - see the Duplicate Check panel."
+              "All selected genomes are already in the database. Rename files",
+              "to add them as new isolates."
             )
           } else {
             "All selected genomes are excluded."
@@ -2929,11 +2915,10 @@ server <- function(
           HTML(paste0(
             "<strong>",
             sum(name_taken),
-            " genome(s) skipped - isolate name already in this database:",
+            " genome(s) skipped, isolate name already exists:",
             "</strong><br>",
             paste(htmlEscape(Typing$skipped_strains), collapse = "<br>"),
-            "<br><em>Rename them to add them as new isolates. See the ",
-            "\"Duplicate Check\" panel for details.</em>"
+            "<br><em>Rename the files to add them as new isolates.</em>"
           )),
           type = "error",
           duration = NULL
@@ -2953,14 +2938,11 @@ server <- function(
         easyClose = FALSE,
         tags$p(sprintf(
           paste(
-            "%d of the %d selected genomes will NOT be typed: their isolate",
-            "name is already in this database, and pyMLST identifies an",
-            "isolate by that name. Rename those files to add them as new",
-            "isolates, or continue and type the remaining %d."
+            "%d of %d selected genomes will be skipped because their isolate",
+            "name already exists. Rename the files to add them as new isolates."
           ),
           n_skipped,
-          n_total,
-          n_typeable
+          n_total
         )),
         div(
           class = "typing-scrollpane",
@@ -3142,8 +3124,8 @@ server <- function(
         showNotification(
           sprintf(
             paste(
-              "The genome check stopped after %d of %d genomes; the rest are",
-              "typed without the duplicate-assembly check."
+              "Only %d of %d genomes were checked for duplicate assemblies.",
+              "Typing continues."
             ),
             chk$i,
             chk$n
@@ -3223,10 +3205,8 @@ server <- function(
           HTML(paste0(
             "<strong>",
             nrow(same_assembly),
-            " genome(s) will be typed although the database already holds ",
-            "the same assembly under another isolate name.</strong><br>",
-            "<em>Identical content is not necessarily the same isolate - see ",
-            "the \"Duplicate Check\" panel before merging these records.</em>"
+            " genome(s) already stored under another isolate name.</strong><br>",
+            "<em>They will still be typed. See \"Duplicate Check\" for details.</em>"
           )),
           type = "warning",
           duration = 8
@@ -3808,10 +3788,7 @@ server <- function(
         # The killed screen produced nothing, so drop its marker rather than let
         # the AMR column keep advertising work in progress.
         results$amr_status[screening] <- NA_character_
-        results$detail[frozen & results$cg_done] <- paste(
-          "Added to the database before the run was terminated;",
-          "classical MLST / AMR did not finish."
-        )
+        results$detail[frozen & results$cg_done] <- "Run terminated before classical MLST / AMR finished."
         results$detail[frozen & !results$cg_done] <- "Run terminated."
         Typing$results <- results
       }

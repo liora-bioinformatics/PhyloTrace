@@ -1353,7 +1353,7 @@ server <- function(
         )
         if (is.null(graph)) {
           shiny$showNotification(
-            "Could not build an MST: need at least 2 isolates in the database.",
+            "An MST needs at least 2 isolates.",
             type = "warning"
           )
           # No network will render, so the draw that normally ends the loading

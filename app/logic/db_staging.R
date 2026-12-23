@@ -192,7 +192,7 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
       checks,
       "Allele values",
       "fail",
-      "Could not tell what the cells are: they are neither all integers nor all hashes."
+      "Values must be either all allele numbers or all hashes."
     ))
   }
 
@@ -215,7 +215,7 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
         "Sequences",
         "fail",
         sprintf(
-          "The sequence file resolves only %.0f%% of the allele calls. Is it the matching allele set?",
+          "The sequence file matches only %.0f%% of the allele calls. Check that it belongs to this table.",
           100 * rate
         )
       ))
@@ -256,8 +256,8 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
       "Allele values",
       "fail",
       paste(
-        "These look like hashes, but not sha256 (e.g. crc32 or md5). We cannot",
-        "recompute them. Re-export with sha256, or supply the allele sequences."
+        "Unsupported hash type. Export with sha256 hashes or add the allele",
+        "sequences."
       )
     ))
   }
@@ -275,10 +275,9 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
       "fail",
       sprintf(
         paste(
-          "Only %.0f%% of these integers are allele ids of this database. They are",
-          "per-locus allele numbers from another tool, which say nothing about which",
-          "sequence they mean. Re-export as hashes (chewBBACA: --hash-profiles sha256)",
-          "or supply the allele sequences."
+          "Only %.0f%% of the allele numbers match this database. Export with",
+          "sha256 hashes (chewBBACA: --hash-profiles sha256) or add the allele",
+          "sequences."
         ),
         100 * rate
       )
@@ -298,7 +297,7 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
         "Integer allele ids of this database"
       } else {
         sprintf(
-          "Integer allele ids of this database; %d call(s) reference alleles no longer stored here and are treated as missing",
+          "%d call(s) refer to alleles no longer in this database and are treated as missing",
           dropped
         )
       }
@@ -326,9 +325,8 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
       } else {
         sprintf(
           paste(
-            "Only %.1f%% of the calls are alleles this database holds. If these came from",
-            "another tool, it may hash sequences differently (strand or trimming), in which",
-            "case the distances would be meaningless."
+            "Only %.1f%% of the calls match alleles in this database. Distances may",
+            "be unreliable if the data comes from another tool."
           ),
           100 * shared
         )

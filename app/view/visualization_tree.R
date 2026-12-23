@@ -1871,8 +1871,8 @@ server <- function(
       session,
       reset_tree_settings,
       paste(
-        "Mapped variables, heatmap panels and clade highlights are removed",
-        "with the rest of the settings."
+        "This also removes mapped variables, heatmap panels and clade",
+        "highlights."
       )
     )
 
@@ -2348,7 +2348,7 @@ server <- function(
         )
         if (is.null(tree)) {
           shiny$showNotification(
-            "Could not build a tree: need at least 3 isolates in the database.",
+            "A tree needs at least 3 isolates.",
             type = "warning"
           )
           # No plot will render, so the paint that normally ends the loading
@@ -2619,12 +2619,7 @@ server <- function(
           shiny$div(
             class = "small text-muted mb-2",
             sprintf(
-              paste(
-                "%d tips is past the %d this tree can draw a readable tip",
-                "point or label at. A tile strip keeps its width whatever",
-                "the tip count; the others do not."
-              ),
-              n_tips(),
+              "Tile strip is recommended for more than %d isolates.",
               TIP_MAPPING_MAX
             )
           )

@@ -96,7 +96,7 @@ test_that("check_db_loadable accepts a real database and rejects the rest", {
   gone <- file.path(dir, "gone.db")
   res <- check_db_loadable(gone)
   expect_false(res$ok)
-  expect_true(grepl("no longer", res$reason))
+  expect_true(grepl("not found", res$reason))
   expect_false(file.exists(gone))
 
   # A file that exists but carries no pyMLST schema.

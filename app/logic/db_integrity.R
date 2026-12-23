@@ -441,7 +441,7 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
     d$fingerprint <- file.info(db_path)[c("size", "mtime")]
   } else {
     if (is.null(d$error)) {
-      d$error <- "The repaired database did not pass its own checks, so it is not offered."
+      d$error <- "The database could not be repaired."
     }
     unlink(work_path(db_path))
   }
@@ -630,14 +630,11 @@ format_report <- function(d) {
 #' @export
 verdict <- function(d) {
   switch(d$kind,
-    ok = "No damage found; every table agrees on the isolates.",
-    index = "Only indexes are damaged; rebuilding them repairs the database without losing data.",
-    table = "Table data is damaged; the repair rebuilds the database from every row that reads cleanly.",
-    orphans = "The file is intact, but some isolates have records without allele calls.",
-    unreadable = "The database cannot be read at all.",
-    busy = paste(
-      "The check could not run: the database is in use (a typing run, an import or",
-      "another PhyloTrace session). Try again once it has finished."
-    )
+    ok = "No damage found.",
+    index = "The database is damaged but can be repaired without data loss.",
+    table = "The database is damaged. The repair keeps all readable data.",
+    orphans = "The file is intact, but some isolates have no allele calls.",
+    unreadable = "The database cannot be read.",
+    busy = "The database is in use by another process. Please try again later."
   )
 }

@@ -975,16 +975,14 @@ server <- function(
       fields <- shiny$isolate(date_choices())
       detail <- if (!length(fields)) {
         paste(
-          "This database has no date variable. Fill in collection dates under",
-          "Database › Browse, or create a Date or Year variable under",
-          "Custom Variables."
+          "No dates in this database. Add collection dates under",
+          "Database › Browse."
         )
       } else {
         paste0(
-          "No isolate has a readable \"",
+          "No valid dates in \"",
           field_label(shiny$isolate(date_field())),
-          "\". Pick another date axis under Layout, or add dates under",
-          " Database › Browse."
+          "\". Choose another date axis under Layout."
         )
       }
       shiny$showNotification(

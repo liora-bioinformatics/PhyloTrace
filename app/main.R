@@ -515,8 +515,8 @@ server <- function(id) {
                 class = "alert alert-warning p-2 mt-2 mb-1 small",
                 icon("triangle-exclamation"),
                 " ",
-                tags$strong("Unsaved metadata edits detected."),
-                " Save or discard them in the Database Browser before reloading, or they will be lost."
+                tags$strong("You have unsaved metadata edits."),
+                " Save them before reloading, or they will be lost."
               )
             },
             div(
@@ -553,7 +553,7 @@ server <- function(id) {
         notify_db_changed(
           "database",
           "New isolates added",
-          "Typing wrote new entries to the database."
+          "Reload the database to see them."
         )
       },
       ignoreInit = TRUE
@@ -566,8 +566,8 @@ server <- function(id) {
         check_after("after the import")
         notify_db_changed(
           "code-merge",
-          "Database changed.",
-          "An import or a backup restore rewrote the database."
+          "Database changed",
+          "Reload the database to see the changes."
         )
       },
       ignoreInit = TRUE
@@ -988,9 +988,8 @@ server <- function(id) {
           tags$p("The loaded database file is no longer accessible:"),
           tags$pre(loaded),
           tags$p(
-            "It may have been deleted, moved, or on a disconnected drive. ",
-            "PhyloTrace has returned to the start screen to avoid errors — ",
-            "re-select the database once it is available again."
+            "It may have been moved, deleted or disconnected. ",
+            "Open it again once it is available."
           ),
           easyClose = FALSE,
           footer = modalButton("OK")
@@ -1150,8 +1149,7 @@ server <- function(id) {
           ),
           tags$p(
             class = "text-muted small",
-            "PhyloTrace starts over: open plots, filters and selections are ",
-            "discarded. Everything saved to the database is kept."
+            "Open plots, filters and selections are discarded. Saved data is kept."
           ),
           if (length(lost)) {
             div(

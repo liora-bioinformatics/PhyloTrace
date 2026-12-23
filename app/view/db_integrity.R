@@ -91,7 +91,7 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
     refuse_while_busy <- function(what) {
       if (!isTRUE(busy())) return(FALSE)
       showNotification(
-        paste(what, "has to wait until the typing run has finished or been stopped."),
+        paste(what, "is not available while typing is running."),
         type = "warning",
         duration = 8
       )
@@ -104,7 +104,7 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       div(
         class = "alert alert-warning p-2 small",
         icon("triangle-exclamation"),
-        " Returning to the start screen discards: ",
+        " Unsaved work will be lost: ",
         paste(lost, collapse = "; "),
         "."
       )
@@ -113,15 +113,9 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
     damaged_modal <- function(reason) {
       modalDialog(
         title = tagList(icon("triangle-exclamation"), " Database damaged"),
-        tags$p(
-          "PhyloTrace found damage in the database file and has stopped reading it,",
-          "so no view shows partial or wrong data."
-        ),
+        tags$p("The database file is damaged and was closed to protect your data."),
         tags$pre(class = "small", style = "max-height: 8em; overflow: auto;", paste(head(reason, 10), collapse = "\n")),
-        tags$p(
-          "Diagnose it to see what is damaged, which isolates are affected and whether",
-          "it can be repaired. Nothing is changed until you confirm a repair."
-        ),
+        tags$p("Run a diagnosis to see what is affected. This does not change the file."),
         unsaved_note(),
         easyClose = FALSE,
         footer = tagList(
@@ -142,12 +136,12 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
         if (!is.null(objects) && nrow(objects)) {
           tags$p("Damaged: ", paste(sprintf("%s %s", objects$type, objects$name), collapse = ", "))
         },
-        if (isTRUE(d$header$truncated)) tags$p("The file is shorter than its header says: a write was cut off."),
+        if (isTRUE(d$header$truncated)) tags$p("The file is incomplete."),
         counts_table(d$counts, d$after),
         retype_list(d$retype),
         if (!is.null(d$candidate)) {
           tags$p(class = "text-muted small",
-            "The repaired database has been built and checked; it replaces the damaged file only when you confirm.")
+            "A repaired copy is ready.")
         },
         easyClose = FALSE,
         footer = tagList(
@@ -242,18 +236,17 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       showModal(modalDialog(
         title = "Repair the database?",
         tags$p(
-          "The damaged file is kept next to the database as ", tags$code(kept),
-          " and never deleted. The repaired database takes its place."
+          "The repaired copy replaces the damaged file, which is kept as ", tags$code(kept), "."
         ),
         if (length(d$retype)) {
           tags$p(sprintf(
-            "%d isolate%s will be removed with all their records and need retyping.",
+            "%d isolate%s will be removed and must be typed again.",
             length(d$retype), if (length(d$retype) == 1) "" else "s"
           ))
         } else {
           tags$p("No isolate is lost.")
         },
-        tags$p("PhyloTrace then returns to the start screen, where you open the database again."),
+        tags$p("Afterwards, open the database again from the start screen."),
         unsaved_note(),
         easyClose = FALSE,
         footer = tagList(
@@ -284,7 +277,7 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       showModal(modalDialog(
         title = tagList(icon("circle-check"), " Database repaired"),
         size = "l",
-        tags$p("The repaired database passed the integrity check. The damaged file was kept as:"),
+        tags$p("The damaged file was kept as:"),
         tags$pre(class = "small", kept),
         counts_table(d$counts, d$after),
         retype_list(d$retype),

@@ -686,7 +686,7 @@ server <- function(
     notify_tab_limit <- function() {
       showNotification(
         sprintf(
-          "At most %d plots can be open at once. Close a plot tab to open another.",
+          "Maximum of %d open plots reached. Close a plot tab first.",
           .MAX_TABS
         ),
         type = "warning",
@@ -1069,10 +1069,7 @@ server <- function(
         modalDialog(
           title = "Unsaved plot",
           sprintf(
-            paste(
-              "'%s' has been generated but not saved to an Analysis.",
-              "Closing it discards the plot."
-            ),
+            "'%s' has not been saved and will be lost.",
             entry$handle$name()
           ),
           footer = tagList(
@@ -1219,9 +1216,8 @@ server <- function(
         if (analysis_store$selection_differs(snap$selection, effective)) {
           showNotification(
             paste(
-              "This Analysis's isolate selection changed after this plot was",
-              "saved. It is being rebuilt with the Analysis's current",
-              "isolates, so it may differ from its saved preview."
+              "The isolate selection has changed since this plot was saved.",
+              "The plot was updated and may look different."
             ),
             type = "warning",
             duration = 12

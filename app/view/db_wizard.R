@@ -19,6 +19,7 @@ box::use(
   app / logic / amr[amr_organisms, amr_species],
   app / logic / db_build[cancel_db_build, finish_db_build, start_db_build],
   app / logic / functions[render_info],
+  app / logic / overview_ui[hint_icon],
   app / logic / scheme_files,
   app / logic / scheme_guide[guide_modal],
   app / logic / scheme_index[CORE_TYPES, schemes_for_species],
@@ -773,9 +774,8 @@ server <- function(id) {
         setup_ui$scheme_links(rows, guide_input = ns("species_guide"))
       } else {
         setup_ui$setup_note(paste(
-          "No published scheme is listed for this species. Check the providers'",
-          "sites (cgMLST.org, PubMLST, Institut Pasteur, Chewie-NS) or use an",
-          "in-house scheme."
+          "No published scheme is listed for this species. You can use a scheme",
+          "from any provider or your own."
         ))
       }
     })
@@ -793,10 +793,10 @@ server <- function(id) {
         class = "setup-help",
         shiny$icon("circle-info"),
         sprintf(
-          " No classical MLST scheme is listed for %s in our curated catalog.",
+          " No classical MLST scheme is listed for %s.",
           sp$name
         ),
-        " You can still add one from any provider or an in-house scheme."
+        " You can use a scheme from any provider or your own."
       )
     })
 
@@ -1066,7 +1066,20 @@ server <- function(id) {
         class = "setup-check",
         if (!is.null(cg_count_problem())) {
           shiny$tagList(
-            setup_ui$setup_note(cg_count_problem(), "warn"),
+            setup_ui$setup_note(
+              shiny$tagList(
+                cg_count_problem(),
+                hint_icon(
+                  "the number of loci",
+                  paste(
+                    "cgMLST.org names every allele download 'null', so an older",
+                    "download is easy to pick by mistake. If in doubt, download",
+                    "the scheme again."
+                  )
+                )
+              ),
+              "warn"
+            ),
             shiny$checkboxInput(
               ns("cg_count_ok"),
               "Use these files anyway",
@@ -1085,15 +1098,15 @@ server <- function(id) {
         if (nrow(cg$loci) < 50L) {
           setup_ui$setup_note(
             paste(
-              "This is a very small scheme. A cgMLST scheme usually has several",
-              "hundred to a few thousand loci."
+              "Unusually small scheme. cgMLST schemes usually have hundreds to",
+              "thousands of loci."
             ),
             "warn"
           )
         },
         if (flipped) {
           setup_ui$setup_note(sprintf(
-            "%d reference sequence(s) stored reverse-complemented to read as coding sequence.",
+            "%d reference sequence(s) were reverse-complemented.",
             flipped
           ))
         },
@@ -1126,11 +1139,8 @@ server <- function(id) {
       }
       sprintf(
         paste(
-          "These allele files hold %s loci, but %s has %s: they are probably",
-          "another scheme's. cgMLST.org saves every allele download as 'null',",
-          "so an older download is easy to pick by mistake. Download this",
-          "scheme's alleles again and select that file, or keep these if",
-          "you are sure they are right."
+          "The files contain %s loci, but %s has %s. They may belong to another",
+          "scheme."
         ),
         format(found, big.mark = ","),
         trimws(input$cg_name %||% "this scheme"),
@@ -1367,10 +1377,7 @@ server <- function(id) {
       state$reached <- 1L
       if (entered) {
         shiny$showNotification(
-          paste(
-            "The species has changed, so the scheme files and details entered",
-            "for the previous species were removed. Please enter them again."
-          ),
+          "Species changed. Please select the scheme files again.",
           type = "warning",
           duration = 10
         )
@@ -1755,10 +1762,7 @@ server <- function(id) {
           setup_ui$setup_note(
             shiny$tagList(
               sprintf(
-                paste(
-                  "%s loci passed the import checks but were not added when the",
-                  "database was built:"
-                ),
+                "%s loci could not be added to the database:",
                 format(length(res$skipped), big.mark = ",")
               ),
               shiny$div(

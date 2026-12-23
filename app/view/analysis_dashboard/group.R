@@ -186,9 +186,9 @@ server <- function(
       showModal(modalDialog(
         title = "⚠️ Delete Analysis",
         paste0(
-          "Warning: this permanently deletes the Analysis '",
+          "Permanently delete '",
           if (is.null(row)) "this analysis" else row$name,
-          "' and every plot saved inside it."
+          "' and all its saved plots? This cannot be undone."
         ),
         footer = list(
           actionButton(

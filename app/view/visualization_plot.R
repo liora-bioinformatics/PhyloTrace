@@ -902,9 +902,9 @@ server <- function(
       }
       showNotification(
         tagList(
-          tags$strong("Open plots show isolates removed from the database."),
+          tags$strong("Open plots contain removed isolates."),
           tags$br(),
-          "Press Generate in the affected plot tabs to update them."
+          "Generate them again to update."
         ),
         id = "viz-plot-missing",
         type = "warning",
@@ -2315,10 +2315,9 @@ server <- function(
         showModal(modalDialog(
           title = "Overwrite saved plot?",
           paste0(
-            "This replaces the saved plot '",
+            "Replace '",
             if (is.null(existing)) "this plot" else existing$name,
-            "' with the plot currently shown. The previous version cannot",
-            " be recovered."
+            "' with the current plot? This cannot be undone."
           ),
           footer = tagList(
             actionButton(ns("cancel_overwrite_save"), "Cancel"),
@@ -2408,7 +2407,7 @@ server <- function(
           message("Plot restore failed: ", conditionMessage(e))
           showNotification(
             paste(
-              "Some saved settings of this plot could not be restored:",
+              "Some plot settings could not be restored:",
               conditionMessage(e)
             ),
             type = "warning",

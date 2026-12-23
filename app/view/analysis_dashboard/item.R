@@ -279,8 +279,8 @@ server <- function(
             span(
               class = "ad-plot-stale",
               title = paste(
-                "Built from a different isolate set than this Analysis now",
-                "uses — reopen it to rebuild against the current selection."
+                "The isolate selection has changed since this plot was saved.",
+                "Reopen the plot to update it."
               ),
               icon("triangle-exclamation"),
               sprintf(" Isolates changed (%s)", paste(parts, collapse = " "))

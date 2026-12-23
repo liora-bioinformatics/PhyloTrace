@@ -357,14 +357,9 @@ server <- function(
               icon("triangle-exclamation"),
               sprintf(" %d saved plot%s built from this set", n_saved, plural)
             ),
-            sprintf(
-              paste(
-                "This Analysis already contains %d saved plot%s built from",
-                "the current isolate set. Changing it re-bases them onto",
-                "different data — they will be flagged as out of date."
-              ),
-              n_saved,
-              plural
+            paste(
+              "Changing the selection marks saved plots as out of date.",
+              "Reopening a plot rebuilds it with the new selection."
             )
           )
         }
@@ -749,14 +744,10 @@ server <- function(
           showModal(modalDialog(
             title = "⚠️ Change isolate selection?",
             paste0(
-              "This Analysis already contains ",
               n_plots,
               " saved plot",
-              if (n_plots == 1) "" else "s",
-              ". They were built from the current isolate set; changing it",
-              " means they no longer match the data they were saved with.",
-              " Affected plots will be flagged on the dashboard, and",
-              " reopening one rebuilds it against the new selection."
+              if (n_plots == 1) " uses" else "s use",
+              " the current selection and will be marked as out of date."
             ),
             footer = tagList(
               modalButton("Cancel"),
@@ -819,8 +810,8 @@ server <- function(
         return(p(
           class = "ad-empty ad-empty-block",
           paste(
-            "No analyses yet. Click 'Add Analysis' to create a container,",
-            "then build and save plots into it from the Visualization tab."
+            "No analyses yet. Click 'Add Analysis' to create one, then save",
+            "plots to it from the Visualization tab."
           )
         ))
       }

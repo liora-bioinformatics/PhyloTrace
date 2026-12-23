@@ -73,6 +73,7 @@ box::use(
     MLST_COL_PREFIX
   ],
   app / logic / field_types[date_fields, FIXED_FIELD_TYPES],
+  app / logic / overview_ui[hint_icon],
   app / logic / functions[table_loading],
   app / logic / geo[country_names, GEO_TYPE_LABELS],
   app / logic / db_sources[SOURCE_COL, SOURCE_LOCAL],
@@ -1979,9 +1980,8 @@ server <- function(
             tags$br(),
             sprintf(
               paste(
-                "The isolate list moved while you were editing:",
-                "%d added, %d removed elsewhere. Your edits were applied to",
-                "the isolates that are still present."
+                "The isolate list changed while you were editing",
+                "(%d added, %d removed)."
               ),
               length(appeared),
               length(dropped)
@@ -2050,8 +2050,7 @@ server <- function(
               icon("triangle-exclamation"),
               " ",
               tags$strong("Unsaved edits will be lost."),
-              " Removing isolates reloads this table from the database;",
-              " save or discard your changes first if you want to keep them."
+              " Save your changes first to keep them."
             )
           },
           # Names the selection explicitly: the button takes whatever is
@@ -2060,9 +2059,9 @@ server <- function(
           # the isolates came from.
           if (length(isolates) == 1) {
             div(
-              div("Permanently remove the isolate selected in the table"),
+              div("Permanently remove this isolate from the database?"),
               div(class = "dest-label is-empty", isolates),
-              div("from the database? This cannot be undone.")
+              div("This cannot be undone.")
             )
           } else {
             div(
@@ -2070,12 +2069,22 @@ server <- function(
               paste0(
                 "Permanently remove the ",
                 length(isolates),
-                " isolates currently selected in the table from the database?",
+                " selected isolates from the database?",
                 " This cannot be undone."
               )
             )
           },
-          div("Delete also cgMLST allele sequences?"),
+          div(
+            "Also delete their cgMLST allele sequences?",
+            hint_icon(
+              "allele sequences",
+              paste(
+                "Kept sequences are reused when isolates with the same alleles",
+                "are added later. Sequences used by other isolates are never",
+                "deleted."
+              )
+            )
+          ),
           radioButtons(
             ns("keep_alleles"),
             label = NULL,
@@ -2084,14 +2093,6 @@ server <- function(
               "Delete allele sequences" = FALSE
             ),
             selected = TRUE
-          ),
-          tags$small(
-            class = "dest-label is-empty",
-            paste(
-              "Optionally keep removed isolate(s)' allele sequences so newly added or imported",
-              "isolates re-use the same allele identity. Deleting will",
-              "remove the alleles no longer referenced by any remaining isolate."
-            )
           )
         ),
         footer = tagList(

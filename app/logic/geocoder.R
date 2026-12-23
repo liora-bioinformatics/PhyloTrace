@@ -257,24 +257,17 @@ geocode_stop_text <- function(stopped, host = geocoder_settings()$host) {
   switch(
     stopped,
     offline = paste0(
-      "Nominatim (", host, ") could not be reached. Check the internet connection, or a ",
-      "proxy or firewall in the way."
+      "Location service (", host, ") could not be reached. Check your internet connection."
     ),
-    declined = "New places were not looked up. Press Generate again to look them up.",
+    declined = "Online lookup was declined. Generate again to look up new places.",
     disabled = paste(
-      "Online place lookup is switched off (geocoder_online in config.yml), so places not",
-      "looked up before have no position. Add coordinates to place these isolates."
+      "Online place lookup is switched off. Add coordinates to place these",
+      "isolates."
     ),
-    connection_lost = "The connection to Nominatim was lost during geocoding.",
-    rate_limited = "Nominatim asked PhyloTrace to slow down and kept refusing requests.",
-    blocked = paste(
-      "Nominatim refused the requests. It blocks clients that exceed its usage policy,",
-      "sometimes for a few hours."
-    ),
-    unavailable = paste(
-      "Nominatim did not answer properly. The service may be down, or a network login",
-      "page or proxy is in the way."
-    ),
+    connection_lost = "The connection to the location service was lost.",
+    rate_limited = "The location service is busy. Please try again later.",
+    blocked = "The location service refused the requests. Please try again in a few hours.",
+    unavailable = "The location service is not available. Please try again later.",
     ""
   )
 }
