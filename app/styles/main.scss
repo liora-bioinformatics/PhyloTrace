@@ -7303,6 +7303,11 @@ table.dataTable thead>tr>th.sorting {
         margin: 2rem 0 0.6rem;
         padding-bottom: 0.3rem;
         border-bottom: 1px solid var(--bs-border-color);
+
+        .overview-hint {
+            margin-left: 0.4rem;
+            font-size: 0.9rem;
+        }
     }
 
     h3 {
@@ -7659,16 +7664,97 @@ table.dataTable.overview-table thead>tr>th,
     }
 }
 
-// The Database Browser menu (app/view/database.R) opens on hover as well as on
-// click, on the expanded navbar and with a mouse. Without data-bs-popper (set
-// only when Bootstrap opens it) it sits flush under the toggle, so moving the
-// pointer down onto it does not cross a gap that would close it. After a pick
-// (.pt-menu-picked, app/js/navbar-menu.js) it stays shut until the pointer
-// leaves, so it does not cover the tab that was just opened.
-@media (min-width: 992px) and (hover: hover) {
-    .navbar .dropdown:not(.pt-menu-picked):hover>.dropdown-menu {
-        display: block;
+// The Database Browser menu (app/view/database.R) on the expanded navbar: a
+// floating card that fades in below the navbar's bottom border, on hover (with a
+// mouse) as well as on click. After a pick (.pt-menu-picked,
+// app/js/navbar-menu.js) it stays shut until the pointer leaves, so it does not
+// cover the tab that was just opened.
+@media (min-width: 992px) {
+    // Positioned against the navbar, not the toggle, so it clears the border.
+    .navbar .nav-item.dropdown {
+        position: static;
     }
+
+    .navbar .dropdown>.dropdown-menu {
+        --bs-dropdown-link-active-bg: rgba(var(--bs-primary-rgb), 0.12);
+        --bs-dropdown-link-active-color: var(--bs-emphasis-color);
+        top: calc(100% + 7px);
+        left: auto;
+        display: block;
+        min-width: 13rem;
+        margin: 0;
+        padding: 6px;
+        border: 1px solid var(--bs-border-color-translucent);
+        border-radius: 12px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
+        font-size: 0.925rem;
+        visibility: hidden;
+        opacity: 0;
+        transform: translateY(-6px);
+        // Closes after a moment, so crossing the gap to it does not lose it.
+        transition: opacity 0.14s ease 0.15s, transform 0.14s ease 0.15s, visibility 0s 0.29s;
+
+        // Bridges the gap to the toggle, so moving the pointer down onto the
+        // menu does not close it.
+        &::before {
+            content: "";
+            position: absolute;
+            inset: -18px 0 100%;
+        }
+
+        .dropdown-item {
+            padding: 0.45rem 0.75rem;
+            border-radius: 7px;
+            transition: background-color 0.12s ease;
+
+            &.active {
+                font-weight: 600;
+            }
+        }
+    }
+
+    // A pick closes it without that wait.
+    .navbar .dropdown.pt-menu-picked>.dropdown-menu {
+        transition-delay: 0s, 0s, 0.14s;
+    }
+
+    // Visible at once, not at the end of the fade: Bootstrap's arrow keys only
+    // reach items that are visible.
+    @mixin menu-open {
+        visibility: visible;
+        opacity: 1;
+        transform: none;
+        transition: opacity 0.16s ease-out, transform 0.16s ease-out, visibility 0s;
+    }
+
+    .navbar .dropdown>.dropdown-menu.show {
+        @include menu-open;
+    }
+
+    @media (hover: hover) {
+        .navbar .dropdown:not(.pt-menu-picked):hover>.dropdown-menu {
+            @include menu-open;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .navbar .dropdown>.dropdown-menu {
+            transform: none;
+            transition: none !important;
+        }
+    }
+}
+
+// A thin chevron instead of Bootstrap's solid triangle.
+.navbar .dropdown-toggle::after {
+    width: 0.4em;
+    height: 0.4em;
+    margin-left: 0.5em;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    vertical-align: 0.2em;
+    transform: rotate(45deg);
+    opacity: 0.7;
 }
 
 // Collapsed menu (below Bootstrap's lg breakpoint, where bslib collapses the
@@ -8469,7 +8555,8 @@ table.dataTable.overview-table thead>tr>th,
 .bslib-page-dashboard .navbar {
     border-top: 1px solid var(--bs-emphasis-color);
     border-bottom: 1px solid var(--bs-emphasis-color);
-    z-index: 999;
+    // Above a sidebar's collapse arrow (1000), which the menu opens over.
+    z-index: 1001;
 }
 
 .bslib-sidebar-layout>.sidebar {

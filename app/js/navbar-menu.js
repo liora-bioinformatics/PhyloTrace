@@ -14,6 +14,8 @@ document.addEventListener("click", function (event) {
   var item = event.target.closest(".navbar .dropdown-item");
   if (!item) return;
   var dropdown = item.closest(".dropdown");
+  // Picked by keyboard: no pointer to wait for, the next hover must open it.
+  if (!dropdown.matches(":hover")) return;
   dropdown.classList.add("pt-menu-picked");
   dropdown.addEventListener("mouseleave", function () {
     dropdown.classList.remove("pt-menu-picked");
