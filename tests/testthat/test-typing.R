@@ -859,7 +859,7 @@ test_that("a typed genome whose assembly is already stored is reported, not bloc
     session$setInputs(start = 1)
     # The check hashes in a background process: let it finish, then let the
     # next poll read its result.
-    chk$job$proc$wait(60000)
+    chk$job$procs[[1]]$wait(60000)
     session$elapse(1000)
 
     # Typed, because the name is free.
@@ -892,7 +892,7 @@ test_that("Terminate during the genome check stops its background process", {
 
     expect_identical(Typing$status, "idle")
     expect_null(chk$job)
-    expect_false(job$proc$is_alive())
+    expect_false(job$procs[[1]]$is_alive())
     expect_false(any(file.exists(c(job$files, job$out, job$stderr))))
   })
 })
