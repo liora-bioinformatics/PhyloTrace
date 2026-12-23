@@ -11,8 +11,10 @@ box::use(
     dbGetQuery,
     dbListTables,
     dbListFields,
+    dbWithTransaction,
   ],
-  openssl[rand_bytes],
+  openssl[rand_bytes, sha256],
+  rlang[`%||%`],
 )
 box::use(
   app / logic / db_connect[connect],
@@ -23,6 +25,26 @@ SCHEMA_VERSION <- "1"
 
 # Helper: returns formatted local timestamp for record creation/modification columns.
 .now <- function() format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+
+#' Longest Note, in Characters, and Most Notes per Analysis
+#'
+#' Enforced on saving, and on reading for databases from elsewhere: a file made
+#' to hold a huge note would otherwise freeze the app as soon as it is opened.
+#' @export
+NOTE_MAX_CHARS <- 100000L
+
+#' @rdname NOTE_MAX_CHARS
+#' @export
+NOTES_MAX <- 200L
+
+# Text columns as valid UTF-8 strings. SQLite checks neither type nor encoding,
+# and one broken value from another tool must not end the session.
+.clean <- function(df) {
+  for (col in setdiff(names(df), c("id", "analysis_id"))) {
+    df[[col]] <- iconv(as.character(df[[col]]), "UTF-8", "UTF-8", sub = "?")
+  }
+  df
+}
 
 # Helper: validates that a database path argument is non-empty and exists.
 .usable <- function(db_path) {
@@ -87,7 +109,14 @@ SCHEMA_VERSION <- "1"
 
   have_cols <- dbListFields(con, "phylotrace_analyses")
   for (col in setdiff(
-    c("description", "isolate_selection", "isolate_universe"),
+    c(
+      "description",
+      "isolate_selection",
+      "isolate_universe",
+      "finalized",
+      "finalized_by",
+      "seal"
+    ),
     have_cols
   )) {
     dbExecute(
@@ -106,9 +135,13 @@ SCHEMA_VERSION <- "1"
        inputs_json TEXT,
        thumb_b64 TEXT,
        created TEXT NOT NULL,
-       modified TEXT NOT NULL
+       modified TEXT NOT NULL,
+       data_json TEXT
      )"
   )
+  if (!"data_json" %in% dbListFields(con, "phylotrace_plots")) {
+    dbExecute(con, "ALTER TABLE phylotrace_plots ADD COLUMN data_json TEXT")
+  }
 
   dbExecute(
     con,
@@ -121,7 +154,69 @@ SCHEMA_VERSION <- "1"
        modified TEXT NOT NULL
      )"
   )
+
+  # What was done to each Analysis and when. Rows are only ever added; they go
+  # when the Analysis itself is deleted.
+  dbExecute(
+    con,
+    "CREATE TABLE IF NOT EXISTS phylotrace_analysis_log (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       analysis_id INTEGER NOT NULL,
+       at TEXT NOT NULL,
+       event TEXT NOT NULL
+     )"
+  )
   invisible(NULL)
+}
+
+# The Analysis a plot or note belongs to; NA when the row is gone.
+.owner <- function(con, table, id) {
+  dbGetQuery(
+    con,
+    sprintf("SELECT analysis_id FROM %s WHERE id = ?", table),
+    params = list(as.integer(id))
+  )$analysis_id[1]
+}
+
+# The display name of a plot or note, for the history.
+.label <- function(con, table, id) {
+  col <- if (table == "phylotrace_notes") "title" else "name"
+  dbGetQuery(
+    con,
+    sprintf("SELECT %s AS x FROM %s WHERE id = ?", col, table),
+    params = list(as.integer(id))
+  )$x[1]
+}
+
+# Stops a write to a finalized Analysis. Checked here, on the one path every
+# write takes, and not only by hiding buttons: another plot tab or a second
+# window can still hold a control from before it was finalized.
+.check_open <- function(con, analysis_id) {
+  row <- dbGetQuery(
+    con,
+    "SELECT finalized FROM phylotrace_analyses WHERE id = ?",
+    params = list(as.integer(analysis_id))
+  )
+  if (nrow(row) && !is.na(row$finalized)) {
+    stop("this Analysis is finalized. Reopen it to make changes.", call. = FALSE)
+  }
+}
+
+# Records what was done to an Analysis and moves its modification date. Called
+# in the transaction of the write itself, so the two can never disagree.
+.record <- function(con, analysis_id, event) {
+  id <- as.integer(analysis_id)
+  dbExecute(
+    con,
+    "INSERT INTO phylotrace_analysis_log (analysis_id, at, event)
+       VALUES (?, ?, ?)",
+    params = list(id, format(Sys.time(), "%Y-%m-%d %H:%M:%S %z"), event)
+  )
+  dbExecute(
+    con,
+    "UPDATE phylotrace_analyses SET modified = ? WHERE id = ?",
+    params = list(.now(), id)
+  )
 }
 
 # Helper: fetches the integer primary key of the last inserted row.
@@ -190,12 +285,10 @@ list_analyses <- function(db_path) {
     return(.empty_analyses())
   }
 
-  dbGetQuery(
+  .clean(dbGetQuery(
     con,
-    "SELECT id, name, created, modified
-       FROM phylotrace_analyses
-      ORDER BY id ASC"
-  )
+    "SELECT * FROM phylotrace_analyses ORDER BY id ASC"
+  ))
 }
 
 #' Check for Isolate Selection Differences
@@ -236,44 +329,14 @@ get_analysis <- function(db_path, id) {
 
   res <- dbGetQuery(
     con,
-    "SELECT id, name, description, created, modified, isolate_selection,
-            isolate_universe
-       FROM phylotrace_analyses
-      WHERE id = ?",
+    "SELECT * FROM phylotrace_analyses WHERE id = ?",
     params = list(as.integer(id))
   )
 
   if (!nrow(res)) {
     return(NULL)
   }
-  as.list(res[1, ])
-}
-
-#' Update Static Isolate Selection for an Analysis
-#'
-#' @param db_path Character path to the SQLite database file.
-#' @param id Integer analysis identifier.
-#' @param selection_json Character JSON array of isolate names, or `NULL` to reset.
-#' @return Invisible `NULL`.
-#' @export
-set_analysis_selection <- function(db_path, id, selection_json) {
-  con <- connect(db_path)
-  on.exit(dbDisconnect(con))
-
-  .ensure_tables(con)
-  dbExecute(
-    con,
-    "UPDATE phylotrace_analyses
-        SET isolate_selection = ?, modified = ?
-      WHERE id = ?",
-    params = list(
-      if (is.null(selection_json)) NA_character_ else selection_json,
-      .now(),
-      as.integer(id)
-    )
-  )
-  log_event("DB", "analysis", sprintf("id=%s selection updated", id))
-  invisible(NULL)
+  as.list(.clean(res)[1, ])
 }
 
 #' Insert a New Analysis Container
@@ -300,45 +363,28 @@ add_analysis <- function(
 
   .ensure_tables(con)
   now <- .now()
-  dbExecute(
-    con,
-    "INSERT INTO phylotrace_analyses
-       (name, description, created, modified, isolate_selection,
-        isolate_universe)
-       VALUES (?, ?, ?, ?, ?, ?)",
-    params = list(
-      name,
-      if (is.null(description)) NA_character_ else description,
-      now,
-      now,
-      if (is.null(isolate_selection)) NA_character_ else isolate_selection,
-      if (is.null(isolate_universe)) NA_character_ else isolate_universe
+  new_id <- dbWithTransaction(con, {
+    dbExecute(
+      con,
+      "INSERT INTO phylotrace_analyses
+         (name, description, created, modified, isolate_selection,
+          isolate_universe)
+         VALUES (?, ?, ?, ?, ?, ?)",
+      params = list(
+        name,
+        description %||% NA_character_,
+        now,
+        now,
+        isolate_selection %||% NA_character_,
+        isolate_universe %||% NA_character_
+      )
     )
-  )
-  new_id <- .last_id(con)
+    new_id <- .last_id(con)
+    .record(con, new_id, "Created")
+    new_id
+  })
   log_event("DB", "analysis", sprintf("created '%s' (id=%s)", name, new_id))
   new_id
-}
-
-#' Rename an Analysis
-#'
-#' @param db_path Character path to the SQLite database file.
-#' @param id Integer analysis identifier.
-#' @param name New display name.
-#' @return Invisible `NULL`.
-#' @export
-rename_analysis <- function(db_path, id, name) {
-  con <- connect(db_path)
-  on.exit(dbDisconnect(con))
-
-  .ensure_tables(con)
-  dbExecute(
-    con,
-    "UPDATE phylotrace_analyses SET name = ?, modified = ? WHERE id = ?",
-    params = list(name, .now(), as.integer(id))
-  )
-  log_event("DB", "analysis", sprintf("id=%s renamed to '%s'", id, name))
-  invisible(NULL)
 }
 
 #' Update Analysis Container Settings
@@ -365,21 +411,38 @@ update_analysis_settings <- function(
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
-  dbExecute(
-    con,
-    "UPDATE phylotrace_analyses
-        SET name = ?, description = ?, isolate_selection = ?,
-            isolate_universe = ?, modified = ?
-      WHERE id = ?",
-    params = list(
-      name,
-      if (is.null(description)) NA_character_ else description,
-      if (is.null(isolate_selection)) NA_character_ else isolate_selection,
-      if (is.null(isolate_universe)) NA_character_ else isolate_universe,
-      .now(),
-      as.integer(id)
+  id <- as.integer(id)
+  .check_open(con, id)
+  dbWithTransaction(con, {
+    old <- dbGetQuery(
+      con,
+      "SELECT isolate_selection FROM phylotrace_analyses WHERE id = ?",
+      params = list(id)
+    )$isolate_selection[1]
+    dbExecute(
+      con,
+      "UPDATE phylotrace_analyses
+          SET name = ?, description = ?, isolate_selection = ?,
+              isolate_universe = ?
+        WHERE id = ?",
+      params = list(
+        name,
+        description %||% NA_character_,
+        isolate_selection %||% NA_character_,
+        isolate_universe %||% NA_character_,
+        id
+      )
     )
-  )
+    .record(
+      con,
+      id,
+      if (identical(old, isolate_selection %||% NA_character_)) {
+        "Settings changed"
+      } else {
+        "Isolate selection changed"
+      }
+    )
+  })
   log_event("DB", "analysis", sprintf("id=%s settings updated", id))
   invisible(NULL)
 }
@@ -399,21 +462,21 @@ delete_analysis <- function(db_path, id) {
 
   .ensure_tables(con)
   id <- as.integer(id)
-  dbExecute(
-    con,
-    "DELETE FROM phylotrace_plots WHERE analysis_id = ?",
-    params = list(id)
-  )
-  dbExecute(
-    con,
-    "DELETE FROM phylotrace_notes WHERE analysis_id = ?",
-    params = list(id)
-  )
-  dbExecute(
-    con,
-    "DELETE FROM phylotrace_analyses WHERE id = ?",
-    params = list(id)
-  )
+  .check_open(con, id)
+  dbWithTransaction(con, {
+    for (t in c("plots", "notes", "analysis_log")) {
+      dbExecute(
+        con,
+        sprintf("DELETE FROM phylotrace_%s WHERE analysis_id = ?", t),
+        params = list(id)
+      )
+    }
+    dbExecute(
+      con,
+      "DELETE FROM phylotrace_analyses WHERE id = ?",
+      params = list(id)
+    )
+  })
   log_event("DB", "analysis", sprintf("id=%s deleted (+ its plots and notes)", id))
   invisible(NULL)
 }
@@ -438,14 +501,14 @@ list_plots <- function(db_path, analysis_id) {
     return(.empty_plots())
   }
 
-  dbGetQuery(
+  .clean(dbGetQuery(
     con,
     "SELECT id, analysis_id, name, plot_type, thumb_b64, created, modified
        FROM phylotrace_plots
       WHERE analysis_id = ?
       ORDER BY id ASC",
     params = list(as.integer(analysis_id))
-  )
+  ))
 }
 
 #' Retrieve Complete Plot Entry by ID
@@ -469,7 +532,7 @@ get_plot <- function(db_path, id) {
   res <- dbGetQuery(
     con,
     "SELECT id, analysis_id, name, plot_type, inputs_json, thumb_b64,
-            created, modified
+            created, modified, data_json
        FROM phylotrace_plots
       WHERE id = ?",
     params = list(as.integer(id))
@@ -478,7 +541,7 @@ get_plot <- function(db_path, id) {
   if (!nrow(res)) {
     return(NULL)
   }
-  as.list(res[1, ])
+  as.list(.clean(res)[1, ])
 }
 
 #' Create or Overwrite a Saved Plot
@@ -493,6 +556,8 @@ get_plot <- function(db_path, id) {
 #' @param plot_type Character code defining visualizer type.
 #' @param inputs_json JSON string of full visualization input parameters.
 #' @param thumb_b64 Base64 encoded PNG preview string.
+#' @param data_json Record of the data the plot was drawn from (see
+#'   `analysis_data$record_data()`), or `NULL`.
 #' @return Integer plot identifier.
 #' @export
 upsert_plot <- function(
@@ -502,57 +567,74 @@ upsert_plot <- function(
   name,
   plot_type,
   inputs_json,
-  thumb_b64
+  thumb_b64,
+  data_json = NULL
 ) {
   con <- connect(db_path)
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
+  .check_open(con, analysis_id)
   now <- .now()
+  data_json <- data_json %||% NA_character_
+  is_new <- is.null(plot_id)
 
-  if (is.null(plot_id)) {
-    dbExecute(
-      con,
-      "INSERT INTO phylotrace_plots
-         (analysis_id, name, plot_type, inputs_json, thumb_b64,
-          created, modified)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
-      params = list(
-        as.integer(analysis_id),
-        name,
-        plot_type,
-        inputs_json,
-        thumb_b64,
-        now,
-        now
+  plot_id <- dbWithTransaction(con, {
+    if (is_new) {
+      dbExecute(
+        con,
+        "INSERT INTO phylotrace_plots
+           (analysis_id, name, plot_type, inputs_json, thumb_b64,
+            created, modified, data_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        params = list(
+          as.integer(analysis_id),
+          name,
+          plot_type,
+          inputs_json,
+          thumb_b64,
+          now,
+          now,
+          data_json
+        )
       )
+      plot_id <- .last_id(con)
+    } else {
+      dbExecute(
+        con,
+        "UPDATE phylotrace_plots
+            SET name = ?, plot_type = ?, inputs_json = ?, thumb_b64 = ?,
+                modified = ?, data_json = ?
+          WHERE id = ?",
+        params = list(
+          name,
+          plot_type,
+          inputs_json,
+          thumb_b64,
+          now,
+          data_json,
+          as.integer(plot_id)
+        )
+      )
+    }
+    .record(
+      con,
+      analysis_id,
+      sprintf("Plot '%s' %s", name, if (is_new) "saved" else "overwritten")
     )
-    new_id <- .last_id(con)
-    log_event(
-      "DB",
-      "plot",
-      sprintf("created '%s' (id=%s, analysis=%s)", name, new_id, analysis_id)
-    )
-    return(new_id)
-  }
-
-  dbExecute(
-    con,
-    "UPDATE phylotrace_plots
-        SET name = ?, plot_type = ?, inputs_json = ?, thumb_b64 = ?,
-            modified = ?
-      WHERE id = ?",
-    params = list(
-      name,
-      plot_type,
-      inputs_json,
-      thumb_b64,
-      now,
-      as.integer(plot_id)
+    as.integer(plot_id)
+  })
+  log_event(
+    "DB",
+    "plot",
+    sprintf(
+      "id=%s %s (analysis=%s)",
+      plot_id,
+      if (is_new) "created" else "updated",
+      analysis_id
     )
   )
-  log_event("DB", "plot", sprintf("id=%s updated", plot_id))
-  as.integer(plot_id)
+  plot_id
 }
 
 # Helper: generates incremental unique copy display names to prevent naming collisions.
@@ -583,7 +665,7 @@ duplicate_plot <- function(db_path, id) {
   .ensure_tables(con)
   src <- dbGetQuery(
     con,
-    "SELECT analysis_id, name, plot_type, inputs_json, thumb_b64
+    "SELECT analysis_id, name, plot_type, inputs_json, thumb_b64, data_json
        FROM phylotrace_plots
       WHERE id = ?",
     params = list(as.integer(id))
@@ -599,24 +681,32 @@ duplicate_plot <- function(db_path, id) {
     params = list(analysis_id)
   )$name
 
+  .check_open(con, analysis_id)
+
   now <- .now()
-  dbExecute(
-    con,
-    "INSERT INTO phylotrace_plots
-       (analysis_id, name, plot_type, inputs_json, thumb_b64,
-        created, modified)
-       VALUES (?, ?, ?, ?, ?, ?, ?)",
-    params = list(
-      analysis_id,
-      .copy_name(src$name[[1]], existing),
-      src$plot_type[[1]],
-      src$inputs_json[[1]],
-      src$thumb_b64[[1]],
-      now,
-      now
+  name <- .copy_name(src$name[[1]], existing)
+  new_id <- dbWithTransaction(con, {
+    dbExecute(
+      con,
+      "INSERT INTO phylotrace_plots
+         (analysis_id, name, plot_type, inputs_json, thumb_b64,
+          created, modified, data_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      params = list(
+        analysis_id,
+        name,
+        src$plot_type[[1]],
+        src$inputs_json[[1]],
+        src$thumb_b64[[1]],
+        now,
+        now,
+        src$data_json[[1]]
+      )
     )
-  )
-  new_id <- .last_id(con)
+    new_id <- .last_id(con)
+    .record(con, analysis_id, sprintf("Plot '%s' duplicated", src$name[[1]]))
+    new_id
+  })
   log_event("DB", "plot", sprintf("duplicated id=%s -> id=%s", id, new_id))
   new_id
 }
@@ -633,11 +723,17 @@ rename_plot <- function(db_path, id, name) {
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
-  dbExecute(
-    con,
-    "UPDATE phylotrace_plots SET name = ?, modified = ? WHERE id = ?",
-    params = list(name, .now(), as.integer(id))
-  )
+  analysis_id <- .owner(con, "phylotrace_plots", id)
+  .check_open(con, analysis_id)
+  dbWithTransaction(con, {
+    old <- .label(con, "phylotrace_plots", id)
+    dbExecute(
+      con,
+      "UPDATE phylotrace_plots SET name = ?, modified = ? WHERE id = ?",
+      params = list(name, .now(), as.integer(id))
+    )
+    .record(con, analysis_id, sprintf("Plot '%s' renamed to '%s'", old, name))
+  })
   log_event("DB", "plot", sprintf("id=%s renamed to '%s'", id, name))
   invisible(NULL)
 }
@@ -653,11 +749,21 @@ delete_plot <- function(db_path, id) {
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
-  dbExecute(
-    con,
-    "DELETE FROM phylotrace_plots WHERE id = ?",
-    params = list(as.integer(id))
-  )
+  analysis_id <- .owner(con, "phylotrace_plots", id)
+  # Gone already, e.g. deleted in a second window.
+  if (is.na(analysis_id)) {
+    return(invisible(NULL))
+  }
+  .check_open(con, analysis_id)
+  dbWithTransaction(con, {
+    label <- .label(con, "phylotrace_plots", id)
+    dbExecute(
+      con,
+      "DELETE FROM phylotrace_plots WHERE id = ?",
+      params = list(as.integer(id))
+    )
+    .record(con, analysis_id, sprintf("Plot '%s' deleted", label))
+  })
   log_event("DB", "plot", sprintf("id=%s deleted", id))
   invisible(NULL)
 }
@@ -666,8 +772,10 @@ delete_plot <- function(db_path, id) {
 #'
 #' @param db_path Character path to the SQLite database file.
 #' @param analysis_id Integer analysis identifier.
-#' @return Data frame of notes (`id`, `title`, `body`, `created`, `modified`);
-#'   no rows when the database is unusable or predates notes.
+#' @return Data frame of notes (`id`, `title`, `body`, `created`, `modified`,
+#'   and `cut`, `TRUE` where the text is longer than [NOTE_MAX_CHARS] and only
+#'   its start is given); no rows when the database is unusable or predates
+#'   notes.
 #' @export
 list_notes <- function(db_path, analysis_id) {
   empty <- data.frame(
@@ -675,7 +783,8 @@ list_notes <- function(db_path, analysis_id) {
     title = character(0),
     body = character(0),
     created = character(0),
-    modified = character(0)
+    modified = character(0),
+    cut = logical(0)
   )
   if (!.usable(db_path)) {
     return(empty)
@@ -688,18 +797,27 @@ list_notes <- function(db_path, analysis_id) {
     return(empty)
   }
 
+  # `rowid` rather than `id`: a crafted table may repeat an id.
   notes <- dbGetQuery(
     con,
-    "SELECT id, title, body, created, modified
+    "SELECT rowid AS id, substr(title, 1, 500) AS title,
+            substr(body, 1, ?) AS body, created, modified,
+            length(body) > ? AS cut
        FROM phylotrace_notes
-      WHERE analysis_id = ?
-      ORDER BY id ASC",
-    params = list(as.integer(analysis_id))
+      WHERE analysis_id = ? AND rowid BETWEEN 1 AND 2147483647
+      ORDER BY rowid ASC LIMIT ?",
+    params = list(
+      NOTE_MAX_CHARS,
+      NOTE_MAX_CHARS,
+      as.integer(analysis_id),
+      NOTES_MAX
+    )
   )
-  # SQLite does not check encodings, and a note with broken text written by
-  # another tool must not keep the whole Analysis from being shown.
-  notes$title <- iconv(notes$title, "UTF-8", "UTF-8", sub = "?")
-  notes$body <- iconv(notes$body, "UTF-8", "UTF-8", sub = "?")
+  cut <- notes$cut %in% 1L
+  notes <- .clean(notes)
+  notes$cut <- cut
+  notes$id <- as.integer(notes$id)
+  notes$body[is.na(notes$body)] <- ""
   notes
 }
 
@@ -717,25 +835,48 @@ upsert_note <- function(db_path, analysis_id, note_id, title, body) {
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
+  .check_open(con, analysis_id)
   now <- .now()
-
-  if (is.null(note_id)) {
-    dbExecute(
-      con,
-      "INSERT INTO phylotrace_notes
-         (analysis_id, title, body, created, modified)
-         VALUES (?, ?, ?, ?, ?)",
-      params = list(as.integer(analysis_id), title, body, now, now)
-    )
-    note_id <- .last_id(con)
-  } else {
-    dbExecute(
-      con,
-      "UPDATE phylotrace_notes SET title = ?, body = ?, modified = ?
-        WHERE id = ?",
-      params = list(title, body, now, as.integer(note_id))
-    )
+  is_new <- is.null(note_id)
+  if (nchar(body) > NOTE_MAX_CHARS) {
+    stop("the note is too long. Split it into several.", call. = FALSE)
   }
+  if (is_new) {
+    n <- dbGetQuery(
+      con,
+      "SELECT COUNT(*) AS n FROM phylotrace_notes WHERE analysis_id = ?",
+      params = list(as.integer(analysis_id))
+    )$n
+    if (n >= NOTES_MAX) {
+      stop("an Analysis holds at most ", NOTES_MAX, " notes.", call. = FALSE)
+    }
+  }
+
+  note_id <- dbWithTransaction(con, {
+    if (is_new) {
+      dbExecute(
+        con,
+        "INSERT INTO phylotrace_notes
+           (analysis_id, title, body, created, modified)
+           VALUES (?, ?, ?, ?, ?)",
+        params = list(as.integer(analysis_id), title, body, now, now)
+      )
+      note_id <- .last_id(con)
+    } else {
+      dbExecute(
+        con,
+        "UPDATE phylotrace_notes SET title = ?, body = ?, modified = ?
+          WHERE id = ?",
+        params = list(title, body, now, as.integer(note_id))
+      )
+    }
+    .record(
+      con,
+      analysis_id,
+      sprintf("Note '%s' %s", title, if (is_new) "added" else "edited")
+    )
+    note_id
+  })
   log_event("DB", "note", sprintf("id=%s saved (analysis=%s)", note_id, analysis_id))
   as.integer(note_id)
 }
@@ -751,11 +892,146 @@ delete_note <- function(db_path, id) {
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
-  dbExecute(
-    con,
-    "DELETE FROM phylotrace_notes WHERE id = ?",
-    params = list(as.integer(id))
-  )
+  analysis_id <- .owner(con, "phylotrace_notes", id)
+  # Gone already, e.g. deleted in a second window.
+  if (is.na(analysis_id)) {
+    return(invisible(NULL))
+  }
+  .check_open(con, analysis_id)
+  dbWithTransaction(con, {
+    label <- .label(con, "phylotrace_notes", id)
+    dbExecute(
+      con,
+      "DELETE FROM phylotrace_notes WHERE id = ?",
+      params = list(as.integer(id))
+    )
+    .record(con, analysis_id, sprintf("Note '%s' deleted", label))
+  })
   log_event("DB", "note", sprintf("id=%s deleted", id))
   invisible(NULL)
+}
+
+# Checksum over everything a finalized Analysis consists of. It shows a change
+# made outside PhyloTrace; it is no signature, as whoever edits the file could
+# compute it anew.
+.seal <- function(con, id) {
+  parts <- lapply(
+    c(
+      "SELECT name, description, isolate_selection, created, finalized,
+              finalized_by
+         FROM phylotrace_analyses WHERE id = ?",
+      "SELECT name, plot_type, inputs_json, thumb_b64, created, modified,
+              data_json
+         FROM phylotrace_plots WHERE analysis_id = ? ORDER BY id",
+      "SELECT title, body, created, modified
+         FROM phylotrace_notes WHERE analysis_id = ? ORDER BY id"
+    ),
+    function(sql) {
+      # Lengths keep "ab" + "c" apart from "a" + "bc", and NA apart from "".
+      x <- as.character(unlist(
+        dbGetQuery(con, sql, params = list(as.integer(id))),
+        use.names = FALSE
+      ))
+      paste0(nchar(x, "bytes"), ":", x, collapse = "|")
+    }
+  )
+  as.character(sha256(paste(parts, collapse = "#")))
+}
+
+#' Finalize an Analysis
+#'
+#' Locks its settings, plots and notes until [reopen_analysis()].
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer analysis identifier.
+#' @param by Name of the person who finalizes it.
+#' @return Invisible `NULL`.
+#' @export
+finalize_analysis <- function(db_path, id, by) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  .ensure_tables(con)
+  id <- as.integer(id)
+  .check_open(con, id)
+  dbWithTransaction(con, {
+    .record(con, id, paste("Finalized by", by))
+    dbExecute(
+      con,
+      "UPDATE phylotrace_analyses SET finalized = ?, finalized_by = ?
+        WHERE id = ?",
+      params = list(.now(), by, id)
+    )
+    dbExecute(
+      con,
+      "UPDATE phylotrace_analyses SET seal = ? WHERE id = ?",
+      params = list(.seal(con, id), id)
+    )
+  })
+  log_event("DB", "analysis", sprintf("id=%s finalized", id))
+  invisible(NULL)
+}
+
+#' Reopen a Finalized Analysis for Changes
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer analysis identifier.
+#' @return Invisible `NULL`.
+#' @export
+reopen_analysis <- function(db_path, id) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  .ensure_tables(con)
+  id <- as.integer(id)
+  dbWithTransaction(con, {
+    dbExecute(
+      con,
+      "UPDATE phylotrace_analyses
+          SET finalized = NULL, finalized_by = NULL, seal = NULL
+        WHERE id = ?",
+      params = list(id)
+    )
+    .record(con, id, "Reopened")
+  })
+  log_event("DB", "analysis", sprintf("id=%s reopened", id))
+  invisible(NULL)
+}
+
+#' Check That a Finalized Analysis Is Unchanged
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer analysis identifier.
+#' @return `TRUE` when its contents still match the checksum taken when it was
+#'   finalized, `FALSE` when they do not.
+#' @export
+seal_intact <- function(db_path, id) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  stored <- dbGetQuery(
+    con,
+    "SELECT seal FROM phylotrace_analyses WHERE id = ?",
+    params = list(as.integer(id))
+  )$seal
+  identical(stored, .seal(con, id))
+}
+
+#' Read the History of an Analysis
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer analysis identifier.
+#' @return Data frame with `at` and `event`, newest first.
+#' @export
+analysis_history <- function(db_path, id) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  if (!"phylotrace_analysis_log" %in% dbListTables(con)) {
+    return(data.frame(at = character(0), event = character(0)))
+  }
+  .clean(dbGetQuery(
+    con,
+    "SELECT at, event FROM phylotrace_analysis_log
+      WHERE analysis_id = ? ORDER BY id DESC",
+    params = list(as.integer(id))
+  ))
 }

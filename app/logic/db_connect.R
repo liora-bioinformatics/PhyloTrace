@@ -102,6 +102,9 @@ connect <- function(db_path, ..., synchronous = "off", create = FALSE) {
       getOption("phylotrace.busy_timeout", BUSY_TIMEOUT_MS)
     )
   )
+  # Overwrite what is deleted. SQLite otherwise leaves the text of a deleted
+  # note or isolate readable in the file, and the file is what labs send around.
+  dbExecute(con, "PRAGMA secure_delete = ON")
   # Best effort, as in RSQLite: a database still locked after the wait keeps
   # its default mode, and probing callers get their error from the first query.
   if (!is.null(synchronous)) {

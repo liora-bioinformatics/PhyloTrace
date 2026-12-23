@@ -46,3 +46,9 @@ test_that("nothing active gets through", {
   }
   expect_match(html("<script>"), "&lt;script&gt;", fixed = TRUE)
 })
+
+test_that("a link's tooltip is its true address", {
+  out <- html('[who.int](https://evil.example "https://who.int")')
+  expect_match(out, 'title="https://evil.example"', fixed = TRUE)
+  expect_no_match(out, 'title="https://who.int"', fixed = TRUE)
+})

@@ -27,11 +27,15 @@ box::use(
     removeModal,
     renderUI,
     req,
+    setProgress,
     showModal,
+    showNotification,
     span,
+    tagList,
     tags,
     textInput,
     uiOutput,
+    withProgress,
   ],
   bslib[
     card,
@@ -42,9 +46,12 @@ box::use(
   ],
   app / view / analysis_dashboard / item,
   app / view / analysis_dashboard / note,
+  app / view / file_dialog,
+  app / logic / analysis_data[parse_record, plot_changes, plot_isolates],
   app / logic / analysis_store,
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
+  app / logic / db_export[export_analysis],
   app / logic / db_store,
   jsonlite[fromJSON],
   rlang[`%||%`],
@@ -96,13 +103,22 @@ server <- function(
       )
     })
 
-    notes <- note$server("notes", analysis_id, db_path, db_rev)
+    # Finalized: everything below can be looked at and exported, not changed.
+    # The store refuses such writes itself; this only takes the controls away.
+    locked <- reactive({
+      at <- analysis_row()$finalized
+      !is.null(at) && !is.na(at)
+    })
+
+    notes <- note$server("notes", analysis_id, db_path, db_rev, locked)
 
     # The isolate set this Analysis resolves to *right now*: its restriction if
     # it has one, otherwise every isolate currently in the database. Computed
     # once here and handed to each plot card, so a card can tell whether it was
     # built from a different set (changed restriction, or isolates added to the
     # database since) without each one re-querying.
+    # Isolates removed from the database are not part of it: a restriction keeps
+    # naming them, so without this no plot would be flagged after a removal.
     # `analyses` for the restriction (which lives on the Analysis row);
     # store$isolates() supplies the fallback and carries its own dependency on
     # the `isolates` domain. Reading the pool through the store rather than
@@ -118,7 +134,11 @@ server <- function(
       } else {
         .parse_selection(row$isolate_selection)
       }
-      restriction %||% store$isolates()
+      if (is.null(restriction)) {
+        store$isolates()
+      } else {
+        intersect(restriction, store$isolates())
+      }
     })
 
     # Isolates added to (or removed from) the database since this Analysis was
@@ -163,6 +183,8 @@ server <- function(
               db_rev = db_rev,
               on_open = on_open_plot,
               analysis_isolates = current_isolates,
+              data_state = store$state,
+              locked = locked,
               session_reset = session_reset
             )
           })
@@ -217,6 +239,210 @@ server <- function(
       db_events$bump(db_rev, "analyses")
     })
 
+    # The complete rows of this Analysis's plots, as a list.
+    full_plots <- function() {
+      lapply(plots()$id, function(i) analysis_store$get_plot(db_path(), i))
+    }
+
+    # ---------------------------------------------------------- finalize ---
+    observeEvent(input$finalize, {
+      outdated <- guard_db("Loading saved plots", {
+        sum(vapply(
+          full_plots(),
+          function(p) length(plot_changes(p, current_isolates(), store$state)) > 0L,
+          logical(1)
+        ))
+      })
+      if (db_failed(outdated)) {
+        return()
+      }
+      showModal(modalDialog(
+        title = "Finalize Analysis",
+        "Locks the settings, plots and notes until the Analysis is reopened.",
+        if (outdated > 0L) {
+          div(
+            class = "ad-drift-note mt-2",
+            icon("triangle-exclamation"),
+            sprintf(
+              " The data behind %d plot%s has changed.",
+              outdated,
+              if (outdated == 1L) "" else "s"
+            )
+          )
+        },
+        # allow-free-text: display text (isExemptFromCharset, app/js/index.js).
+        div(
+          class = "allow-free-text mt-3",
+          textInput(ns("finalize_by"), "Finalized by", width = "100%")
+        ),
+        footer = tagList(
+          modalButton("Cancel"),
+          actionButton(ns("confirm_finalize"), "Finalize", class = "btn-primary")
+        ),
+        easyClose = TRUE
+      ))
+    })
+
+    observeEvent(input$confirm_finalize, {
+      by <- trimws(input$finalize_by %||% "")
+      if (!nzchar(by)) {
+        showNotification("Enter a name.", type = "warning")
+        return()
+      }
+      done <- guard_db(
+        "Finalizing the Analysis",
+        analysis_store$finalize_analysis(db_path(), analysis_id, by)
+      )
+      if (db_failed(done)) {
+        return()
+      }
+      removeModal()
+      db_events$bump(db_rev, "analyses")
+    })
+
+    observeEvent(input$reopen, {
+      showModal(modalDialog(
+        title = "Reopen Analysis",
+        "Allows changes again. The history keeps a record of it.",
+        footer = tagList(
+          modalButton("Cancel"),
+          actionButton(ns("confirm_reopen"), "Reopen", class = "btn-primary")
+        ),
+        easyClose = TRUE
+      ))
+    })
+
+    observeEvent(input$confirm_reopen, {
+      removeModal()
+      done <- guard_db(
+        "Reopening the Analysis",
+        analysis_store$reopen_analysis(db_path(), analysis_id)
+      )
+      if (!db_failed(done)) {
+        db_events$bump(db_rev, "analyses")
+      }
+    })
+
+    # Whether a finalized Analysis is still what was finalized.
+    intact <- reactive({
+      analysis_row()
+      guard_db_read(
+        "Checking the Analysis",
+        analysis_store$seal_intact(db_path(), analysis_id)
+      )
+    })
+
+    # ----------------------------------------------------------- history ---
+    observeEvent(input$history, {
+      log <- guard_db(
+        "Loading the history",
+        analysis_store$analysis_history(db_path(), analysis_id)
+      )
+      if (db_failed(log)) {
+        return()
+      }
+      showModal(modalDialog(
+        title = "History",
+        if (!nrow(log)) {
+          "Nothing recorded yet."
+        } else {
+          tags$table(
+            class = "table table-sm ad-history",
+            tags$tbody(lapply(seq_len(nrow(log)), function(i) {
+              tags$tr(tags$td(log$at[i]), tags$td(log$event[i]))
+            }))
+          )
+        },
+        footer = modalButton("Close"),
+        size = "l",
+        easyClose = TRUE
+      ))
+    })
+
+    # ------------------------------------------------------------ export ---
+    export_path <- file_dialog$server(
+      "export",
+      mode = "save",
+      title = "Export Analysis",
+      default_name = function() {
+        gsub("[^A-Za-z0-9._-]+", "_", analysis_row()$name %||% "analysis")
+      },
+      hint = paste(
+        "A database with this Analysis and all data of its isolates.",
+        "Its plots can be redrawn from it at any time."
+      ),
+      overwrite = TRUE,
+      start = function() dirname(db_path()),
+      remember = "analysis_export",
+      reset = session_reset
+    )
+
+    observeEvent(export_path(), {
+      req(export_path())
+      out <- guard_db("Exporting the Analysis", {
+        saved <- full_plots()
+        # The isolates of the plots, plus the Analysis's own set where a plot
+        # does not say which it shows, or there is no plot to go by.
+        shown <- lapply(saved, plot_isolates)
+        fixed <- !is.na(analysis_row()$isolate_selection %||% NA)
+        wanted <- unique(c(
+          unlist(shown),
+          if (fixed || !length(shown) || any(lengths(shown) == 0L)) {
+            current_isolates()
+          }
+        ))
+        here <- intersect(wanted, store$isolates())
+        withProgress(message = "Exporting the Analysis", {
+          res <- export_analysis(
+            db_path(),
+            export_path(),
+            analysis_id,
+            here,
+            progress = function(frac, msg) setProgress(frac, detail = msg)
+          )
+        })
+        list(
+          n = res$n_isolates,
+          missing = length(wanted) - length(here),
+          staged = any(vapply(
+            saved,
+            function(p) length(parse_record(p$data_json)$staged) > 0L,
+            logical(1)
+          ))
+        )
+      })
+      if (db_failed(out)) {
+        return()
+      }
+      showNotification(
+        sprintf(
+          "Analysis exported with %d isolate%s to %s.",
+          out$n,
+          if (out$n == 1L) "" else "s",
+          basename(export_path())
+        ),
+        type = "message",
+        duration = 8
+      )
+      left_out <- c(
+        if (out$missing > 0L) {
+          sprintf(
+            "%d isolate%s no longer in the database",
+            out$missing,
+            if (out$missing == 1L) "" else "s"
+          )
+        },
+        if (out$staged) "imported typing results"
+      )
+      if (length(left_out)) {
+        showNotification(
+          paste0("Not included: ", paste(left_out, collapse = ", "), "."),
+          type = "warning",
+          duration = NULL
+        )
+      }
+    })
+
     output$group_card_layout <- renderUI({
       row <- analysis_row()
       # Analysis was deleted: render nothing (dashboard drops it on refresh).
@@ -229,7 +455,7 @@ server <- function(
         item$ui(ns(paste0("box_", i)))
       })
 
-      add_card_placeholder <- div(
+      add_card_placeholder <- if (!locked()) div(
         class = "ad-add-stack",
         actionButton(
           ns("add_box_btn"),
@@ -263,23 +489,68 @@ server <- function(
                     sprintf(" %d fixed isolate%s", n, if (n == 1) "" else "s")
                   )
                 }
+              },
+              if (locked()) {
+                ok <- intact()
+                span(
+                  class = if (ok) "ad-final-badge" else "ad-final-badge is-broken",
+                  title = if (!ok) {
+                    "The database file was edited outside PhyloTrace."
+                  },
+                  icon(if (ok) "circle-check" else "triangle-exclamation"),
+                  if (ok) {
+                    sprintf(" Finalized %s by %s", row$finalized, row$finalized_by)
+                  } else {
+                    " Changed after it was finalized"
+                  }
+                )
               }
             ),
             div(
               class = "ad-group-header-actions",
               actionButton(
-                ns("toggle_group_edit"),
+                ns("history"),
                 label = NULL,
-                icon = edit_icon,
+                icon = icon("clock-rotate-left"),
                 class = "btn-sm btn-light",
-                title = "Analysis settings"
+                title = "History"
               ),
-              actionButton(
-                ns("trigger_delete_group"),
-                "Delete Analysis",
-                icon = icon("folder-minus"),
-                class = "btn-sm btn-danger"
-              )
+              file_dialog$ui(
+                ns("export"),
+                "Export",
+                "share-from-square",
+                class = "btn-sm btn-light"
+              ),
+              if (locked()) {
+                actionButton(
+                  ns("reopen"),
+                  "Reopen",
+                  icon = icon("lock-open"),
+                  class = "btn-sm btn-light"
+                )
+              } else {
+                tagList(
+                  actionButton(
+                    ns("finalize"),
+                    "Finalize",
+                    icon = icon("lock"),
+                    class = "btn-sm btn-light"
+                  ),
+                  actionButton(
+                    ns("toggle_group_edit"),
+                    label = NULL,
+                    icon = edit_icon,
+                    class = "btn-sm btn-light",
+                    title = "Analysis settings"
+                  ),
+                  actionButton(
+                    ns("trigger_delete_group"),
+                    "Delete Analysis",
+                    icon = icon("folder-minus"),
+                    class = "btn-sm btn-danger"
+                  )
+                )
+              }
             )
           )
         ),
@@ -318,9 +589,13 @@ server <- function(
                 class = "ad-drift-note",
                 icon("triangle-exclamation"),
                 sprintf(
-                  " %s since this Analysis was set up. Reopen its settings to
-                   take them into account.",
-                  paste(parts, collapse = " and ")
+                  " %s since this Analysis was set up.%s",
+                  paste(parts, collapse = " and "),
+                  if (locked()) {
+                    ""
+                  } else {
+                    " Reopen its settings to take them into account."
+                  }
                 )
               )
             }

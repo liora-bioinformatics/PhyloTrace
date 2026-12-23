@@ -96,8 +96,9 @@ every visualization.
 
 ### Dashboard for Reproducible Analyses
 
-Manage and group routine surveillance or retrospective analyses. Subsetting isolates or
-snapshotting the current database state makes analyses reproducible and shareable.
+Manage and group routine surveillance or retrospective analyses. Every saved plot records the
+state of the data it was drawn from and shows when that data has changed. Finalize an analysis to
+lock it, or export it together with the data of its isolates to archive or share it.
 
 <img src="docs/readme/analysis-dashboard.png" width="100%"/>
 

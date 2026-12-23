@@ -6,6 +6,7 @@ box::use(
 )
 box::use(
   app / logic / analysis_store,
+  app / logic / database_functions[remove_isolates],
   app / logic / db_events,
   app / logic / db_store,
   app / view / analysis_dashboard / group,
@@ -137,6 +138,21 @@ test_that("an Analysis that restricts isolates ignores the pool entirely", {
 
     # Still just its own fixed set - a new isolate does not join a restricted
     # Analysis.
+    expect_identical(isolate(current_isolates()), "A")
+  }))
+})
+
+test_that("a fixed selection drops isolates removed from the database", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  analysis_store$ensure_schema(path)
+  id <- analysis_store$add_analysis(path, "Fixed", isolate_selection = '["A","B"]')
+  bus <- db_events$new_bus()
+  with_group(list(path = path, id = id), bus, quote({
+    remove_isolates(fx$path, "B")
+    db_events$bump(bus, "isolates")
+    session$flushReact()
     expect_identical(isolate(current_isolates()), "A")
   }))
 })

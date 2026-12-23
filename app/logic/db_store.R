@@ -37,9 +37,10 @@ box::use(
   shiny[reactive, req],
 )
 box::use(
+  app / logic / analysis_data[read_state],
   app / logic / database_functions[read_metadata_table],
   app / logic / db_events,
-  app / logic / db_guard[guard_db_read],
+  app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / pymlst[existing_strains],
 )
 
@@ -52,8 +53,8 @@ box::use(
 #'
 #' @param db_path Reactive character scalar - the loaded database's path.
 #' @param db_rev A bus from `db_events::new_bus()`.
-#' @return List of reactives: `metadata` (the whole table) and `isolates` (the
-#'   isolate name pool).
+#' @return List of reactives: `metadata` (the whole table), `isolates` (the
+#'   isolate name pool) and `state` (checksums of all isolate data).
 #' @export
 new_store <- function(db_path = reactive(NULL), db_rev = db_events$new_bus()) {
   # `isolates` and `metadata`: without both, this reactive would keep serving
@@ -88,5 +89,27 @@ new_store <- function(db_path = reactive(NULL), db_rev = db_events$new_bus()) {
     guard_db_read("Loading the isolate list", existing_strains(db_path()))
   })
 
-  list(metadata = metadata, isolates = isolates)
+  # Checksums of everything a plot can be drawn from, compared with what each
+  # saved plot recorded (app/logic/analysis_data.R). Shared because every plot
+  # card needs the same one and a large database takes a second to read. Only
+  # read once there is a record to compare or make. NULL when it cannot be read:
+  # no plot or card may go missing over it.
+  state <- reactive({
+    db_events$depend(
+      db_rev,
+      "isolates",
+      "metadata",
+      "custom_fields",
+      "amr",
+      "staged",
+      "schema"
+    )
+    if (is.null(db_path())) {
+      return(NULL)
+    }
+    state <- guard_db("Checking the isolate data", read_state(db_path()))
+    if (db_failed(state)) NULL else state
+  })
+
+  list(metadata = metadata, isolates = isolates, state = state)
 }

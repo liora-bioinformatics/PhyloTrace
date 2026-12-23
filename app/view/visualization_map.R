@@ -77,6 +77,7 @@ box::use(
     logic /
     geocode_cache[
       clear_geocodes,
+      build_place_strings,
       read_geocode_consent,
       read_geocodes,
       write_geocode_consent,
@@ -648,43 +649,6 @@ status_for_view <- function(s, mode, level) {
     drop = FALSE
   ]
   s
-}
-
-# Join postcode/city/state/country (most specific first) into one place string
-# per isolate row, so Nominatim resolves each to the finest available point;
-# the postcode leads its city ("10115 Berlin, Berlin, Germany"), as addresses
-# write it. `postcode = FALSE` gives the coarser string build_map_coords()
-# retries with. Shared with geocode_pending_count() (the pre-flight count shown
-# in the waiter), so the two can never disagree about which strings get
-# geocoded.
-build_place_strings <- function(meta, postcode = TRUE) {
-  col <- function(name) {
-    v <- if (name %in% names(meta)) {
-      meta[[name]]
-    } else {
-      rep(NA_character_, nrow(meta))
-    }
-    v <- trimws(as.character(v))
-    v[is.na(v)] <- ""
-    v
-  }
-  city <- col("geo_loc_name_city")
-  if (postcode) {
-    city <- trimws(paste(col("geo_loc_name_postal_code"), city))
-  }
-  country <- col("geo_loc_name_country")
-  # A state alone is a guess for the geocoder: "WA" comes back as Western
-  # Australia, "IL" as Israel. Without a country it is left out, and
-  # build_map_coords() reports the isolates it leaves with no place.
-  state <- ifelse(nzchar(country), col("geo_loc_name_state_province"), "")
-  vapply(
-    seq_len(nrow(meta)),
-    function(i) {
-      parts <- c(city[i], state[i], country[i])
-      paste(parts[nzchar(parts)], collapse = ", ")
-    },
-    character(1)
-  )
 }
 
 # Which explicit coordinates fall more than COUNTRY_TOLERANCE_M outside the

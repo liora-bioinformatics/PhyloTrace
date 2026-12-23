@@ -2008,6 +2008,21 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     font-weight: 500;
 }
 
+// "Finalized" badge on an Analysis card, and its history dialog.
+.ad-final-badge {
+    color: var(--bs-success-text-emphasis);
+    font-weight: 500;
+
+    &.is-broken {
+        color: var(--bs-danger-text-emphasis);
+    }
+}
+
+.ad-history td:first-child {
+    white-space: nowrap;
+    color: var(--bs-secondary-color);
+}
+
 // Optional Analysis description, shown under the card header. pre-wrap keeps
 // the line breaks the user typed in the textarea (HTML would otherwise collapse
 // them into single spaces) while still wrapping long lines — done in CSS rather
