@@ -174,6 +174,14 @@ paging_options <- function(n) {
   }
 }
 
+# A table of the page's accordion, built as soon as its render arrives, even
+# while its tab or accordion panel is hidden. By default DT holds such a render
+# back until the table is shown, so the pane opened on the outdated table and
+# then on an empty one while the rows were fetched (PB-97).
+pane_datatable <- function(...) {
+  datatable(..., lazyRender = FALSE)
+}
+
 # UI hold key (app/logic/ui_hold.R) the start click holds under until its
 # handler returns. The genome check after it holds nothing: it hashes in a
 # background process, and the app stays usable while it runs.
@@ -618,6 +626,9 @@ follow_script <- tags$script(HTML(
       $(el).on('scroll', function() {
         if (Date.now() - s.intent < 1000) judge(id);
       });
+      // A hidden pane cannot scroll. This runs before the pane's first paint
+      // when it is shown, so it opens on the current row, not a jump away.
+      new ResizeObserver(function() { if (s.on) reveal(id); }).observe(el);
     },
     drawn: function(api) {
       var el = pane(api);
@@ -748,25 +759,8 @@ format_elapsed <- function(secs) {
 ui <- function(id) {
   ns <- NS(id)
 
-  # Reports back whenever this module's panel becomes visible again, so the
-  # server can rebuild the results table (see render_nonce). The tab bar lives
-  # outside this module, so the trigger is a document-level listener that
-  # simply checks whether our own table is on screen once a tab has been
-  # shown - `offsetParent` is null for anything inside a hidden pane.
-  panel_shown_script <- tags$script(HTML(sprintf(
-    "$(document).on('shown.bs.tab', function() {
-       var el = document.getElementById('%s');
-       if (!el || el.offsetParent === null) return;
-       if (!window.Shiny || !Shiny.setInputValue) return;
-       Shiny.setInputValue('%s', Date.now(), {priority: 'event'});
-     });",
-    ns("results_table"),
-    ns("panel_shown")
-  )))
-
   page_sidebar(
     useShinyjs(),
-    panel_shown_script,
     follow_script,
     fillable = TRUE,
     sidebar = sidebar(
@@ -2158,16 +2152,13 @@ server <- function(
     # Everything the last check found worth reporting, one row per file, with
     # the outcome stated outright rather than implied by a classifier name.
     # Structural render only, on the same terms as results_table: it fires when
-    # the report appears (initialized flips TRUE), on reset (flips FALSE), and
-    # when the panel is revealed again (render_nonce) so a render that landed in
-    # a hidden pane is rebuilt on a visible one. Data goes through replaceData
-    # below, which preserves scroll position.
+    # the report appears (initialized flips TRUE) and on reset (flips FALSE).
+    # Data goes through replaceData below, which preserves scroll position.
     output$duplicate_advisories_table <- renderDT({
       render_info("output$duplicate_advisories_table")
-      render_nonce()
 
       if (!dup_report_initialized()) {
-        return(datatable(
+        return(pane_datatable(
           data.frame(
             " " = "No duplicates found. Genomes are checked when typing starts.",
             check.names = FALSE
@@ -2178,7 +2169,7 @@ server <- function(
         ))
       }
 
-      datatable(
+      pane_datatable(
         isolate(build_dup_report_df(Typing$dup_report)),
         container = dup_report_header,
         rownames = FALSE,
@@ -2341,7 +2332,7 @@ server <- function(
       selection_paged()
 
       if (!selection_has_files()) {
-        return(datatable(
+        return(pane_datatable(
           data.frame(" " = "No genomes selected yet.", check.names = FALSE),
           rownames = FALSE,
           selection = "none",
@@ -2349,7 +2340,7 @@ server <- function(
         ))
       }
 
-      datatable(
+      pane_datatable(
         isolate(
           build_selection_df(
             Typing$files,
@@ -2687,17 +2678,17 @@ server <- function(
 
     # Per-strain results — structural render only.
     # Fires when results are first seeded (results_initialized flips TRUE) to
-    # build the correct column layout, on reset (flips FALSE) to show the
-    # placeholder, and whenever the panel is revealed again (render_nonce), so
-    # a first render that landed in a hidden pane is rebuilt on a visible one.
+    # build the correct column layout, and on reset (flips FALSE) to show the
+    # placeholder. Must not re-run when the tab is shown again: a re-render
+    # swaps the finished table for an empty one until its rows arrive, which
+    # is a visible flicker (PB-97).
     # Live data is pushed via replaceData below, which preserves scroll
     # position.
     output$results_table <- renderDT({
       render_info("output$results_table")
-      render_nonce()
 
       if (!results_initialized()) {
-        return(datatable(
+        return(pane_datatable(
           data.frame(" " = "No results yet.", check.names = FALSE),
           rownames = FALSE,
           selection = "none",
@@ -2705,7 +2696,7 @@ server <- function(
         ))
       }
 
-      datatable(
+      pane_datatable(
         isolate(build_results_df(
           Typing$results,
           scheme_total(),
@@ -2800,29 +2791,6 @@ server <- function(
     outputOptions(output, "results_table", suspendWhenHidden = FALSE)
     outputOptions(output, "log", suspendWhenHidden = FALSE)
     outputOptions(output, "status_line", suspendWhenHidden = FALSE)
-
-    # Rebuild the results table from scratch whenever the panel is revealed
-    # again (input$panel_shown, fired by the script in ui()).
-    #
-    # A run seeds its first results row - and so triggers the table's one
-    # structural render - while the user may already have switched to another
-    # tab. That first render lands in a hidden pane and can end up without its
-    # rows; the live replaceData updates that follow only replace data in a
-    # table that was built correctly, so they never repair it, and the table
-    # still reads empty when the tab is revisited. Re-rendering on reveal is
-    # what makes that recoverable: it rebuilds against the current data on a
-    # pane that is actually visible, which is the same path that always works
-    # when the user simply stays put.
-    render_nonce <- reactiveVal(0L)
-    observeEvent(
-      input$panel_shown,
-      {
-        if (isTRUE(results_initialized())) {
-          render_nonce(isolate(render_nonce()) + 1L)
-        }
-      },
-      ignoreInit = TRUE
-    )
 
     # Start typing
     observeEvent(input$start, {
