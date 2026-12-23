@@ -7616,6 +7616,17 @@ table.dataTable.overview-table thead>tr>th,
     }
 }
 
+// Logo and name in the browser version's navbar (main.R), on one line.
+#navbar-title {
+    display: flex;
+    align-items: center;
+
+    img {
+        height: 2em;
+        margin-right: 5px;
+    }
+}
+
 // Navbar utilities ------------------------------------------------------------
 // Version, About, theme and power share one nav item (see main.R): an inline
 // cluster on the expanded navbar, a row of its own in the collapsed menu.
