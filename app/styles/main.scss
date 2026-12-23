@@ -8570,6 +8570,21 @@ table.dataTable.overview-table thead>tr>th,
     z-index: 1001;
 }
 
+// Sidebars open and close at once (PB-89). bslib animates the grid's column
+// width, and every step of that lays out the whole main area again and resizes
+// each output in it: beside a large table a 300 ms animation came to about four
+// jumps, and three times the work. bslib keeps a 5 ms transition, whose end
+// event it relies on.
+.bslib-sidebar-layout {
+    --bslib-sidebar-transition-duration: 0ms;
+}
+
+// bslib hides a sidebar's content until its transition has ended, which without
+// the animation only shows as a flash of an empty sidebar.
+.bslib-sidebar-layout.transitioning:not(.sidebar-collapsed)>.sidebar>.sidebar-content {
+    display: flex;
+}
+
 .bslib-sidebar-layout>.sidebar {
     border-right: 1px solid var(--bs-emphasis-color);
 }
