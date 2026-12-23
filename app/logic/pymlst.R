@@ -247,7 +247,11 @@ start_typing <- function(
     ),
     wd = dirname(db_path),
     # cleanup_tree terminates child Python subprocesses to prevent orphaned locks on the SQLite database
-    cleanup_tree = TRUE
+    cleanup_tree = TRUE,
+    # cleanup_tree needs a living R. When R is killed or crashes, processx's
+    # supervisor stops the script; otherwise it would type every remaining
+    # genome. Windows ends the process together with R by itself.
+    supervise = .Platform$OS.type != "windows"
   )
 }
 
