@@ -596,6 +596,13 @@ server <- function(id) {
       store = store
     )
 
+    # A pick in the dashboard's navbar menu.
+    observeEvent(
+      ANALYSIS_DASHBOARD_vals$request_show(),
+      nav_select(id = "tabs", selected = "analysis_dashboard_panel"),
+      ignoreInit = TRUE
+    )
+
     # Dashboard buttons that hand off to the Visualization tab.
     observeEvent(ANALYSIS_DASHBOARD_vals$request_add_plot(), {
       nav_select(id = "tabs", selected = "visualization_panel")
@@ -783,11 +790,7 @@ server <- function(id) {
 
           app_panels <- list(
             database$ui(ns("database")),
-            fillable_panel(
-              "Analysis Dashboard",
-              value = "analysis_dashboard_panel",
-              analysis_dashboard$ui(ns("analysis_dashboard"))
-            ),
+            analysis_dashboard$ui(ns("analysis_dashboard")),
             fillable_panel(
               "Visualization",
               value = "visualization_panel",
@@ -803,7 +806,7 @@ server <- function(id) {
           targets <- c(
             "db_wizard_panel",
             "database_panel",
-            "analysis_dashboard_panel",
+            "analysis_dashboard_menu",
             "visualization_panel",
             "typing_panel"
           )

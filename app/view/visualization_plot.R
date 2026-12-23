@@ -518,9 +518,9 @@ THUMB_TIMEOUT_MS <- 25000L
 
 # The name a new saved plot is stored under: the typed one, whitespace
 # collapsed and capped so dashboard cards keep their shape, or the default.
-.save_name <- function(typed, default, max_chars = 100L) {
+.save_name <- function(typed, default) {
   x <- gsub("\\s+", " ", trimws(paste(typed %||% "", collapse = " ")))
-  if (!nzchar(x)) default else substr(x, 1L, max_chars)
+  analysis_store$limit_name(if (!nzchar(x)) default else x)
 }
 
 .save_message <- function(name, group, overwrite = FALSE) {
@@ -622,7 +622,11 @@ ui <- function(id, plot_type) {
               )),
               shinyjs::hidden(div(
                 id = ns("save_name_wrap"),
-                textInput(ns("save_name"), "Plot name", width = "100%")
+                tagAppendAttributes(
+                  textInput(ns("save_name"), "Plot name", width = "100%"),
+                  maxlength = analysis_store$NAME_MAX_CHARS,
+                  .cssSelector = "input"
+                )
               )),
               hold_on_click(
                 shinyjs::disabled(actionButton(

@@ -37,6 +37,20 @@ NOTE_MAX_CHARS <- 100000L
 #' @export
 NOTES_MAX <- 200L
 
+#' Longest Name of an Analysis, Plot or Note, in Characters
+#'
+#' The input fields stop here (their `maxlength`); the store cuts what still
+#' gets past them.
+#' @export
+NAME_MAX_CHARS <- 60L
+
+#' Cut a Name to [NAME_MAX_CHARS]
+#'
+#' @param x Character vector of names.
+#' @return `x`, shortened where needed.
+#' @export
+limit_name <- function(x) substr(x, 1L, NAME_MAX_CHARS)
+
 # Text columns as valid UTF-8 strings. SQLite checks neither type nor encoding,
 # and one broken value from another tool must not end the session.
 .clean <- function(df) {
@@ -362,6 +376,7 @@ add_analysis <- function(
   on.exit(dbDisconnect(con))
 
   .ensure_tables(con)
+  name <- limit_name(name)
   now <- .now()
   new_id <- dbWithTransaction(con, {
     dbExecute(
@@ -413,6 +428,7 @@ update_analysis_settings <- function(
   .ensure_tables(con)
   id <- as.integer(id)
   .check_open(con, id)
+  name <- limit_name(name)
   dbWithTransaction(con, {
     old <- dbGetQuery(
       con,
@@ -575,6 +591,7 @@ upsert_plot <- function(
 
   .ensure_tables(con)
   .check_open(con, analysis_id)
+  name <- limit_name(name)
   now <- .now()
   data_json <- data_json %||% NA_character_
   is_new <- is.null(plot_id)
@@ -640,6 +657,8 @@ upsert_plot <- function(
 # Helper: generates incremental unique copy display names to prevent naming collisions.
 .copy_name <- function(base, existing) {
   root <- sub(" \\(copy(?: [0-9]+)?\\)$", "", base)
+  # Leaves room for the suffix, which is what tells the copies apart.
+  root <- substr(root, 1L, NAME_MAX_CHARS - nchar(" (copy 9999)"))
   candidate <- paste0(root, " (copy)")
   n <- 1L
   while (candidate %in% existing) {
@@ -725,6 +744,7 @@ rename_plot <- function(db_path, id, name) {
   .ensure_tables(con)
   analysis_id <- .owner(con, "phylotrace_plots", id)
   .check_open(con, analysis_id)
+  name <- limit_name(name)
   dbWithTransaction(con, {
     old <- .label(con, "phylotrace_plots", id)
     dbExecute(
@@ -836,6 +856,7 @@ upsert_note <- function(db_path, analysis_id, note_id, title, body) {
 
   .ensure_tables(con)
   .check_open(con, analysis_id)
+  title <- limit_name(title)
   now <- .now()
   is_new <- is.null(note_id)
   if (nchar(body) > NOTE_MAX_CHARS) {
@@ -954,6 +975,7 @@ finalize_analysis <- function(db_path, id, by) {
   .ensure_tables(con)
   id <- as.integer(id)
   .check_open(con, id)
+  by <- limit_name(by)
   dbWithTransaction(con, {
     .record(con, id, paste("Finalized by", by))
     dbExecute(

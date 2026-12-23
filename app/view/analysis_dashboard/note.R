@@ -25,6 +25,7 @@ box::use(
     span,
     tabPanel,
     tabsetPanel,
+    tagAppendAttributes,
     tagList,
     tags,
     textAreaInput,
@@ -38,6 +39,18 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / note_markdown[note_html],
 )
+
+# A note longer than this opens in the wide dialog.
+.WIDE_FROM <- 2000L
+
+# A dialog that scrolls inside instead of growing past the window.
+.note_modal <- function(body, ...) {
+  div(
+    class = "scroll-modal",
+    class = if (nchar(body) > .WIDE_FROM) "modal-wide",
+    modalDialog(..., size = "l")
+  )
+}
 
 #' The "Add Note" button.
 #' @export
@@ -62,6 +75,7 @@ cards <- function(id, notes) {
         class = "ad-plot-overlay-info",
         div(
           class = "ad-plot-name",
+          title = notes$title[i],
           # Stretched over the whole card, so the card opens the note.
           tags$button(
             type = "button",
@@ -111,26 +125,33 @@ server <- function(
     show_editor <- function(title = "", body = "", read_only = locked()) {
       is_new <- is.null(editing())
       if (isTRUE(read_only)) {
-        showModal(modalDialog(
+        showModal(.note_modal(
+          body,
           title = title,
           div(class = "ad-note-preview", note_html(body)),
           footer = modalButton("Close"),
-          size = "l",
           easyClose = TRUE
         ))
         return()
       }
-      showModal(modalDialog(
+      showModal(.note_modal(
+        body,
         title = if (is_new) "New Note" else "Note",
         # allow-free-text: display text (isExemptFromCharset, app/js/index.js).
         div(
           class = "allow-free-text ad-note-editor",
-          textInput(
-            ns("title"),
-            "Title",
-            value = title,
-            width = "100%",
-            placeholder = "Note"
+          tagAppendAttributes(
+            textInput(
+              ns("title"),
+              "Title",
+              value = analysis_store$limit_name(title),
+              width = "100%",
+              placeholder = "Note"
+            ),
+            maxlength = analysis_store$NAME_MAX_CHARS,
+            # Focused by app/js/note-editor.js.
+            autofocus = if (is_new) NA,
+            .cssSelector = "input"
           ),
           tabsetPanel(
             selected = if (is_new) "Write" else "Read",
@@ -168,7 +189,6 @@ server <- function(
           modalButton("Cancel"),
           actionButton(ns("save"), "Save", class = "btn-primary")
         ),
-        size = "l",
         # A click beside the dialog must not discard what was typed.
         easyClose = FALSE
       ))

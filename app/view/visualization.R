@@ -1238,7 +1238,7 @@ server <- function(
             !setequal(shown, pool)
         ) {
           pending_open(req_open)
-          showModal(modalDialog(
+          showModal(div(class = "data-changed-modal", modalDialog(
             title = "Data changed",
             tags$p("Since this plot was saved:"),
             tags$ul(lapply(changes, tags$li)),
@@ -1255,7 +1255,7 @@ server <- function(
               )
             ),
             easyClose = TRUE
-          ))
+          )))
           return()
         }
 

@@ -31,6 +31,7 @@ box::use(
     showModal,
     showNotification,
     span,
+    tagAppendAttributes,
     tagList,
     tags,
     textInput,
@@ -200,7 +201,7 @@ server <- function(
       on_add_plot(analysis_id)
     })
 
-    # The pencil opens the Analysis settings wizard (name / description /
+    # The pencil opens the Analysis settings (name / description /
     # isolate selection), which the dashboard tier owns.
     observeEvent(input$toggle_group_edit, {
       on_edit_settings(analysis_id)
@@ -273,7 +274,11 @@ server <- function(
         # allow-free-text: display text (isExemptFromCharset, app/js/index.js).
         div(
           class = "allow-free-text mt-3",
-          textInput(ns("finalize_by"), "Finalized by", width = "100%")
+          tagAppendAttributes(
+            textInput(ns("finalize_by"), "Finalized by", width = "100%"),
+            maxlength = analysis_store$NAME_MAX_CHARS,
+            .cssSelector = "input"
+          )
         ),
         footer = tagList(
           modalButton("Cancel"),
@@ -341,7 +346,7 @@ server <- function(
       if (db_failed(log)) {
         return()
       }
-      showModal(modalDialog(
+      showModal(div(class = "scroll-modal", modalDialog(
         title = "History",
         if (!nrow(log)) {
           "Nothing recorded yet."
@@ -356,7 +361,7 @@ server <- function(
         footer = modalButton("Close"),
         size = "l",
         easyClose = TRUE
-      ))
+      )))
     })
 
     # ------------------------------------------------------------ export ---
@@ -455,7 +460,8 @@ server <- function(
         item$ui(ns(paste0("box_", i)))
       })
 
-      add_card_placeholder <- if (!locked()) div(
+      # A list, empty when locked: a NULL would still take up a grid cell.
+      add_card_placeholder <- if (!locked()) list(div(
         class = "ad-add-stack",
         actionButton(
           ns("add_box_btn"),
@@ -464,7 +470,7 @@ server <- function(
           class = "add-box"
         ),
         note$add_button(ns("notes"))
-      )
+      ))
 
       name_content <- tags$strong(row$name)
       edit_icon <- icon("pencil")
@@ -473,7 +479,7 @@ server <- function(
         card_header(
           div(
             class = "ad-group-header",
-            span(class = "ad-group-name", name_content),
+            span(class = "ad-group-name", title = row$name, name_content),
             div(
               class = "ad-group-meta",
               span(paste("Created:", row$created)),
@@ -605,7 +611,7 @@ server <- function(
             !!!c(
               note$cards(ns("notes"), notes()),
               box_uis,
-              list(add_card_placeholder)
+              add_card_placeholder
             )
           )
         )

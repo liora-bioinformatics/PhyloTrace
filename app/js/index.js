@@ -9,6 +9,7 @@ import "./dt-grid-patch";
 import "./dt-visibility-resync";
 import "./file-browser";
 import "./navbar-menu";
+import "./note-editor";
 import "./plot-reveal";
 import "./reconnect";
 import "./report-issue";

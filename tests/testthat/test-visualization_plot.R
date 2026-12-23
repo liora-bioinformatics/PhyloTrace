@@ -459,7 +459,7 @@ test_that(".save_name trims, collapses and caps a typed name, else the default",
   expect_identical(impl$.save_name(NULL, "Map"), "Map")
   expect_identical(impl$.save_name("   ", "Map"), "Map")
   expect_identical(impl$.save_name("  My \t  plot ", "Map"), "My plot")
-  expect_identical(nchar(impl$.save_name(strrep("x", 300), "Map")), 100L)
+  expect_identical(nchar(impl$.save_name(strrep("x", 300), "Map")), 60L)
 })
 
 test_that("the save notification names the plot and the analysis group", {

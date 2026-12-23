@@ -28,6 +28,7 @@ box::use(
     showModal,
     showNotification,
     span,
+    tagAppendAttributes,
     tags,
     textInput,
     uiOutput,
@@ -187,11 +188,15 @@ server <- function(
         # app/js/index.js.
         div(
           class = "allow-free-text",
-          textInput(
-            ns("title_input"),
-            label = NULL,
-            value = row$name,
-            width = "100%"
+          tagAppendAttributes(
+            textInput(
+              ns("title_input"),
+              label = NULL,
+              value = analysis_store$limit_name(row$name),
+              width = "100%"
+            ),
+            maxlength = analysis_store$NAME_MAX_CHARS,
+            .cssSelector = "input"
           )
         )
       } else {
@@ -242,7 +247,7 @@ server <- function(
         },
         div(
           class = "ad-plot-overlay-info",
-          div(class = "ad-plot-name", header_content),
+          div(class = "ad-plot-name", title = row$name, header_content),
           div(
             class = "ad-plot-overlay-meta",
             span(class = "ad-plot-badge", row$plot_type),

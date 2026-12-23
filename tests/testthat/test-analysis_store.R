@@ -172,3 +172,22 @@ test_that("a note beyond the limit is refused, not cut", {
     "too long"
   )
 })
+
+test_that("names are cut to their limit, copies stay apart", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local())
+  long <- strrep("x", 200)
+  max <- analysis_store$NAME_MAX_CHARS
+  a <- analysis_store$add_analysis(path, long)
+  analysis_store$upsert_note(path, a, NULL, long, "")
+  p <- analysis_store$upsert_plot(path, a, NULL, long, "MST", "{}", NA)
+  analysis_store$duplicate_plot(path, p)
+  analysis_store$duplicate_plot(path, p)
+  plots <- analysis_store$list_plots(path, a)$name
+  expect_identical(nchar(analysis_store$get_analysis(path, a)$name), max)
+  expect_identical(nchar(analysis_store$list_notes(path, a)$title), max)
+  expect_identical(nchar(plots[1]), max)
+  expect_true(all(nchar(plots) <= max))
+  expect_identical(anyDuplicated(plots), 0L)
+})
