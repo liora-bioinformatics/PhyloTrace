@@ -4,8 +4,8 @@
 # file is flagged, main.R stops handing its path to the modules, so no view
 # keeps spinning or showing a partial table, and this modal offers the way out:
 # diagnose, save the report, repair after confirmation, or go back to the start
-# screen. The full check is also run on demand from the Database Browser
-# sidebar, in a background process the user can cancel.
+# screen. The full check is also run on demand from the navbar's Help page, in
+# a background process the user can cancel.
 
 box::use(
   shiny[

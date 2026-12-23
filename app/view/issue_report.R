@@ -97,6 +97,13 @@ server <- function(id) {
                 href = PRIVACY, target = "_blank", rel = "noopener noreferrer", "Privacy Policy"
               ),
               "."
+            ),
+            p(
+              class = "text-muted mt-2 mb-0",
+              style = "font-size:0.8rem;",
+              "Prefer email? Write to ",
+              tags$a(href = "mailto:info@phylotrace.com", "info@phylotrace.com", .noWS = "after"),
+              "."
             )
           ),
           div(class = "col-md-6", uiOutput(ns("shot_ui")))
@@ -143,7 +150,7 @@ server <- function(id) {
         showNotification(
           paste(
             "Could not create the report. Please try again or email",
-            "info@liora-bioinformatics.com."
+            "info@phylotrace.com."
           ),
           type = "warning",
           duration = 10

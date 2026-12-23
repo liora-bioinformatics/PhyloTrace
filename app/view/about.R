@@ -90,7 +90,7 @@ about_page <- function() {
       "Website",
       external_link(WEBSITE, "liora-bioinformatics.com/phylotrace")
     ),
-    list("Contact", "info@liora-bioinformatics.com"),
+    list("Contact", "info@phylotrace.com"),
     list(
       "Cite as",
       shiny$tagList(

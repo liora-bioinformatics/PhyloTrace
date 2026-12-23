@@ -44,6 +44,7 @@ box::use(
   shinyjs[runjs],
   waiter[useWaiter, waiterShowOnLoad, Waiter, spin_flower],
   htmltools[attachDependencies, findDependencies],
+  rlang[`%||%`],
 )
 box::use(
   app / logic / app_meta[
@@ -66,11 +67,15 @@ box::use(
     session_restart[
       begin_session,
       end_session,
+      remember_open_db,
+      remember_open_tab,
       restart_session,
+      take_open_db,
       take_start_tab,
       theme_restore_script
     ],
   app / view / about,
+  app / view / help,
   app / view / landing_page,
   app / view / database,
   app / view / db_wizard,
@@ -164,6 +169,7 @@ ui <- function(id) {
             app_version_label()
           ),
           about$ui(ns("about")),
+          help$ui(ns("help"), variant = "navbar"),
           issue_report$ui(ns("issue_report")),
           actionButton(
             inputId = ns("toggle_dark"),
@@ -206,7 +212,12 @@ server <- function(id) {
     # page reloading after its connection dropped (app/js/reconnect.js) hands
     # over to the session the reloaded page opens instead.
     restart_notice <- begin_session()
-    session$onSessionEnded(function() end_session())
+    session$onSessionEnded(function() {
+      # When the connection drops on waking from standby, and what follows,
+      # can be read from the log (PB-88).
+      log_event("APP", "Session ended")
+      end_session()
+    })
     if (!is.null(restart_notice)) {
       showModal(restart_notice)
     }
@@ -304,12 +315,60 @@ server <- function(id) {
       isolate(DB_WIZARD_vals$db_location())
     })
 
+    # The database the previous session had open when it ended without the
+    # user closing it - standby dropped the page's connection (PB-88). It is
+    # reopened the way the setup's "Load Database" opens one, so the same
+    # checks run: missing or not a database, damage left by a killed typing
+    # run, a lock held by another writer.
+    reopen <- take_open_db()
+    # Checked here rather than left to the landing page, which would refuse it
+    # with only an error toast and no load to report the outcome of.
+    if (!is.null(reopen) && !isTRUE(check_db_loadable(reopen$path)$ok)) {
+      reopen <- NULL
+    }
+    reopen_db <- reactiveVal(NULL)
+    # Tells the page whether the database was reopened, once per session, so
+    # its reconnect notice (app/js/reconnect.js) says what happened. A reopen
+    # that ends in return_to_start() does not call it: that session is
+    # replaced, and the next one reports instead.
+    report_reopen <- function(reopened) {
+      reopen <<- NULL
+      session$sendCustomMessage(
+        "pt-reconnected",
+        list(reopened = reopened, input = ns("connection_closed"))
+      )
+    }
+    # How the dropped connection closed, as the reloaded page saw it.
+    observeEvent(input$connection_closed, {
+      log_event("APP", "Previous connection closed", input$connection_closed)
+    })
+    if (is.null(reopen)) {
+      report_reopen(FALSE)
+    } else {
+      log_event("APP", "Reopening the database of the dropped session", reopen$path)
+      # Not before the first flush has run: the landing page's own selection
+      # (from state.json) and the loading overlay's observer both settle in
+      # it, and a load started earlier would be overwritten by the one and
+      # missed by the other.
+      session$onFlushed(function() reopen_db(reopen$path))
+    }
+
     issue_report$server("issue_report")
 
     LANDING_PAGE_vals <- landing_page$server(
       "landing_page",
-      external_db = created_db
+      external_db = reactive({
+        reopening <- reopen_db()
+        created_db() %||% reopening
+      })
     )
+
+    # Kept outside the session so a reopened database comes back on its tab.
+    observeEvent(input$tabs, {
+      if (!is.null(LANDING_PAGE_vals$db_path())) {
+        remember_open_tab(input$tabs)
+      }
+    })
 
     # TRUE once the loaded database file has been found missing (see the watcher
     # further down). Cleared when a database loads successfully.
@@ -326,8 +385,25 @@ server <- function(id) {
       unsaved = function() isolate(unsaved_work())
     )
     session$userData$flag_db_damage <- INTEGRITY$flag
-    session$userData$check_db_integrity <- INTEGRITY$check
     observe(INTEGRITY$set_path(LANDING_PAGE_vals$db_path()))
+
+    # The navbar's Help page offers the full check on demand.
+    help$server(
+      "help",
+      topic = "getting_help",
+      diagnose = list(
+        run = INTEGRITY$check,
+        blocked = function() {
+          path <- isolate(LANDING_PAGE_vals$db_path())
+          if (!length(path) || is.na(path) || !nzchar(path)) {
+            "Load a database first."
+          } else if (isTRUE(isolate(TYPING_vals$typing_active()))) {
+            # Its read lock would make pyMLST's commits fail.
+            "Available once the typing run has finished or been stopped."
+          }
+        }
+      )
+    )
 
     # The cheap check, after the database was written by something other than
     # this session's own small edits.
@@ -395,18 +471,13 @@ server <- function(id) {
     # acknowledged, stacking multiple notifications.
     db_notification_ids <- character(0)
 
-    # Asks the Database module to bring its Browse Entries sub-panel to the
-    # front. Bumped by the reload handler below, which needs that panel visible
-    # before it covers it with the reload overlay.
-    show_browse <- reactiveVal(0L)
-
-    # Asks the Database module for MLST Overview > Scheme Setup, bumped by the
-    # Typing sidebar's "Set one up" link (no classical MLST scheme yet).
+    # Asks MLST Overview for its Scheme Setup tab, bumped by the Typing
+    # sidebar's "Set one up" link (no classical MLST scheme yet).
     show_scheme_setup <- reactiveVal(0L)
     observeEvent(
       TYPING_vals$open_scheme_setup(),
       {
-        nav_select(id = "tabs", selected = "database_panel")
+        nav_select(id = "tabs", selected = "mlst_overview")
         show_scheme_setup(show_scheme_setup() + 1L)
       },
       ignoreInit = TRUE
@@ -416,7 +487,6 @@ server <- function(id) {
       "database",
       db_path = db_path,
       session_reset = data_reset,
-      show_browse = show_browse,
       show_scheme_setup = show_scheme_setup,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
@@ -566,19 +636,15 @@ server <- function(id) {
       ))
     }
 
-    # Builds the loading-overlay content for one stage of a database load,
-    # keeping the database name under the title so it stays visible while the
-    # title itself changes to narrate progress.
-    loading_stage_html <- function(stage, db_path) {
+    # Builds the loading-overlay content for one stage of a database load:
+    # the database's card (see landing_page$loading_card()) stays put above
+    # the spinner while the title under it changes to narrate progress.
+    loading_stage_html <- function(stage) {
       div(
-        class = "spinner-custom",
+        class = "spinner-custom db-load-stage",
+        db_load_card,
         spin_flower(),
-        div(
-          tags$h5(stage),
-          if (length(db_path) && !is.na(db_path)) {
-            div(id = "db-load", basename(db_path))
-          }
-        )
+        tags$h5(stage)
       )
     }
 
@@ -589,6 +655,10 @@ server <- function(id) {
     # already run inside a reactive context of their own, and this only needs
     # to survive between them, not itself trigger anything.
     db_load_waiter <- NULL
+
+    # The loaded database's card, built once per load by the first observer
+    # below - it reads the database, so not again for every stage's update.
+    db_load_card <- NULL
 
     # Fires the instant a load is requested (button click or external db),
     # strictly before LANDING_PAGE_vals$load_database() below - that reactive
@@ -602,9 +672,10 @@ server <- function(id) {
     observeEvent(
       LANDING_PAGE_vals$loading_started(),
       {
+        db_load_card <<- landing_page$loading_card(LANDING_PAGE_vals$selected_db())
         db_load_waiter <<- Waiter$new(
           id = NULL,
-          html = loading_stage_html("Loading Database ...", NULL)
+          html = loading_stage_html("Loading Database ...")
         )
         db_load_waiter$show()
       },
@@ -642,6 +713,7 @@ server <- function(id) {
       # integrity modal take over.
       problems <- routine_check(db_path)
       if (length(problems)) {
+        if (!is.null(reopen)) report_reopen(FALSE)
         db_load_waiter$hide()
         INTEGRITY$set_path(db_path)
         INTEGRITY$flag(problems)
@@ -652,10 +724,9 @@ server <- function(id) {
       db_gone(FALSE)
       db_gone_handled(FALSE)
 
-      # The overlay is already showing (from the loading_started observer
-      # above) - just point it at the actual file now that db_path is known.
+      # The overlay is already showing, with the database's card (from the
+      # loading_started observer above).
       w <- db_load_waiter
-      w$update(html = loading_stage_html("Loading Database ...", db_path))
 
       # Step 2 (deferred to a later tick): db_path() changing in this same
       # flush also wakes every other module's eager (suspendWhenHidden =
@@ -688,16 +759,10 @@ server <- function(id) {
           # abandoned and the session sent back to the start screen, where
           # loading can simply be retried.
           synced <- guard_db("Loading the database", {
-            w$update(html = loading_stage_html(
-              "Computing allele hashes ...",
-              db_path
-            ))
+            w$update(html = loading_stage_html("Computing allele hashes ..."))
             hash_database(db_path)
 
-            w$update(html = loading_stage_html(
-              "Synchronizing isolate metadata ...",
-              db_path
-            ))
+            w$update(html = loading_stage_html("Synchronizing isolate metadata ..."))
             sync_metadata_table(db_path)
           })
           if (db_failed(synced)) {
@@ -708,7 +773,7 @@ server <- function(id) {
             return()
           }
 
-          w$update(html = loading_stage_html("Preparing workspace ...", db_path))
+          w$update(html = loading_stage_html("Preparing workspace ..."))
 
           # Both of the above write. Readers keyed on db_path() invalidate
           # anyway when it changes, but a reload of the *same* path (the landing
@@ -717,11 +782,7 @@ server <- function(id) {
           bump_all(db_rev)
 
           app_panels <- list(
-            fillable_panel(
-              "Database Browser",
-              value = "database_panel",
-              database$ui(ns("database"))
-            ),
+            database$ui(ns("database")),
             fillable_panel(
               "Analysis Dashboard",
               value = "analysis_dashboard_panel",
@@ -752,8 +813,7 @@ server <- function(id) {
               id = "tabs",
               nav = app_panels[[i]],
               target = targets[i],
-              position = "after",
-              select = i == 1L
+              position = "after"
             )
           }
 
@@ -809,6 +869,14 @@ server <- function(id) {
             pretty = TRUE,
             auto_unbox = TRUE
           )
+          remember_open_db(db_path)
+
+          # A reopened database comes back on the tab it was left on.
+          start_tab <- "browse_entries"
+          if (!is.null(reopen)) {
+            start_tab <- reopen$tab %||% start_tab
+            report_reopen(TRUE)
+          }
 
           # Tell the modules their UI is (back) in the page, so each can re-apply
           # the DOM state it drives from the server (see ui_mounted's definition).
@@ -820,11 +888,17 @@ server <- function(id) {
           # would target elements that do not exist yet. A later() bump lands in the
           # next flush, hence a separate batch, which the client processes only
           # after this one's insertion has finished.
+          #
+          # The start tab (Browse Entries, or a reopened database's last tab) is
+          # selected here too, for the same reason: Browse Entries sits in the
+          # Database Browser menu, and nav_insert(select = TRUE) on a menu would
+          # try to show every link in it, the menu's own toggle included. One
+          # call, so a restored tab cannot be overridden by a second selection.
           later::later(function() {
-            shiny::withReactiveDomain(
-              session,
+            shiny::withReactiveDomain(session, {
+              nav_select(id = "tabs", selected = start_tab)
               ui_mounted(shiny::isolate(ui_mounted()) + 1L)
-            )
+            })
           })
 
           # The overlay has already been visible for the duration of the work
@@ -940,19 +1014,14 @@ server <- function(id) {
         }
       )
 
-      # Step 1 (this flush): bring the Database Browser to the front - both the
-      # top-level tab and, inside it, the Database module's own Browse Entries
-      # sub-panel. Both matter: the reload can be triggered from anywhere, and
-      # the overlay in Step 2 covers an element that lives inside Browse
-      # Entries. Triggered from Typing that panel happens to be frontmost
-      # already; triggered from the Import panel it is not, and covering a
+      # Step 1 (this flush): bring the Database Browser's Browse Entries tab to
+      # the front. The reload can be triggered from anywhere, and the overlay in
+      # Step 2 covers an element that lives inside Browse Entries: covering a
       # display:none tab-pane paints nothing.
       #
-      # Both selections are input messages, so they leave R together at the end
-      # of this flush - i.e. before the deferred Step 2 sends the overlay - and
-      # the client applies them in that order.
-      nav_select(id = "tabs", selected = "database_panel")
-      show_browse(show_browse() + 1L)
+      # The selection is an input message, so it leaves R at the end of this
+      # flush - i.e. before the deferred Step 2 sends the overlay.
+      nav_select(id = "tabs", selected = "browse_entries")
 
       # The overlay reuses the Database Browser's own waiter style. main.R's
       # ns("database-browse_entries-module-container") resolves to the same DOM

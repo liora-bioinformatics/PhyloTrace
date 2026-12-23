@@ -32,8 +32,16 @@ box::use(
 # connect before concluding the window was closed and stopping the app. A
 # restart reloads the page; a page whose connection dropped (the machine slept,
 # PB-86) reloads itself (app/js/reconnect.js). Counted in awake seconds: see
-# wait_for_session().
+# wait_for_session(). The desktop launcher sets a longer wait through
+# PHYLOTRACE_RESTART_TIMEOUT: it stops R itself when its window closes, so there
+# the countdown is only a backstop, and a machine that dozes off again while
+# waking must not run it out.
 RESTART_TIMEOUT_S <- 30
+
+restart_timeout <- function() {
+  set <- suppressWarnings(as.numeric(Sys.getenv("PHYLOTRACE_RESTART_TIMEOUT")))
+  if (is.na(set) || set <= 0) RESTART_TIMEOUT_S else set
+}
 
 .state <- new.env(parent = emptyenv())
 .state$active <- 0L
@@ -42,6 +50,10 @@ RESTART_TIMEOUT_S <- 30
 .state$epoch <- 0L
 .state$notice <- NULL
 .state$tab <- NULL
+# The database the app has open and the tab it shows, kept for a session that
+# ends without the user closing the database (PB-88): see remember_open_db().
+.state$open_db <- NULL
+.state$open_tab <- NULL
 
 #' Restart the Shiny Session
 #'
@@ -60,6 +72,10 @@ RESTART_TIMEOUT_S <- 30
 restart_session <- function(notice = NULL, tab = NULL) {
   .state$notice <- notice
   .state$tab <- tab
+  # Every deliberate way off a database ends here (closing it, a failed load,
+  # the file vanishing, leaving a damaged one), so it is never reopened against
+  # the user's will.
+  forget_open_db()
   runjs(
     "try {
        sessionStorage.setItem(
@@ -97,10 +113,66 @@ take_start_tab <- function() {
   tab
 }
 
+#' Remember the Open Database
+#'
+#' Called when a database has finished loading. A session can end without the
+#' user closing the database - standby drops the page's connection (PB-86) -
+#' and the page then reloads into a new session. The path kept here lets that
+#' session open the same database again (PB-88). Closing the database on
+#' purpose always goes through [restart_session()], which forgets it.
+#'
+#' @param path Path of the loaded database.
+#' @return Called for its side effect.
+#' @export
+remember_open_db <- function(path) {
+  .state$open_db <- path
+  .state$open_tab <- NULL
+  invisible(NULL)
+}
+
+#' Remember the Tab Shown With the Open Database
+#'
+#' A plain copy of the navbar selection, kept so a reopened database comes back
+#' on the same tab; reactives cannot be read once the session has ended.
+#'
+#' @param tab Character value of the selected navbar tab.
+#' @return Called for its side effect.
+#' @export
+remember_open_tab <- function(tab) {
+  .state$open_tab <- tab
+  invisible(NULL)
+}
+
+forget_open_db <- function() {
+  .state$open_db <- NULL
+  .state$open_tab <- NULL
+}
+
+#' Take the Database a Dropped Session Had Open
+#'
+#' Called once at the start of a session, after `begin_session()`. Hands the
+#' database over only to a session that is the only one live: a second window
+#' opened next to the first must not open it as well. A file that is no longer
+#' there is not handed over.
+#'
+#' @return `list(path, tab)`, or NULL; cleared on read.
+#' @export
+take_open_db <- function() {
+  if (.state$active > 1L || is.null(.state$open_db)) {
+    return(NULL)
+  }
+  open <- list(path = .state$open_db, tab = .state$open_tab)
+  forget_open_db()
+  if (!file.exists(open$path)) {
+    return(NULL)
+  }
+  open
+}
+
 #' Deregister a Session
 #'
 #' Called from `session$onSessionEnded()`. When the last session ends the app
-#' keeps running for `RESTART_TIMEOUT_S` and stops only if no page connects in
+#' keeps running for `restart_timeout()` seconds and stops only if no page connects in
 #' that time. A restart reloads the page, and a page whose connection dropped
 #' while the machine slept reloads itself on waking (PB-86); both open a new
 #' session within the grace period. A closed window never does. Counting live
@@ -121,7 +193,7 @@ end_session <- function(stop = stopApp, schedule = later) {
   # closure from the session would keep the old session reachable through its
   # enclosing environment, and the collection would free nothing.
   schedule(purge_process_state, delay = 0)
-  wait_for_session(RESTART_TIMEOUT_S, .state$epoch, stop, schedule)
+  wait_for_session(restart_timeout(), .state$epoch, stop, schedule)
   invisible(NULL)
 }
 

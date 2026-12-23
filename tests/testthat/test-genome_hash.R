@@ -16,8 +16,12 @@ box::use(
     genome_digest,
     genome_digests,
     genome_hash_map,
+    hash_genomes_to,
+    read_genome_check,
     resolve_hash_workers,
     sha512t24u,
+    start_genome_check,
+    stop_genome_check,
     store_genome_hash
   ],
   app / logic / database_functions[remove_isolates],
@@ -252,6 +256,50 @@ test_that("genome_digests matches the serial path whatever the worker count", {
     vapply(files[1:2], function(f) genome_digest(f)$genome_digest, character(1),
       USE.NAMES = FALSE)
   )
+})
+
+test_that("the background check's file reproduces genome_digests", {
+  dir <- local_tempdir()
+  files <- c(
+    fasta(dir, "A.fa", c(">c1", C1, ">c2", C2)),
+    file.path(dir, "gone.fa"),
+    fasta(dir, "B.fa", c(">c1", C2))
+  )
+  out <- file.path(dir, "out.tsv")
+  hash_genomes_to(files, out, workers = 1L)
+
+  expected <- genome_digests(files, with_file_sha256 = FALSE)
+  expect_identical(read_genome_check(out), expected)
+  # Only the digests after `from` come back.
+  expect_identical(read_genome_check(out, from = 2L), expected[3])
+  expect_identical(read_genome_check(out, from = 3L), list())
+
+  # A line the worker is still writing is left for the next read.
+  cat("abc\t1", file = out, append = TRUE)
+  expect_identical(read_genome_check(out), expected)
+
+  expect_identical(read_genome_check(file.path(dir, "not-yet.tsv")), list())
+  hash_genomes_to(character(0), out, workers = 1L)
+  expect_identical(read_genome_check(out), list())
+})
+
+test_that("start_genome_check hashes in a background R process", {
+  dir <- local_tempdir()
+  files <- c(
+    fasta(dir, "A.fa", c(">c1", C1, ">c2", C2)),
+    file.path(dir, "gone.fa")
+  )
+  job <- start_genome_check(files)
+  job$proc$wait(60000)
+
+  expect_identical(job$proc$get_exit_status(), 0L)
+  expect_identical(
+    read_genome_check(job$out),
+    genome_digests(files, with_file_sha256 = FALSE)
+  )
+  stop_genome_check(job)
+  expect_false(any(file.exists(c(job$files, job$out, job$stderr))))
+  expect_identical(stop_genome_check(NULL), character(0))
 })
 
 test_that("resolve_hash_workers leaves headroom and never over-forks", {

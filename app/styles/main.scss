@@ -212,6 +212,27 @@ html:has(.pt-splash) {
     --bs-btn-disabled-opacity: 0.3;
 }
 
+// Press feedback: a held button sinks by a pixel, so a click shows it landed
+// the instant it does, before the server answers. Bootstrap's colour
+// transitions are restated with the shift added. The shift uses `translate`,
+// not `transform`, so it composes with buttons that position themselves by
+// transform (the typing page's centred follow pill) instead of replacing it.
+// Not under reduced motion, where Bootstrap drops its own transitions too.
+@media (prefers-reduced-motion: no-preference) {
+    .btn {
+        transition:
+            color 0.15s ease-in-out,
+            background-color 0.15s ease-in-out,
+            border-color 0.15s ease-in-out,
+            box-shadow 0.15s ease-in-out,
+            translate 0.1s ease-out;
+    }
+
+    .btn:not(:disabled, .disabled):active {
+        translate: 0 1px;
+    }
+}
+
 // shinyjs disables a downloadButton (an <a>) with a bare `disabled` attribute,
 // which Bootstrap only styles and blocks on real <button>s.
 a.btn[disabled] {
@@ -234,6 +255,7 @@ a.btn[disabled] {
     line-height: 1;
     color: inherit;
     opacity: 0.75;
+    transition: opacity 0.15s ease;
 }
 
 .tooltip-bttn .btn:hover {
@@ -289,6 +311,10 @@ a.btn[disabled] {
     min-width: 22px;
     min-height: 22px;
     margin: -6px -4px -6px -2px;
+    transition:
+        opacity 0.12s ease,
+        color 0.12s ease,
+        background-color 0.12s ease;
 }
 
 .viz-tab-close:hover {
@@ -1540,6 +1566,14 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     color: var(--dark);
 }
 
+// While the stage's own overlay is up (from Generate until the plot has
+// painted), the plot output under it is recalculating too, and Shiny's busy
+// spinner on it would show through the veil as a second spinner. Later
+// updates from the plot's inputs put up no overlay and keep that spinner.
+[data-shiny-busy-spinners] .is-loading .recalculating::after {
+    display: none;
+}
+
 // Shared dark-accent spinner treatment for all three visualization modules'
 // loading overlays (MST/Tree's .viz-loading and Map's geocoding waiter).
 .viz-spinner-dark {
@@ -1727,7 +1761,8 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     opacity: 0.3;
 }
 
-.accordion .accordion-button:not(.collapsed):focus {
+// Mouse focus only: keyboard focus keeps Bootstrap's ring.
+.accordion .accordion-button:not(.collapsed):focus:not(:focus-visible) {
     box-shadow: unset !important;
 }
 
@@ -1758,6 +1793,13 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     border-radius: var(--bs-border-radius, 0.375rem);
     background-color: var(--bs-tertiary-bg);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    transition: box-shadow 0.18s ease;
+}
+
+// The thumbnail reopens its plot: it answers the pointer like the plot type
+// tiles do (.viz-type-tile-preview).
+.ad-plot-box:has(.ad-plot-thumb-wrap:hover) {
+    box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.18);
 }
 
 [data-bs-theme="dark"] {
@@ -1821,6 +1863,11 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     width: 100%;
     height: 100%;
     object-fit: cover;
+    transition: transform 0.3s ease;
+}
+
+.ad-plot-thumb-wrap:hover .ad-plot-thumb {
+    transform: scale(1.03);
 }
 
 // A plain div, not the img the rule above was written for: it has to centre
@@ -1901,7 +1948,7 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     height: 47px;
 }
 
-.accordion-button:focus {
+.accordion-button:focus:not(:focus-visible) {
     box-shadow: none !important;
 }
 
@@ -2656,27 +2703,6 @@ $session-new-tint: 20%;
     }
 }
 
-// A sidebar control pinned below the menu, at the very bottom (Database
-// Browser's integrity check). The sidebar content is a flex column; filling
-// the sidebar's height lets margin-top: auto push the control down.
-.sidebar:has(.sidebar-bottom)>.sidebar-content {
-    min-height: 100%;
-}
-
-.sidebar-bottom {
-    margin-top: auto;
-}
-
-.db-menu-item {
-    text-align: left;
-    padding-left: 1rem;
-    border-radius: 2rem;
-    // Bootstrap fades text and background in opposite directions, so a button
-    // losing `active` passes through grey-on-grey and its label briefly
-    // vanishes. Colours switch instantly; only the focus ring still animates.
-    transition: box-shadow 0.15s ease-in-out;
-}
-
 // Import / Export panels. Unlike Browse Entries these hold flowing content
 // rather than a DataTable, so they scroll rather than clip.
 .db-transfer-body {
@@ -3318,12 +3344,6 @@ td {
     padding-top: 0;
 }
 
-#app-database-menu_custom_fields {
-    .action-label {
-        white-space: nowrap;
-    }
-}
-
 .isolate-selection-table .datatables .dataTables_wrapper div.dataTables_info {
     align-content: center;
 }
@@ -3593,18 +3613,6 @@ table.dataTable thead>tr>th.sorting {
     animation: progress-shimmer 2s linear infinite;
 }
 
-.db-menu-item.active {
-    color: var(--bs-btn-hover-color);
-    background-color: var(--bs-btn-hover-bg);
-    border-color: var(--bs-btn-hover-border-color);
-}
-
-.sidebar-menu {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-}
-
 #app-interface {
     width: 100%;
     height: 100%;
@@ -3613,8 +3621,7 @@ table.dataTable thead>tr>th.sorting {
     gap: var(--bslib-spacer, 1rem);
 }
 
-#scheme-load,
-#db-load {
+#scheme-load {
     font-size: 2em;
     font-family: monospace;
 }
@@ -5669,9 +5676,27 @@ html .shiny-bound-output[id^="app-typing-"] {
     gap: 2rem;
 }
 
-.tab-pane[data-value="database_panel"] .sidebar-menu {
-    min-width: max-content;
-    width: 100%;
+// Database loading overlay (main.R): the start screen's database card above
+// the spinner and the stage title.
+.db-load-stage {
+    align-items: center;
+    gap: 1.5rem;
+
+    h5 {
+        margin: 0;
+    }
+}
+
+.db-load-card {
+    width: min(28rem, calc(100vw - 2rem));
+    margin-bottom: 0.5rem;
+    color: var(--bs-body-color);
+    text-align: left;
+
+    .landing-db_thumb {
+        width: 4.5rem;
+        height: 4.5rem;
+    }
 }
 
 .tab-pane[data-value="custom_fields"],
@@ -5723,8 +5748,10 @@ html .shiny-bound-output[id^="app-typing-"] {
     }
 }
 
-.tab-pane[data-value="database_panel"] .bslib-sidebar-layout>.main {
-    padding: 0;
+// Database Browser tabs (app/view/database.R) run edge to edge; bslib would
+// pad a fillable tab whose only child is not a sidebar layout.
+.tab-pane:has(> .db-section) {
+    padding: 0 !important;
 }
 
 .tab-pane[data-value="visualization_panel"] {
@@ -6210,10 +6237,6 @@ html .shiny-bound-output[id^="app-typing-"] {
 .navbar-typing-indicator {
     color: var(--bs-warning);
     font-size: 1.1em;
-}
-
-.db-menu-item .action-icon {
-    margin-right: 1rem;
 }
 
 .btn-attention {
@@ -7280,6 +7303,11 @@ table.dataTable thead>tr>th.sorting {
         margin: 2rem 0 0.6rem;
         padding-bottom: 0.3rem;
         border-bottom: 1px solid var(--bs-border-color);
+
+        .overview-hint {
+            margin-left: 0.4rem;
+            font-size: 0.9rem;
+        }
     }
 
     h3 {
@@ -7588,6 +7616,17 @@ table.dataTable.overview-table thead>tr>th,
     }
 }
 
+// Logo and name in the browser version's navbar (main.R), on one line.
+#navbar-title {
+    display: flex;
+    align-items: center;
+
+    img {
+        height: 2em;
+        margin-right: 5px;
+    }
+}
+
 // Navbar utilities ------------------------------------------------------------
 // Version, About, theme and power share one nav item (see main.R): an inline
 // cluster on the expanded navbar, a row of its own in the collapsed menu.
@@ -7634,6 +7673,99 @@ table.dataTable.overview-table thead>tr>th,
     .navbar-db-item {
         margin-left: auto;
     }
+}
+
+// The Database Browser menu (app/view/database.R) on the expanded navbar: a
+// floating card that fades in below the navbar's bottom border, on hover (with a
+// mouse) as well as on click. After a pick (.pt-menu-picked,
+// app/js/navbar-menu.js) it stays shut until the pointer leaves, so it does not
+// cover the tab that was just opened.
+@media (min-width: 992px) {
+    // Positioned against the navbar, not the toggle, so it clears the border.
+    .navbar .nav-item.dropdown {
+        position: static;
+    }
+
+    .navbar .dropdown>.dropdown-menu {
+        --bs-dropdown-link-active-bg: rgba(var(--bs-primary-rgb), 0.12);
+        --bs-dropdown-link-active-color: var(--bs-emphasis-color);
+        top: calc(100% + 7px);
+        left: auto;
+        display: block;
+        min-width: 13rem;
+        margin: 0;
+        padding: 6px;
+        border: 1px solid var(--bs-border-color-translucent);
+        border-radius: 12px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
+        font-size: 0.925rem;
+        visibility: hidden;
+        opacity: 0;
+        transform: translateY(-6px);
+        // Closes after a moment, so crossing the gap to it does not lose it.
+        transition: opacity 0.14s ease 0.15s, transform 0.14s ease 0.15s, visibility 0s 0.29s;
+
+        // Bridges the gap to the toggle, so moving the pointer down onto the
+        // menu does not close it.
+        &::before {
+            content: "";
+            position: absolute;
+            inset: -18px 0 100%;
+        }
+
+        .dropdown-item {
+            padding: 0.45rem 0.75rem;
+            border-radius: 7px;
+            transition: background-color 0.12s ease;
+
+            &.active {
+                font-weight: 600;
+            }
+        }
+    }
+
+    // A pick closes it without that wait.
+    .navbar .dropdown.pt-menu-picked>.dropdown-menu {
+        transition-delay: 0s, 0s, 0.14s;
+    }
+
+    // Visible at once, not at the end of the fade: Bootstrap's arrow keys only
+    // reach items that are visible.
+    @mixin menu-open {
+        visibility: visible;
+        opacity: 1;
+        transform: none;
+        transition: opacity 0.16s ease-out, transform 0.16s ease-out, visibility 0s;
+    }
+
+    .navbar .dropdown>.dropdown-menu.show {
+        @include menu-open;
+    }
+
+    @media (hover: hover) {
+        .navbar .dropdown:not(.pt-menu-picked):hover>.dropdown-menu {
+            @include menu-open;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .navbar .dropdown>.dropdown-menu {
+            transform: none;
+            transition: none !important;
+        }
+    }
+}
+
+// A thin chevron instead of Bootstrap's solid triangle.
+.navbar .dropdown-toggle::after {
+    width: 0.4em;
+    height: 0.4em;
+    margin-left: 0.5em;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    vertical-align: 0.2em;
+    transform: rotate(45deg);
+    opacity: 0.7;
 }
 
 // Collapsed menu (below Bootstrap's lg breakpoint, where bslib collapses the
@@ -8001,6 +8133,14 @@ table.dataTable.overview-table thead>tr>th,
     padding-block: 0.8rem;
     font-size: 1.05rem;
     font-weight: 600;
+
+    >:last-child {
+        transition: transform 0.18s ease;
+    }
+
+    &:not(:disabled):hover>:last-child {
+        transform: translateX(3px);
+    }
 }
 
 // Shown by app/js/delayed-busy.js only once a card update runs past a short
@@ -8115,6 +8255,14 @@ table.dataTable.overview-table thead>tr>th,
 @media (prefers-reduced-motion: reduce) {
     .landing-db_body>* {
         animation: none;
+    }
+
+    .landing-db_load>:last-child,
+    .ad-plot-box,
+    .ad-plot-thumb,
+    .viz-tab-close,
+    .tooltip-bttn .btn {
+        transition: none;
     }
 }
 
@@ -8418,7 +8566,8 @@ table.dataTable.overview-table thead>tr>th,
 .bslib-page-dashboard .navbar {
     border-top: 1px solid var(--bs-emphasis-color);
     border-bottom: 1px solid var(--bs-emphasis-color);
-    z-index: 999;
+    // Above a sidebar's collapse arrow (1000), which the menu opens over.
+    z-index: 1001;
 }
 
 .bslib-sidebar-layout>.sidebar {

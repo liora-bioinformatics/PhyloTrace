@@ -167,7 +167,6 @@ ui <- function(id) {
         border = FALSE,
         sidebar = sidebar(
           id = ns("controls_sidebar"),
-          position = "right",
           width = 350,
           open = TRUE,
           fillable = TRUE,

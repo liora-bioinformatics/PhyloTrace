@@ -12,37 +12,9 @@ box::use(
     value_box_theme
   ],
   jsonlite[toJSON],
-  shiny[actionButton, div, icon, p, tagList],
+  shiny[div, icon, p, tagList],
   shinyjs[runjs],
 )
-
-#' Build a Vertical Sidebar Menu of Action Buttons
-#'
-#' Turns a menu definition into the clickable button list used in module
-#' sidebars (e.g. the Database menu). Each button id is `menu_<value>`,
-#' namespaced through `ns`, so the calling module observes
-#' `input[["menu_<value>"]]`. The first entry is marked `active` so the default
-#' panel is highlighted on load.
-#'
-#' @param ns Namespace function of the calling module (`session$ns` or `NS(id)`).
-#' @param items List of menu entries, each a list with at least `value` (button
-#'   id suffix / panel id) and `label` (visible text).
-#' @return A `div.sidebar-menu` containing one action button per entry.
-#' @export
-sidebar_menu <- function(ns, items) {
-  div(
-    class = "sidebar-menu",
-    lapply(seq_along(items), function(i) {
-      item <- items[[i]]
-      actionButton(
-        ns(paste0("menu_", item$value)),
-        label = item$label,
-        icon = icon("caret-right"),
-        class = paste("db-menu-item", if (i == 1L) "active")
-      )
-    })
-  )
-}
 
 #' Create Titled Container Card
 #'

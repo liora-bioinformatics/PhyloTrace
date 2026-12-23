@@ -83,7 +83,8 @@ db_folder <- function(path) {
   )
 }
 
-# Card content for a database that can be loaded.
+# Card content for a database that can be loaded. `label = NULL` leaves out
+# the kicker, for the loading overlay, which says what it is doing itself.
 db_entry <- function(label, path) {
   meta <- file.info(path)
   info <- describe_db(path)
@@ -91,7 +92,7 @@ db_entry <- function(label, path) {
 
   shiny$div(
     class = "landing-db_entry",
-    shiny$div(class = "landing-db_kicker", label),
+    if (!is.null(label)) shiny$div(class = "landing-db_kicker", label),
     shiny$div(
       class = "landing-db_title",
       if (!is.na(image)) {
@@ -186,6 +187,23 @@ db_entry_empty <- function() {
       "species and typing scheme."
     )
   )
+}
+
+#' Database Card for the Loading Overlay
+#'
+#' The start screen's summary of a database (species picture, name, scheme,
+#' isolates, size), for the overlay main.R shows while that database loads, so
+#' the wait names what is being opened. A database it cannot read still gets
+#' its name and folder: [describe_db()] leaves out what it cannot find.
+#'
+#' @param path Path of the database being loaded.
+#' @return A tag, or `NULL` without a path.
+#' @export
+loading_card <- function(path) {
+  if (!length(path) || is.na(path)) {
+    return(NULL)
+  }
+  shiny$div(class = "landing-db db-load-card", db_entry(NULL, path))
 }
 
 #' @export
@@ -460,6 +478,9 @@ server <- function(
     list(
       create_scheme = shiny$reactive(input$create_new_db),
       loading_started = shiny$reactive(loading_started()),
+      # The database a load was just requested for, already known when
+      # loading_started() fires, unlike db_path().
+      selected_db = shiny$reactive(db_location()[2]),
       load_database = shiny$reactive(load_trigger()),
       db_path = shiny$reactive(
         if (is.null(load_trigger())) NULL else db_location()[2]

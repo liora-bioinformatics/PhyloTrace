@@ -8,6 +8,7 @@ import "./dt-filter-scope";
 import "./dt-grid-patch";
 import "./dt-visibility-resync";
 import "./file-browser";
+import "./navbar-menu";
 import "./plot-reveal";
 import "./reconnect";
 import "./report-issue";

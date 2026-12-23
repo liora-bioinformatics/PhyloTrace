@@ -16,6 +16,8 @@ fresh_state <- function() {
   state$epoch <- 0L
   state$notice <- NULL
   state$tab <- NULL
+  state$open_db <- NULL
+  state$open_tab <- NULL
 }
 
 # A stand-in for later::later() that queues instead of scheduling; run_due()
@@ -74,6 +76,26 @@ test_that("a page that reconnects in time keeps the app running", {
   tick(rec, impl$RESTART_TIMEOUT_S + 1)
   expect_false(stopped)
   expect_identical(length(rec$calls()), 0L)
+})
+
+test_that("the launcher can lengthen the grace period, nonsense is ignored", {
+  fresh_state()
+  stopped <- FALSE
+  rec <- recorder()
+  withr::local_envvar(PHYLOTRACE_RESTART_TIMEOUT = "40")
+  session_restart$begin_session()
+  session_restart$end_session(
+    stop = function() stopped <<- TRUE,
+    schedule = rec$schedule
+  )
+  tick(rec, 39)
+  expect_false(stopped)
+  tick(rec, 1)
+  expect_true(stopped)
+  for (bad in c("", "abc", "-1")) {
+    withr::local_envvar(PHYLOTRACE_RESTART_TIMEOUT = bad)
+    expect_identical(impl$restart_timeout(), impl$RESTART_TIMEOUT_S)
+  }
 })
 
 test_that("the new session starting first never starts a countdown", {
@@ -144,6 +166,70 @@ test_that("the tab a restart asks for is handed to the next session only", {
   state$tab <- "db_wizard_panel"
   expect_identical(session_restart$take_start_tab(), "db_wizard_panel")
   expect_null(session_restart$take_start_tab())
+})
+
+test_that("a dropped session's database is handed to the next session once", {
+  fresh_state()
+  db <- tempfile(fileext = ".db")
+  file.create(db)
+  on.exit(unlink(db))
+  session_restart$begin_session()
+  session_restart$remember_open_db(db)
+  session_restart$remember_open_tab("visualization_panel")
+  # Standby: the old session ends, the reloaded page opens the next one.
+  session_restart$end_session(stop = function() NULL, schedule = function(...) NULL)
+  session_restart$begin_session()
+  expect_identical(
+    session_restart$take_open_db(),
+    list(path = db, tab = "visualization_panel")
+  )
+  expect_null(session_restart$take_open_db())
+})
+
+test_that("a database closed on purpose is never reopened", {
+  # Every deliberate exit goes through restart_session(): closing the database,
+  # a failed load, the file vanishing, leaving a damaged database.
+  fresh_state()
+  db <- tempfile(fileext = ".db")
+  file.create(db)
+  on.exit(unlink(db))
+  session_restart$begin_session()
+  session_restart$remember_open_db(db)
+  shiny::withReactiveDomain(
+    shiny::MockShinySession$new(),
+    session_restart$restart_session()
+  )
+  session_restart$end_session(stop = function() NULL, schedule = function(...) NULL)
+  session_restart$begin_session()
+  expect_null(session_restart$take_open_db())
+})
+
+test_that("a database file that is gone is not handed over", {
+  fresh_state()
+  session_restart$begin_session()
+  session_restart$remember_open_db(tempfile(fileext = ".db"))
+  expect_null(session_restart$take_open_db())
+  expect_null(state$open_db)
+})
+
+test_that("a second window does not open the database of the first", {
+  fresh_state()
+  db <- tempfile(fileext = ".db")
+  file.create(db)
+  on.exit(unlink(db))
+  session_restart$begin_session()
+  session_restart$remember_open_db(db)
+  session_restart$begin_session()
+  expect_null(session_restart$take_open_db())
+  # Still there for the first window, should its connection drop.
+  expect_identical(state$open_db, db)
+})
+
+test_that("loading a database starts without a remembered tab", {
+  fresh_state()
+  session_restart$remember_open_tab("typing_panel")
+  session_restart$remember_open_db("a.db")
+  expect_null(state$open_tab)
 })
 
 test_that("purging empties the MST layout cache", {
