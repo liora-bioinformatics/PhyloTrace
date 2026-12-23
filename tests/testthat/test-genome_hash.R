@@ -325,6 +325,19 @@ test_that("a check split over several processes keeps the file order", {
   expect_false(any(file.exists(c(job$files, job$out, job$stderr))))
 })
 
+test_that("a check is over once one of its processes has failed", {
+  dir <- local_tempdir()
+  files <- vapply(1:2, function(i) {
+    fasta(dir, paste0(i, ".fa"), c(">c1", C1))
+  }, character(1))
+  job <- start_genome_check(files, processes = 2L)
+  expect_true(genome_check_alive(job))
+  job$procs[[2]]$kill()
+  job$procs[[2]]$wait(5000)
+  expect_false(genome_check_alive(job))
+  stop_genome_check(job)
+})
+
 test_that("only a check without fork() is split over processes", {
   env <- environment(start_genome_check)
   fork_state <- env$.fork_state

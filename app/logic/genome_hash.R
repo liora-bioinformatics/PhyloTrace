@@ -663,13 +663,22 @@ start_genome_check <- function(
   job
 }
 
-#' Whether Any Process of a Background Genome Check Is Still Running
+#' Whether a Background Genome Check Is Still Under Way
+#'
+#' Over as soon as one process has failed, too: `read_genome_check()` cannot get
+#' past the files that process leaves out, so the others would run for nothing.
 #'
 #' @param job From `start_genome_check()`.
 #' @return `TRUE` or `FALSE`.
 #' @export
 genome_check_alive <- function(job) {
-  any(vapply(job$procs, function(p) p$is_alive(), logical(1)))
+  alive <- vapply(job$procs, function(p) p$is_alive(), logical(1))
+  failed <- vapply(
+    job$procs[!alive],
+    function(p) !identical(p$get_exit_status(), 0L),
+    logical(1)
+  )
+  any(alive) && !any(failed)
 }
 
 .start_hashing <- function(files, out, stderr) {

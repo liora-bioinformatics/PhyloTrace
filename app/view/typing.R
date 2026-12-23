@@ -3084,7 +3084,7 @@ server <- function(
         return(NULL)
       }
 
-      # Read before the output: once every process has exited, all they wrote
+      # Read before the output: once the check is over, all its processes wrote
       # is in their files, so lines still missing mean one of them failed.
       alive <- genome_check_alive(chk$job)
       digests <- read_genome_check(chk$job$out, from = chk$i)
