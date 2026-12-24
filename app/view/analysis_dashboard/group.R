@@ -54,17 +54,9 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_export[export_analysis],
   app / logic / db_store,
-  jsonlite[fromJSON],
+  app / logic / overview_ui[copies_note],
   rlang[`%||%`],
 )
-
-# A stored isolate JSON array as a character vector, or NULL when unset.
-.parse_selection <- function(raw) {
-  if (is.null(raw) || length(raw) != 1 || is.na(raw)) {
-    return(NULL)
-  }
-  as.character(fromJSON(raw))
-}
 
 #' @export
 ui <- function(id) {
@@ -133,7 +125,7 @@ server <- function(
       restriction <- if (is.null(row)) {
         NULL
       } else {
-        .parse_selection(row$isolate_selection)
+        analysis_store$parse_selection(row$isolate_selection)
       }
       if (is.null(restriction)) {
         store$isolates()
@@ -154,7 +146,7 @@ server <- function(
       recorded <- if (is.null(row)) {
         NULL
       } else {
-        .parse_selection(row$isolate_universe)
+        analysis_store$parse_selection(row$isolate_universe)
       }
       if (is.null(recorded)) {
         return(NULL)
@@ -216,6 +208,7 @@ server <- function(
           if (is.null(row)) "this analysis" else row$name,
           "' and all its saved plots and notes? This cannot be undone."
         ),
+        copies_note(db_path()),
         footer = list(
           actionButton(
             ns("confirm_delete_group"),
@@ -408,7 +401,7 @@ server <- function(
         })
         list(
           n = res$n_isolates,
-          missing = length(wanted) - length(here),
+          missing = length(setdiff(wanted, c(here, analysis_store$REMOVED))),
           staged = any(vapply(
             saved,
             function(p) length(parse_record(p$data_json)$staged) > 0L,
@@ -432,9 +425,10 @@ server <- function(
       left_out <- c(
         if (out$missing > 0L) {
           sprintf(
-            "%d isolate%s no longer in the database",
+            "%d isolate%s no longer in the database (the exported Analysis still names %s)",
             out$missing,
-            if (out$missing == 1L) "" else "s"
+            if (out$missing == 1L) "" else "s",
+            if (out$missing == 1L) "it" else "them"
           )
         },
         if (out$staged) "imported typing results"
@@ -488,7 +482,7 @@ server <- function(
               {
                 raw <- row$isolate_selection
                 if (!is.null(raw) && length(raw) == 1 && !is.na(raw)) {
-                  n <- length(fromJSON(raw))
+                  n <- length(analysis_store$parse_selection(raw))
                   span(
                     class = "ad-static-badge",
                     icon("lock"),

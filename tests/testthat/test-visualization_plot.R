@@ -3,6 +3,7 @@ box::use(
   testthat[
     expect_false,
     expect_identical,
+    expect_match,
     expect_null,
     expect_setequal,
     expect_true,
@@ -87,6 +88,24 @@ test_that("removing isolates does not change what the plot draws from", {
     session$flushReact()
 
     expect_identical(isolate(viz_metadata_selected()$isolate), c("A", "B", "C"))
+  }))
+})
+
+test_that("a plot of removed isolates is not saved", {
+  with_tab(c("A", "B", "C"), quote({
+    session$setInputs(generate = 1)
+    session$flushReact()
+    pool_is(c("A", "B"))
+    session$flushReact()
+
+    said <- done <- NULL
+    assign(
+      "showNotification", function(ui, ...) said <<- c(said, ui),
+      envir = environment(perform_save)
+    )
+    isolate(perform_save("analysis:1", function(ok) done <<- ok))
+    expect_false(done)
+    expect_match(said, "Generate it again", all = FALSE)
   }))
 })
 

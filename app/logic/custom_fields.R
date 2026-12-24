@@ -14,7 +14,7 @@ box::use(
     dbListTables,
     dbRollback
   ],
-  jsonlite[fromJSON, toJSON],
+  jsonlite[parse_json, toJSON],
   rlang[`%||%`],
 )
 
@@ -165,7 +165,8 @@ field_levels <- function(levels_json) {
     return(character(0))
   }
   out <- tryCatch(
-    as.character(fromJSON(levels_json)),
+    # Not fromJSON(), which opens text that is no JSON as a URL or file.
+    as.character(parse_json(levels_json, simplifyVector = TRUE)),
     error = function(e) character(0)
   )
   out[!is.na(out) & nzchar(out)]
@@ -396,7 +397,7 @@ create_custom_field <- function(
   log_event(
     "DB",
     "custom-field",
-    sprintf("created '%s' (type=%s)", name, type)
+    sprintf("created (type=%s)", type)
   )
 
   .last_id(con)

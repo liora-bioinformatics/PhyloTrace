@@ -71,7 +71,7 @@ test_that("a report holds metadata, screenshot and home-redacted logs", {
   meta <- fromJSON(file.path(out, "report.json"))
   expect_identical(meta$message, "boom")
   log <- readLines(file.path(out, "logs", "last_session.log"))
-  expect_identical(log[2], "opened ~/data/db.sqlite")
+  expect_identical(log[2], "opened db.sqlite")
 })
 
 test_that("an inquiry without logs or screenshot holds only report.json", {

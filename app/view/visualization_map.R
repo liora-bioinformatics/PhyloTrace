@@ -78,6 +78,7 @@ box::use(
     geocode_cache[
       clear_geocodes,
       build_place_strings,
+      can_store_consent,
       read_geocode_consent,
       read_geocodes,
       write_geocode_consent,
@@ -1472,7 +1473,7 @@ build_popup <- function(coords, fields) {
     return(NULL)
   }
   rows <- lapply(fields, function(f) {
-    paste0("<b>", field_label(f), ":</b> ", coords[[f]])
+    paste0("<b>", htmlEscape(field_label(f)), ":</b> ", htmlEscape(coords[[f]]))
   })
   Reduce(function(a, b) paste(a, b, sep = "<br>"), rows)
 }
@@ -1625,6 +1626,12 @@ marker_fill <- function(coords, o, full_coords = NULL) {
   )
 }
 
+# A legend's title: the user's own, or else `default`. Leaflet draws it as HTML,
+# and both can come out of a database (a saved plot's settings, a column name).
+legend_title <- function(o, default) {
+  htmlEscape(if (nzchar(o$legend_title)) o$legend_title else default)
+}
+
 # The Markers legend for the palette marker_fill() returned as `style`.
 marker_legend <- function(m, style, o) {
   if (is.null(style$layer) || !isTRUE(o$legend)) {
@@ -1636,7 +1643,7 @@ marker_legend <- function(m, style, o) {
     position = o$legend_pos,
     pal = style$pal_info$pal,
     values = style$pal_info$values,
-    title = if (nzchar(o$legend_title)) o$legend_title else style$layer$title,
+    title = legend_title(o, style$layer$title),
     # Swatches stay fully opaque so their colors read correctly; the
     # legend's background transparency (what map_legend_opacity actually
     # controls) is applied to the whole box in build_map() below.
@@ -1645,6 +1652,9 @@ marker_legend <- function(m, style, o) {
       leaflet$labelFormat(transform = function(x) {
         as.Date(x, origin = "1970-01-01")
       })
+    } else if (identical(style$pal_info$type, "Factor")) {
+      # Category names, which leaflet draws as HTML; numbers it draws as text.
+      leaflet$labelFormat(transform = htmlEscape)
     } else {
       leaflet$labelFormat(digits = o$legend_digits)
     }
@@ -2067,7 +2077,7 @@ heat_legend <- function(m, max, o) {
     position = o$legend_pos,
     pal = lpal,
     values = c(0, max),
-    title = if (nzchar(o$legend_title)) o$legend_title else "Isolate count",
+    title = legend_title(o, "Isolate count"),
     opacity = 1,
     labFormat = leaflet$labelFormat(digits = 0)
   )
@@ -2198,8 +2208,8 @@ build_charts <- function(m, coords, o, full_coords = NULL, zoom = NULL) {
       position = o$legend_pos,
       layerId = LEGEND_ID,
       colors = unname(cats$colors),
-      labels = cats$cats,
-      title = if (nzchar(o$legend_title)) o$legend_title else cats$layer$title,
+      labels = htmlEscape(cats$cats),
+      title = legend_title(o, cats$layer$title),
       opacity = 1
     )
   }
@@ -5238,8 +5248,9 @@ server <- function(
 
     # Runs before a Generate takes effect, with the metadata it would draw and
     # `proceed` to let it. When places would be sent online without the
-    # database's standing consent, the user is asked first: until they answer
-    # nothing is applied, blocked or drawn, and Cancel leaves it that way.
+    # user's standing consent for this database, the user is asked first: until
+    # they answer nothing is applied, blocked or drawn, and Cancel leaves it
+    # that way.
     before_generate <- function(meta, proceed) {
       go <- function(skip) {
         lookup_skip <<- skip
@@ -5262,7 +5273,7 @@ server <- function(
         offline_mappable_count(meta, db_path()),
         nrow(meta),
         settings,
-        can_store = !is.null(db_path())
+        can_store = !is.null(db_path()) && can_store_consent()
       ))
     }
 

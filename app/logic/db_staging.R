@@ -607,7 +607,7 @@ stage_profile_set <- function(
       log_event(
         "DB",
         "staged-import",
-        sprintf("'%s' (set_id=%s)", name, set_id)
+        sprintf("set_id=%s", set_id)
       )
       set_id
     },

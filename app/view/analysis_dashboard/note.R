@@ -38,6 +38,7 @@ box::use(
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / note_markdown[note_html],
+  app / logic / overview_ui[copies_note],
 )
 
 # A note longer than this opens in the wide dialog.
@@ -243,6 +244,7 @@ server <- function(
       showModal(modalDialog(
         title = "Delete Note",
         "Permanently delete this note? This cannot be undone.",
+        copies_note(db_path()),
         footer = tagList(
           actionButton(ns("cancel_delete"), "Cancel"),
           actionButton(ns("confirm_delete"), "Delete Note", class = "btn-danger")

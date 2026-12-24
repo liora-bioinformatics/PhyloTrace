@@ -209,7 +209,7 @@ test_that("remove_isolates copes with a database missing the optional tables", {
   path <- file.path(withr::local_tempdir(), "db.db")
   build_db(path, default_local(), metadata = meta_df(c("A", "B")))
 
-  expect_identical(remove_isolates(path, "A"), TRUE)
+  expect_true(remove_isolates(path, "A"))
   expect_identical(q1(path, "SELECT COUNT(DISTINCT souche) FROM mlst"), 2L)
 })
 
@@ -313,15 +313,13 @@ test_that("a failed remove_isolates raises and leaves every isolate in place", {
   dir <- local_tempdir()
   path <- full_db(dir)
   con <- DBI::dbConnect(RSQLite::SQLite(), path)
-  DBI::dbExecute(
-    con,
-    "CREATE TRIGGER no_del BEFORE DELETE ON metadata BEGIN SELECT RAISE(ABORT, 'boom'); END"
-  )
+  DBI::dbExecute(con, "ALTER TABLE metadata RENAME COLUMN isolate TO boom")
   DBI::dbDisconnect(con)
-  before <- isolate_footprint(path, "A")
+  calls <- function() q1(path, "SELECT COUNT(*) FROM mlst WHERE souche = 'A'")
+  before <- calls()
 
-  expect_error(remove_isolates(path, "A"), "boom")
-  expect_identical(isolate_footprint(path, "A"), before)
+  expect_error(remove_isolates(path, "A"), "isolate")
+  expect_identical(calls(), before)
 })
 
 test_that("remove_isolates handles multiple names and ignores unknown ones", {
@@ -348,18 +346,17 @@ test_that("remove_isolates is atomic: a mid-way failure leaves nothing removed",
   before <- isolate_footprint(path, "A")
 
   con <- DBI::dbConnect(RSQLite::SQLite(), path)
-  # A trigger that always raises turns the amr_summary delete - which runs after
-  # mlst and metadata - into a failure.
-  DBI::dbExecute(
-    con,
-    "CREATE TRIGGER boom BEFORE DELETE ON amr_summary
-     BEGIN SELECT RAISE(ABORT, 'boom'); END"
-  )
+  # Without its key column the amr_summary delete - which runs after mlst and
+  # metadata - fails.
+  DBI::dbExecute(con, "ALTER TABLE amr_summary RENAME COLUMN isolate TO boom")
   DBI::dbDisconnect(con)
 
-  expect_false(remove_isolates(path, "A"))
+  expect_error(remove_isolates(path, "A"))
 
   # Nothing removed, including from the tables visited before the failure.
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  DBI::dbExecute(con, "ALTER TABLE amr_summary RENAME COLUMN boom TO isolate")
+  DBI::dbDisconnect(con)
   expect_identical(isolate_footprint(path, "A"), before)
 })
 
@@ -680,13 +677,12 @@ test_that("save_metadata_table is atomic: a mid-way failure writes nothing", {
   before <- read_metadata_table(path)
 
   con <- DBI::dbConnect(RSQLite::SQLite(), path)
-  # Fires only on B's row, so A's UPDATE (first in the edits data frame) has
-  # already run by the time this aborts the transaction.
+  # B may not get the country A was given just before, so A's UPDATE (first in
+  # the edits data frame) has already run when B's aborts the transaction.
   DBI::dbExecute(
     con,
-    "CREATE TRIGGER boom BEFORE UPDATE ON metadata
-     WHEN NEW.isolate = 'B'
-     BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    "CREATE UNIQUE INDEX one_france ON metadata (geo_loc_name_country)
+      WHERE geo_loc_name_country = 'France'"
   )
   DBI::dbDisconnect(con)
 
@@ -694,7 +690,7 @@ test_that("save_metadata_table is atomic: a mid-way failure writes nothing", {
     path,
     rbind(
       cell_edit("A", "geo_loc_name_country", "France"),
-      cell_edit("B", "geo_loc_name_country", "Spain")
+      cell_edit("B", "geo_loc_name_country", "France")
     )
   )
 

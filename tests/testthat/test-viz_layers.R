@@ -114,7 +114,7 @@ test_that("layer_cards puts the layer id in each button's value", {
   )
   expect_match(html, "mod-edit", fixed = TRUE)
   expect_match(html, "mod-del", fixed = TRUE)
-  expect_match(html, "&#39;L1&#39;", fixed = TRUE)
+  expect_match(html, "&quot;L1&quot;", fixed = TRUE)
 })
 
 test_that("an empty layer set renders its own message", {

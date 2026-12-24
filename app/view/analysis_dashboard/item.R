@@ -40,6 +40,7 @@ box::use(
   app / logic / analysis_store,
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
+  app / logic / overview_ui[copies_note],
 )
 
 #' @export
@@ -151,6 +152,7 @@ server <- function(
           if (is.null(row)) "this plot" else row$name,
           "'?"
         ),
+        copies_note(db_path()),
         footer = list(
           actionButton(
             ns("confirm_delete_box"),

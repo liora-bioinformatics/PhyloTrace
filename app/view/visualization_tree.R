@@ -34,6 +34,7 @@ box::use(
     virtualSelectInput
   ],
   stats[setNames],
+  jsonlite[toJSON],
   rlang[`%||%`],
 )
 box::use(
@@ -92,6 +93,7 @@ box::use(
   app /
     logic /
     viz_helpers[
+      HEX_COLOR_RE,
       meta_vars,
       label_vars,
       point_shapes,
@@ -292,10 +294,10 @@ HEATMAP_SHARED_FIELDS <- c(
     `aria-label` = "Choose genes",
     onclick = sprintf(
       paste0(
-        "var e=document.getElementById('%s');",
+        "var e=document.getElementById(%s);",
         "if(e&&e.open){setTimeout(function(){e.open();},0);}"
       ),
-      target
+      toJSON(target, auto_unbox = TRUE)
     ),
     shiny$icon("dna")
   )
@@ -3582,6 +3584,9 @@ server <- function(
           cl <- clades[[i]]
           cl$id <- paste0("C", i)
           cl$node <- as.character(cl$node)
+          if (!isTRUE(grepl(HEX_COLOR_RE, cl$color))) {
+            cl$color <- tree_plot$CLADE_PALETTE[[1]]
+          }
           cl
         })
         nj_clades(clades)
@@ -3603,14 +3608,11 @@ server <- function(
       }
       heatmaps <- .normalize_heatmaps(vals$.heatmaps)
       if (!is.null(heatmaps)) {
-        # A panel saved before ids existed (or one whose element type is no
-        # longer offered) gets a fresh one — the edit/delete buttons address a
-        # panel by id, and NA cannot tell two such panels apart.
+        # Fresh ids, as for the highlights: the edit/delete buttons address a
+        # panel by id, and one saved before ids existed has none.
         heatmaps <- lapply(seq_along(heatmaps), function(i) {
           h <- heatmaps[[i]]
-          if (is.na(h$id %||% NA)) {
-            h$id <- paste0("H", i)
-          }
+          h$id <- paste0("H", i)
           h
         })
         nj_heatmaps(heatmaps)

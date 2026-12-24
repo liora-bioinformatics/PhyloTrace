@@ -215,11 +215,7 @@ store_genome_hash <- function(db_path, strain, genome_file, digest = NULL) {
   log_event(
     "DB",
     "genome_hashes",
-    sprintf(
-      "isolate=%s | %s",
-      strain,
-      if (isTRUE(ok)) "stored" else "failed"
-    )
+    if (isTRUE(ok)) "stored" else "failed"
   )
 
   invisible(ok)

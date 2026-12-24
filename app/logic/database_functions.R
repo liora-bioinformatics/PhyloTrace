@@ -20,8 +20,9 @@ box::use(
     dbSendQuery,
     dbWriteTable
   ],
+  app / logic / analysis_store[forget_isolates],
   app / logic / db_compat[REF_SOUCHE],
-  app / logic / db_connect[compact, connect],
+  app / logic / db_connect[compact, connect, quote_ident],
   app / logic / db_sources[SOURCE_COL, SOURCE_LOCAL],
   app /
     logic /
@@ -31,6 +32,7 @@ box::use(
       AMR_SECTIONS,
       MLST_COL_PREFIX,
     ],
+  app / logic / geocode_cache[build_place_strings, GEOCODE_TABLE],
   app / logic / geo[format_coordinates, match_country, parse_coordinates],
   app / logic / logging[log_event],
   rlang[`%||%`],
@@ -809,11 +811,13 @@ append_amr_matrix <- function(meta, db_path, absent = NULL) {
 #' @param db_path Character path to the SQLite database file.
 #' @param isolates Character vector of isolate IDs/names to remove.
 #' @param keep_alleles Logical; if `TRUE`, orphan allele sequences are kept for matching.
+#' @param forget Logical; if `TRUE`, the isolates are taken out of the saved
+#'   Analyses too (see `analysis_store$forget_isolates()`).
 #' @return Invisible `TRUE` once the isolates are gone, `FALSE` if there was
 #'   nothing to remove. Any failure rolls the transaction back and re-raises the
 #'   error, so callers never mistake a failed delete for a successful one.
 #' @export
-remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
+remove_isolates <- function(db_path, isolates, keep_alleles = TRUE, forget = FALSE) {
   isolates <- setdiff(unique(isolates[!is.na(isolates)]), REF_SOUCHE)
   if (!length(isolates)) {
     return(invisible(FALSE))
@@ -864,6 +868,24 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
           params = as.list(isolates)
         )
       }
+
+      # Places looked up for the map, unless another isolate is from there.
+      if (all(c("metadata", GEOCODE_TABLE) %in% tables)) {
+        meta <- dbReadTable(con, "metadata", check.names = FALSE)
+        places <- c(build_place_strings(meta), build_place_strings(meta, postcode = FALSE))
+        cached <- dbGetQuery(con, sprintf("SELECT place FROM %s", GEOCODE_TABLE))$place
+        for (place in setdiff(cached, places)) {
+          dbExecute(
+            con,
+            sprintf("DELETE FROM %s WHERE place = ?", GEOCODE_TABLE),
+            params = list(place)
+          )
+        }
+      }
+      if (forget) {
+        forget_isolates(con, isolates)
+      }
+
       # A damaged index can let a DELETE "succeed" without removing the rows,
       # so check before committing rather than trusting the statements.
       left <- 0L
@@ -911,9 +933,11 @@ remove_isolates <- function(db_path, isolates, keep_alleles = TRUE) {
       keep_alleles
     )
   )
-  compact(con)
+  # SQLite leaves copies of rows it moved between pages, and with them the names
+  # of removed isolates, so the file is rewritten whatever there is to reclaim.
+  rewritten <- compact(con, min_free = 0)
 
-  invisible(TRUE)
+  invisible(structure(TRUE, rewritten = rewritten))
 }
 
 #' Update the Metadata Table
@@ -987,8 +1011,8 @@ save_metadata_table <- function(db_path, edits) {
         dbExecute(
           con,
           sprintf(
-            'UPDATE metadata SET "%s" = ? WHERE isolate = ?',
-            edits$column[i]
+            "UPDATE metadata SET %s = ? WHERE isolate = ?",
+            quote_ident(edits$column[i])
           ),
           params = list(edits$value[i], edits$isolate[i])
         )
@@ -1032,14 +1056,16 @@ load_locus_alleles <- function(db_path, gene) {
 
   all_ids <- dbGetQuery(
     con,
-    "SELECT DISTINCT seqid FROM mlst WHERE gene = ?",
+    # SQLite stores text in an INTEGER column too. Allele ids are integers.
+    "SELECT DISTINCT seqid FROM mlst WHERE gene = ? AND typeof(seqid) = 'integer'",
     params = list(gene)
   )$seqid
 
   usage <- dbGetQuery(
     con,
     "SELECT seqid, COUNT(*) AS count FROM mlst
-       WHERE gene = ? AND souche != 'ref' GROUP BY seqid",
+       WHERE gene = ? AND souche != 'ref' AND typeof(seqid) = 'integer'
+       GROUP BY seqid",
     params = list(gene)
   )
 

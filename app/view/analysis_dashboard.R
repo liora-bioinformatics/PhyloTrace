@@ -6,7 +6,7 @@
 box::use(
   bslib[as_fill_carrier, nav_item, nav_menu, nav_panel, tooltip],
   DT[datatable, dataTableProxy, DTOutput, JS, renderDT, selectRows],
-  jsonlite[fromJSON, toJSON],
+  jsonlite[toJSON],
   rlang[`%||%`],
   shiny[
     actionButton,
@@ -101,15 +101,6 @@ ui <- function(id) {
       ))
     ))
   )
-}
-
-# An Analysis's stored isolate_selection JSON as a character vector, or NULL
-# when it fixes nothing (i.e. all isolates).
-.parse_selection <- function(raw) {
-  if (is.null(raw) || length(raw) != 1 || is.na(raw)) {
-    return(NULL)
-  }
-  as.character(fromJSON(raw))
 }
 
 # TRUE only for a path that is a genuine PhyloTrace database. A file that merely
@@ -495,7 +486,7 @@ server <- function(
         id = analysis_id,
         name = analysis_store$limit_name(row$name),
         desc = if (is.na(row$description)) "" else row$description,
-        selection = .parse_selection(row$isolate_selection),
+        selection = analysis_store$parse_selection(row$isolate_selection),
         n_plots = nrow(plots)
       ))
     }
@@ -753,7 +744,7 @@ server <- function(
         prev_sel <- if (is.null(row)) {
           NULL
         } else {
-          .parse_selection(row$isolate_selection)
+          analysis_store$parse_selection(row$isolate_selection)
         }
         meta <- settings_meta()
         new_sel <- selected_from_table()
@@ -807,11 +798,11 @@ server <- function(
     observeEvent(current_entry(), {
       shinyjs::runjs(sprintf(
         "$('#%s .dropdown-item').each(function() {
-           var on = $(this).attr('data-entry') === '%s';
+           var on = $(this).attr('data-entry') === %s;
            $(this).toggleClass('ad-current', on).attr('aria-current', on ? 'page' : null);
          });",
         ns("menu"),
-        current_entry()
+        toJSON(current_entry(), auto_unbox = TRUE)
       ))
     })
 
@@ -830,9 +821,9 @@ server <- function(
           `data-entry` = value,
           title = label,
           onclick = sprintf(
-            "Shiny.setInputValue('%s', '%s', {priority: 'event'}); return false;",
+            "Shiny.setInputValue('%s', %s, {priority: 'event'}); return false;",
             ns("pick"),
-            value
+            toJSON(value, auto_unbox = TRUE)
           ),
           icon,
           label

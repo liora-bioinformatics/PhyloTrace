@@ -27,6 +27,7 @@ box::use(
       write_geocode_consent,
       write_geocodes,
     ],
+  app / logic / analysis_store[ensure_schema],
   app / logic / geocoder[geocoder_settings],
   app / logic / viz_helpers[PLOT_SETTLE_MS, control_ids],
   app / view / visualization_map,
@@ -1521,6 +1522,7 @@ test_that("Generate asks before it takes effect and remembers consent per databa
   )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  ensure_schema(db)
   meta <- consent_meta(db)
 
   with_map_engine(
@@ -1580,6 +1582,7 @@ test_that("stored consent skips the question, and revoking it brings it back", {
   )
   db <- file.path(local_tempdir(), "t.db")
   build_db(db, default_local(), metadata = meta_df(c("A", "B", "C")))
+  ensure_schema(db)
   meta <- consent_meta(db)
   write_geocode_consent(db, TRUE)
   other <- file.path(local_tempdir(), "other.db")

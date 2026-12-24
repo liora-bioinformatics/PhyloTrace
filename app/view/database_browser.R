@@ -62,6 +62,7 @@ box::use(
       append_classical_mlst,
       append_amr_matrix
     ],
+  app / logic / analysis_store[analyses_naming],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_store,
@@ -73,7 +74,7 @@ box::use(
     MLST_COL_PREFIX
   ],
   app / logic / field_types[date_fields, FIXED_FIELD_TYPES],
-  app / logic / overview_ui[hint_icon],
+  app / logic / overview_ui[copies_note, hint_icon],
   app / logic / functions[table_loading],
   app / logic / geo[country_names, GEO_TYPE_LABELS],
   app / logic / db_sources[SOURCE_COL, SOURCE_LOCAL],
@@ -1357,7 +1358,9 @@ server <- function(
       dt_args <- list(
         df,
         rownames = FALSE,
-        colnames = field_labels_for(cols),
+        # Cells are escaped when drawn (sheet_grid$text_cells()), headers here.
+        escape = FALSE,
+        colnames = htmltools::htmlEscape(field_labels_for(cols)),
         filter = "top",
         # Drop the default "display" class's zebra striping (keep borders /
         # hover / sortable) so the cells aren't tinted per row. The
@@ -1396,7 +1399,7 @@ server <- function(
           scrollX = TRUE,
           scrollY = "1px",
           scrollCollapse = TRUE,
-          columnDefs = column_defs,
+          columnDefs = c(column_defs, list(sheet_grid$text_cells())),
           # Tag rows for isolates added this session (data[0] is the isolate,
           # since rownames = FALSE) so main.scss can tint them.
           rowCallback = DT::JS(sprintf(
@@ -2033,9 +2036,17 @@ server <- function(
       }
     })
 
+    # Whether the removal dialog now open asks about saved Analyses.
+    asked_forget <- FALSE
+
     observeEvent(input$remove_btn, {
       isolates <- remove_candidates()
       req(length(isolates) > 0)
+      named <- guard_db_read(
+        "Reading the saved Analyses",
+        analyses_naming(db_path(), isolates)
+      )
+      asked_forget <<- NROW(named) > 0L
       showModal(modalDialog(
         title = "Remove isolates",
         div(
@@ -2093,7 +2104,44 @@ server <- function(
               "Delete allele sequences" = FALSE
             ),
             selected = TRUE
-          )
+          ),
+          if (NROW(named)) {
+            tagList(
+              div(
+                sprintf(
+                  "%d saved %s name%s %s. Remove the names there too?",
+                  nrow(named),
+                  if (nrow(named) == 1L) "Analysis" else "Analyses",
+                  if (nrow(named) == 1L) "s" else "",
+                  if (length(isolates) == 1L) "this isolate" else "these isolates"
+                ),
+                hint_icon(
+                  "names in saved Analyses",
+                  paste(
+                    "Kept names record what a plot was drawn from. Removing them",
+                    "also deletes the preview pictures of the plots concerned.",
+                    "Names, notes and labels you typed yourself are not changed."
+                  )
+                )
+              ),
+              if (any(named$finalized)) {
+                div(
+                  class = "dest-label is-empty",
+                  sprintf("%d finalized.", sum(named$finalized))
+                )
+              },
+              radioButtons(
+                ns("forget"),
+                label = NULL,
+                choices = c(
+                  "Keep the names in saved Analyses" = FALSE,
+                  "Remove the names from saved Analyses" = TRUE
+                ),
+                selected = FALSE
+              )
+            )
+          },
+          copies_note(db_path())
         ),
         footer = tagList(
           modalButton("Cancel"),
@@ -2105,13 +2153,21 @@ server <- function(
 
     observeEvent(input$confirm_remove, {
       isolates <- remove_candidates()
-      keep_alleles <- isTRUE(input$keep_alleles)
+      # Radio buttons report text.
+      keep_alleles <- isTRUE(as.logical(input$keep_alleles))
+      # Only as asked in this dialog: the input keeps its last answer.
+      forget <- asked_forget && isTRUE(as.logical(input$forget))
       removeModal()
       remove_waiter$show()
       on.exit(remove_waiter$hide())
       removed <- guard_db(
         "Removing isolates",
-        remove_isolates(db_path(), isolates, keep_alleles = keep_alleles)
+        remove_isolates(
+          db_path(),
+          isolates,
+          keep_alleles = keep_alleles,
+          forget = forget
+        )
       )
       # FALSE: nothing removable was selected (e.g. only the scheme reference).
       if (db_failed(removed) || !isTRUE(removed)) {
@@ -2126,9 +2182,12 @@ server <- function(
       # The widest-reaching write in the app: remove_isolates() deletes from
       # mlst, metadata and every isolate-keyed table (classical MLST, AMR,
       # custom values, genome hashes), and with keep_alleles = FALSE from
-      # sequences and hashes as well. Everything except staged sets and saved
-      # Analyses is affected, and those two only hold *names* of isolates, which
-      # their own readers reconcile.
+      # sequences and hashes as well. Staged sets and, unless the user chose to
+      # remove the names there, saved Analyses are not affected: they only hold
+      # *names* of isolates, which their own readers reconcile.
+      if (forget) {
+        db_events$bump(db_rev, "analyses")
+      }
       db_events$bump(
         db_rev,
         "isolates",
@@ -2142,6 +2201,16 @@ server <- function(
         type = "message",
         duration = 3
       )
+      if (!isTRUE(attr(removed, "rewritten"))) {
+        showNotification(
+          paste(
+            "The database file could not be rewritten, so it may still hold the",
+            "removed names. Check the free disk space before you share it."
+          ),
+          type = "warning",
+          duration = NULL
+        )
+      }
     })
 
     # Column visibility. `input$col_picker` carries raw column names for every
