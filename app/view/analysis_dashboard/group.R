@@ -48,14 +48,34 @@ box::use(
   app / view / analysis_dashboard / item,
   app / view / analysis_dashboard / note,
   app / view / file_dialog,
+  app / view / report,
   app / logic / analysis_data[parse_record, plot_changes, plot_isolates],
   app / logic / analysis_store,
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_export[export_analysis],
+  app / logic / database_functions[AMR_ABSENT, append_amr, append_classical_mlst],
+  app / logic / custom_fields[append_custom],
   app / logic / db_store,
+  app / logic / field_labels[grouped_field_choices],
+  app / logic / report_analysis[
+    analysis_report,
+    elements,
+    note_element,
+    plot_element,
+  ],
   jsonlite[fromJSON],
   rlang[`%||%`],
+  shinyWidgets[pickerInput, pickerOptions],
+)
+
+# The variables the isolate table of a report starts with, where recorded.
+REPORT_FIELDS <- c(
+  "sample_collection_date",
+  "geo_loc_name_country",
+  "geo_loc_name_city",
+  "source",
+  "mlst_st"
 )
 
 # A stored isolate JSON array as a character vector, or NULL when unset.
@@ -186,6 +206,9 @@ server <- function(
               analysis_isolates = current_isolates,
               data_state = store$state,
               locked = locked,
+              report_toggle = function() {
+                report_dialog$toggle(plot_element(this_pid))
+              },
               session_reset = session_reset
             )
           })
@@ -364,14 +387,131 @@ server <- function(
       )))
     })
 
+    # What the Analysis is about: the isolates of the given plots, plus its own
+    # set where a plot does not say which it shows, or there is no plot to go by.
+    # `here` are those still in the database, `missing` the others.
+    covered_isolates <- function(saved) {
+      shown <- lapply(saved, plot_isolates)
+      fixed <- !is.na(analysis_row()$isolate_selection %||% NA)
+      wanted <- unique(c(
+        unlist(shown),
+        if (fixed || !length(shown) || any(lengths(shown) == 0L)) {
+          current_isolates()
+        }
+      ))
+      here <- intersect(wanted, store$isolates())
+      list(here = here, missing = setdiff(wanted, here))
+    }
+
+    # ------------------------------------------------------------ report ---
+    # Every variable the isolate table of a report can show.
+    report_metadata <- function() {
+      path <- db_path()
+      append_custom(
+        append_amr(
+          append_classical_mlst(store$metadata(), path),
+          path,
+          absent = AMR_ABSENT
+        ),
+        path
+      )
+    }
+
+    # An empty picker arrives as NULL, just as one never shown.
+    fields_shown <- FALSE
+
+    report_dialog <- report$server(
+      "report",
+      title = "Analysis report",
+      elements = function() {
+        els <- guard_db(
+          "Preparing the report",
+          elements(plots(), notes(), analysis_store$plot_images(db_path(), analysis_id))
+        )
+        if (!db_failed(els)) els
+      },
+      extras = function(ns, input) {
+        meta <- guard_db("Preparing the report", report_metadata())
+        if (db_failed(meta) || is.null(meta)) {
+          return(list())
+        }
+        recorded <- names(meta)[vapply(
+          meta,
+          function(x) any(!is.na(x) & nzchar(as.character(x))),
+          logical(1)
+        )]
+        fields <- setdiff(recorded, "isolate")
+        # As last chosen; the first time, what most readers ask for.
+        chosen <- if (fields_shown) isolate(input$fields) else REPORT_FIELDS
+        fields_shown <<- TRUE
+        list(isolates = pickerInput(
+          ns("fields"),
+          label = NULL,
+          choices = grouped_field_choices(
+            fields,
+            mlst_cols = intersect(attr(meta, "mlst_cols"), fields),
+            amr_cols = intersect(attr(meta, "amr_cols"), fields),
+            custom_cols = intersect(attr(meta, "custom_cols"), fields)
+          ),
+          selected = chosen,
+          multiple = TRUE,
+          width = "100%",
+          options = pickerOptions(
+            actionsBox = TRUE,
+            liveSearch = TRUE,
+            selectedTextFormat = "count > 3",
+            countSelectedText = "{0} variables",
+            noneSelectedText = "Isolate names only"
+          )
+        ))
+      },
+      build = function(selected, input) {
+        plan <- guard_db("Preparing the report", {
+          saved <- full_plots()
+          names(saved) <- plots()$id
+          # Of the plots in the report: another may show isolates left out on
+          # purpose.
+          isolates <- covered_isolates(
+            saved[plot_element(plots()$id) %in% selected]
+          )
+          meta <- report_metadata()
+          fields <- c("isolate", intersect(input$fields, names(meta)))
+          analysis_report(
+            list(
+              db_path = db_path(),
+              analysis = analysis_row(),
+              intact = !locked() || intact(),
+              plots = plots(),
+              notes = notes(),
+              isolates = isolates$here,
+              missing = isolates$missing,
+              metadata = meta[meta$isolate %in% isolates$here, fields, drop = FALSE],
+              changes = lapply(saved, function(p) {
+                plot_changes(p, current_isolates(), store$state)
+              })
+            ),
+            selected
+          )
+        })
+        if (!db_failed(plan)) plan
+      },
+      filename = function() {
+        paste0(file_stem(), "_report_", Sys.Date(), ".html")
+      },
+      reset = reactive(list(db_path(), session_reset()))
+    )
+
+    # The Analysis's name as part of a file name.
+    file_stem <- function() {
+      gsub("[^A-Za-z0-9._-]+", "_", analysis_row()$name %||% "analysis")
+    }
+
     # ------------------------------------------------------------ export ---
     export_path <- file_dialog$server(
       "export",
       mode = "save",
       title = "Export Analysis",
-      default_name = function() {
-        gsub("[^A-Za-z0-9._-]+", "_", analysis_row()$name %||% "analysis")
-      },
+      default_name = file_stem,
       hint = paste(
         "A database with this Analysis and all data of its isolates.",
         "Its plots can be redrawn from it at any time."
@@ -386,29 +526,19 @@ server <- function(
       req(export_path())
       out <- guard_db("Exporting the Analysis", {
         saved <- full_plots()
-        # The isolates of the plots, plus the Analysis's own set where a plot
-        # does not say which it shows, or there is no plot to go by.
-        shown <- lapply(saved, plot_isolates)
-        fixed <- !is.na(analysis_row()$isolate_selection %||% NA)
-        wanted <- unique(c(
-          unlist(shown),
-          if (fixed || !length(shown) || any(lengths(shown) == 0L)) {
-            current_isolates()
-          }
-        ))
-        here <- intersect(wanted, store$isolates())
+        isolates <- covered_isolates(saved)
         withProgress(message = "Exporting the Analysis", {
           res <- export_analysis(
             db_path(),
             export_path(),
             analysis_id,
-            here,
+            isolates$here,
             progress = function(frac, msg) setProgress(frac, detail = msg)
           )
         })
         list(
           n = res$n_isolates,
-          missing = length(wanted) - length(here),
+          missing = length(isolates$missing),
           staged = any(vapply(
             saved,
             function(p) length(parse_record(p$data_json)$staged) > 0L,
@@ -521,6 +651,7 @@ server <- function(
                 class = "btn-sm btn-light",
                 title = "History"
               ),
+              report$button(ns("report"), class = "btn-sm btn-light"),
               file_dialog$ui(
                 ns("export"),
                 "Export",
@@ -609,7 +740,9 @@ server <- function(
           layout_column_wrap(
             width = "250px",
             !!!c(
-              note$cards(ns("notes"), notes()),
+              note$cards(ns("notes"), notes(), function(note_id) {
+                report_dialog$toggle(note_element(note_id))
+              }),
               box_uis,
               add_card_placeholder
             )

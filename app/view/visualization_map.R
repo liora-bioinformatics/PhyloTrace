@@ -106,7 +106,7 @@ box::use(
       OSM_COPYRIGHT,
     ],
   app / logic / viz_helpers,
-  app / logic / viz_export[save_widget_html],
+  app / logic / viz_export[FIGURE_PX, THUMB_PX, save_widget_html],
   app /
     logic /
     viz_layers[
@@ -5593,7 +5593,16 @@ server <- function(
     # reactiveVal state rather than inputs.
     snapshot <- shiny$reactive(c(
       viz_helpers$collect_input_snapshot(input, "map_"),
-      list(.layers = map_layers())
+      list(
+        .layers = map_layers(),
+        # For reports: what the map was filtered by, where the controls alone
+        # do not say. NULL when no date filter applies.
+        .time_field = time_field(),
+        .focus_names = if (length(input$map_focus)) {
+          world <- get_world()
+          world$name[match(input$map_focus, world$adm0_a3)]
+        }
+      )
     ))
 
     # Rebuild a mapping layer from a snapshot saved before the map had layers.
@@ -5717,17 +5726,20 @@ server <- function(
       }
     }
 
-    # Thumbnail: capture the Leaflet container in the browser (html2canvas),
-    # returned via input$thumb_data.
+    # Images of a saved plot: the Leaflet container captured in the browser
+    # (html2canvas), with a small copy as the thumbnail, in input$thumb_data.
     request_thumb <- function() {
       session$sendCustomMessage(
         "phylotrace_capture",
         list(
           selector = paste0("#", ns("map")),
           mode = "html2canvas",
-          # Twice the card's width is plenty: a 1:1 copy of a maximised
-          # map is several MB of base64 for a 480 px preview.
-          targetPx = 960L,
+          targetPx = FIGURE_PX,
+          thumbPx = THUMB_PX,
+          # Tiles do not compress as PNG.
+          format = "jpeg",
+          quality = 0.9,
+          background = "#ffffff",
           inputId = session$ns("thumb_data")
         )
       )

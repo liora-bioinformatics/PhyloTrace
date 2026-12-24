@@ -83,6 +83,8 @@ box::use(
   app /
     logic /
     viz_export[
+      CM_PER_IN,
+      FIGURE_MAX_PX,
       export_filename,
       export_hint,
       export_modal,
@@ -98,6 +100,7 @@ box::use(
   app / logic / analysis_data[record_data],
   app / logic / analysis_store,
   app / logic / ui_hold[hold_on_click, hold_until, release_ui],
+  app / logic / viz_fit[PLOT_RES],
   app / logic / viz_layers[default_save_name],
   app / view / visualization_mst,
   app / view / visualization_tree,
@@ -2115,7 +2118,9 @@ server <- function(
       }
     }
 
-    finalize_save <- function(b64) {
+    # `b64` is the dashboard card's thumbnail, `figure` the whole plot in print
+    # quality for reports; either may be missing.
+    finalize_save <- function(b64, figure = NULL) {
       p <- pending()
       if (is.null(p)) {
         return()
@@ -2152,7 +2157,11 @@ server <- function(
           p$plot_type,
           p$inputs_json,
           thumb,
-          p$data_json
+          p$data_json,
+          # Client widgets return a data URI, the server bare base64.
+          if (is.character(figure) && length(figure) == 1L && !is.na(figure)) {
+            sub("^data:image/[^;]+;base64,", "", figure)
+          }
         ),
         error = identity
       )
@@ -2303,15 +2312,30 @@ server <- function(
       # thumb_data(). The tab must therefore stay mounted until that lands —
       # see save_now()'s contract with the coordinator.
       if (!is.null(eng$save_thumb)) {
-        f <- tempfile(fileext = ".png")
-        b64 <- tryCatch(
-          {
-            eng$save_thumb(f, .THUMB_W, .THUMB_H)
-            if (file.exists(f)) base64encode(f) else NA_character_
-          },
-          error = function(e) NA_character_
+        as_b64 <- function(write) {
+          f <- tempfile(fileext = ".png")
+          on.exit(unlink(f))
+          tryCatch(
+            {
+              write(f)
+              if (file.exists(f)) base64encode(f) else NA_character_
+            },
+            error = function(e) NA_character_
+          )
+        }
+        finalize_save(
+          as_b64(function(f) eng$save_thumb(f, .THUMB_W, .THUMB_H)),
+          # The PNG export at screen resolution: the figure as displayed.
+          as_b64(function(f) {
+            width_in <- exporter$width_cm() / CM_PER_IN
+            longest <- width_in * max(1, exporter$aspect())
+            exporter$save(
+              f,
+              "png",
+              list(dpi = min(PLOT_RES, FIGURE_MAX_PX / longest))
+            )
+          })
         )
-        finalize_save(b64)
       } else if (!is.null(eng$request_thumb)) {
         eng$request_thumb()
         # A capture that never answers (tab closed, widget gone) would leave
@@ -2413,7 +2437,13 @@ server <- function(
         eng$thumb_data(),
         {
           if (!is.null(pending())) {
-            finalize_save(eng$thumb_data())
+            images <- eng$thumb_data()
+            # A failed capture is a string saying why.
+            if (is.list(images)) {
+              finalize_save(images$thumb, images$figure)
+            } else {
+              finalize_save(images)
+            }
           }
         },
         ignoreInit = TRUE

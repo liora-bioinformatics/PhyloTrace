@@ -86,6 +86,7 @@ box::use(
       save_mst_html,
     ],
   app / logic / phylo[distance_summary, mst_from_distance],
+  app / logic / viz_export[FIGURE_PX, THUMB_PX],
   app /
     logic /
     viz_helpers[
@@ -1869,14 +1870,17 @@ server <- function(
       }
     }
 
-    # Thumbnail: capture the vis-network <canvas> in the browser and return the
-    # PNG data URI through input$thumb_data.
+    # Images of a saved plot: the browser redraws the network at figure width
+    # and returns it, with a small copy as the thumbnail, in input$thumb_data.
     request_thumb <- function() {
       session$sendCustomMessage(
         "phylotrace_capture",
         list(
-          selector = paste0("#", ns("mst_plot"), " canvas"),
-          mode = "canvas",
+          selector = paste0("#", ns("mst_plot")),
+          mode = "visnetwork",
+          targetPx = FIGURE_PX,
+          thumbPx = THUMB_PX,
+          background = export_bg(),
           inputId = session$ns("thumb_data")
         )
       )

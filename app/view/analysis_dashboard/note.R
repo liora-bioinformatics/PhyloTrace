@@ -64,11 +64,14 @@ add_button <- function(id) {
 }
 
 #' One card per note, to be laid out in the Analysis's grid.
+#' @param report_toggle Function of a note's id returning its "Include in
+#'   report" button, or `NULL`.
 #' @export
-cards <- function(id, notes) {
+cards <- function(id, notes, report_toggle = function(note_id) NULL) {
   lapply(seq_len(nrow(notes)), function(i) {
     div(
       class = "ad-plot-box ad-note-box",
+      div(class = "ad-box-actions", report_toggle(notes$id[i])),
       # Clipped by the card; the dialog shows all of it.
       div(class = "ad-note-text", note_html(substr(notes$body[i], 1, 2000))),
       div(

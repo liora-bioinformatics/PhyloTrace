@@ -1,0 +1,257 @@
+/* Embedded into every generated report (app/logic/report.R). System fonts: the
+   file must not need anything from outside. Classes carry the rp- prefix, as
+   the notes in it bring markup of their own. */
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  color: #212529;
+  background: #fff;
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+/* Or a long value beside them breaks the labels into letters. */
+.rp-facts th { white-space: nowrap; }
+
+.rp-table th, .rp-table td:first-child { overflow-wrap: break-word; }
+
+h1, h2, h3 { line-height: 1.25; }
+
+a { color: #1d6b4f; }
+
+.rp-cover {
+  position: relative;
+  padding: 2rem max(1.5rem, calc((100vw - 78rem) / 2));
+  background: #f4f6f7;
+  border-bottom: 3px solid #333e48;
+}
+
+.rp-cover h1 { margin: 0 0 0.5rem; font-size: 2rem; }
+
+.rp-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1.5rem;
+  font-weight: 600;
+}
+
+.rp-brand img { width: 2.25rem; height: 2.25rem; }
+
+.rp-kind { margin: 0; color: #5c6770; }
+
+.rp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0;
+  color: #5c6770;
+}
+
+#rp-print {
+  position: absolute;
+  top: 2rem;
+  right: max(1.5rem, calc((100vw - 78rem) / 2));
+  padding: 0.5rem 1rem;
+  color: #fff;
+  background: #333e48;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+#rp-print:hover { background: #212a31; }
+
+.rp-body {
+  display: grid;
+  grid-template-columns: 13rem minmax(0, 1fr);
+  gap: 2.5rem;
+  max-width: 81rem;
+  margin: 0 auto;
+  padding: 0 1.5rem 4rem;
+}
+
+.rp-toc {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 100vh;
+  padding-top: 2rem;
+  overflow-y: auto;
+}
+
+.rp-toc ol { margin: 0; padding: 0; list-style: none; }
+
+.rp-toc a {
+  display: block;
+  padding: 0.3rem 0.75rem;
+  color: #5c6770;
+  border-left: 3px solid #dee2e6;
+  text-decoration: none;
+}
+
+.rp-toc a:hover { color: #212529; }
+
+.rp-toc a[aria-current] {
+  color: #212529;
+  border-color: #333e48;
+  font-weight: 600;
+}
+
+section { padding-top: 2rem; }
+
+h2 {
+  margin: 0 0 1rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid #dee2e6;
+  font-size: 1.45rem;
+}
+
+h3 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+
+.rp-block { margin: 0 0 1.75rem; }
+
+.rp-text { white-space: pre-wrap; }
+
+.rp-remark {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.9rem;
+  background: #eef3f6;
+  border-left: 4px solid #6c8a9c;
+}
+
+.rp-remark p { margin: 0; }
+
+.rp-warning { background: #fff6dc; border-color: #d39e00; }
+
+.rp-figure { margin: 0 0 2.5rem; }
+
+.rp-zoom {
+  display: block;
+  width: 100%;
+  padding: 0;
+  background: #fff;
+  border: 1px solid #dee2e6;
+  overflow: auto;
+  cursor: zoom-in;
+}
+
+.rp-zoom img {
+  display: block;
+  max-width: 100%;
+  max-height: 85vh;
+  margin: 0 auto;
+}
+
+.rp-zoom.is-large { max-height: 90vh; cursor: zoom-out; }
+
+.rp-zoom.is-large img { max-width: none; max-height: none; margin: 0; }
+
+figcaption { margin-top: 0.75rem; }
+
+figcaption > p { margin: 0 0 0.6rem; color: #495057; }
+
+table { border-collapse: collapse; font-size: 0.87rem; }
+
+th, td { padding: 0.3rem 0.7rem; text-align: left; vertical-align: top; }
+
+.rp-facts th { padding-left: 0; color: #5c6770; font-weight: 500; }
+
+.rp-facts tr { border-bottom: 1px solid #eceff1; }
+
+.rp-table { margin: 0 0 1.5rem; overflow: auto; max-height: 80vh; }
+
+.rp-table table { width: 100%; }
+
+.rp-table thead th {
+  position: sticky;
+  top: 0;
+  background: #333e48;
+  color: #fff;
+  font-weight: 600;
+}
+
+.rp-table tbody tr:nth-child(even) { background: #f6f8f9; }
+
+/* Names stay in one piece; the table scrolls instead. */
+.rp-table td { min-width: 6rem; }
+
+@media screen { .rp-table td:first-child { white-space: nowrap; } }
+
+.rp-terms dt { font-weight: 600; }
+
+.rp-terms dd { margin: 0 0 0.75rem; color: #495057; }
+
+.rp-note h1, .rp-note h2, .rp-note h3, .rp-note h4, .rp-note h5, .rp-note h6 {
+  margin: 1rem 0 0.4rem;
+  padding: 0;
+  border: 0;
+  font-size: 1.05rem;
+}
+
+.rp-note td, .rp-note th { border: 1px solid #dee2e6; }
+
+.rp-note pre { white-space: pre-wrap; }
+
+.rp-small { color: #5c6770; font-size: 0.85rem; }
+
+@media (max-width: 800px) {
+  .rp-body { display: block; }
+
+  .rp-toc { position: static; max-height: none; }
+
+  #rp-print { position: static; margin-top: 1rem; }
+}
+
+@page { size: A4; margin: 14mm; }
+
+@page rp-landscape { size: A4 landscape; }
+
+@media print {
+  html { scroll-behavior: auto; }
+
+  body { font-size: 10pt; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+
+  #rp-print { display: none; }
+
+  .rp-toc a[aria-current] { color: inherit; border-color: inherit; font-weight: inherit; }
+
+  .rp-cover { padding: 0 0 6mm; background: none; }
+
+  .rp-body { display: block; max-width: none; padding: 0; }
+
+  .rp-toc { position: static; max-height: none; overflow: visible; }
+
+  h2, h3 { break-after: avoid; }
+
+  /* Title, image and caption on one page: 269 mm are left between the margins. */
+  .rp-figure { break-inside: avoid; }
+
+  .rp-zoom, .rp-zoom.is-large { max-height: none; overflow: visible; }
+
+  .rp-zoom img, .rp-zoom.is-large img {
+    max-width: 100%;
+    max-height: 165mm;
+    margin: 0 auto;
+  }
+
+  .rp-table { max-height: none; overflow: visible; }
+
+  .rp-table table { font-size: 7.5pt; }
+
+  /* Room for a word; twelve columns still fit the page. */
+  .rp-table td { min-width: 7em; }
+
+  .rp-table thead th { position: static; }
+
+  tr, .rp-remark, .rp-terms dt { break-inside: avoid; }
+
+  .rp-terms dt { break-after: avoid; }
+
+  /* With its heading, which otherwise stays behind on a page of its own. */
+  section:has(> .rp-wide) { page: rp-landscape; }
+}

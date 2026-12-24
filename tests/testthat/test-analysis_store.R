@@ -90,6 +90,73 @@ test_that("an edit past the app breaks the seal", {
   }
 })
 
+test_that("a stored figure is copied, sealed and preferred to the preview", {
+  fx <- fixture(local_tempdir())
+  s <- analysis_store
+  png <- "iVBORw0KGgoFIGURE"
+  thumb <- "iVBORw0KGgoTHUMB"
+  save <- function(figure) {
+    s$upsert_plot(fx$path, fx$aid, fx$pid, "T", "Tree", "{}", thumb, figure_b64 = figure)
+  }
+  # The fixture's "img" is no image.
+  expect_identical(s$get_figure(fx$path, fx$pid), NULL)
+  save(NULL)
+  expect_identical(s$get_figure(fx$path, fx$pid), list(b64 = thumb, preview = TRUE))
+  save(png)
+  copy <- s$duplicate_plot(fx$path, fx$pid)
+  expect_identical(s$get_figure(fx$path, copy), list(b64 = png, preview = FALSE))
+  expect_identical(s$plot_images(fx$path, fx$aid)$figure, c(TRUE, TRUE))
+
+  s$finalize_analysis(fx$path, fx$aid, "me")
+  expect_true(s$seal_intact(fx$path, fx$aid))
+  sql(fx$path, "UPDATE phylotrace_plots SET figure_b64 = 'other'")
+  expect_false(s$seal_intact(fx$path, fx$aid))
+})
+
+test_that("a figure is dropped once an older PhyloTrace overwrote its plot", {
+  fx <- fixture(local_tempdir())
+  s <- analysis_store
+  figure <- paste0("iVBORw0KGgo", "figure")
+  s$upsert_plot(fx$path, fx$aid, fx$pid, "T", "Tree", "{}", "iVBORw0KGgoOLD", figure_b64 = figure)
+  expect_identical(s$get_figure(fx$path, fx$pid)$b64, figure)
+  # Which knows neither of the figure's columns.
+  sql(fx$path, "UPDATE phylotrace_plots SET thumb_b64 = 'iVBORw0KGgoNEW'")
+  expect_identical(
+    s$get_figure(fx$path, fx$pid),
+    list(b64 = "iVBORw0KGgoNEW", preview = TRUE)
+  )
+  expect_identical(s$plot_images(fx$path, fx$aid)$figure, FALSE)
+})
+
+test_that("storing figures leaves the seal of an older Analysis intact", {
+  fx <- fixture(local_tempdir())
+  s <- analysis_store
+  sql(fx$path, "ALTER TABLE phylotrace_plots DROP COLUMN figure_b64")
+  row <- s$get_plot(fx$path, fx$pid)
+  # The checksum as it was computed before the column existed.
+  sql(fx$path, "UPDATE phylotrace_analyses SET finalized = 'f', finalized_by = 'me'")
+  con <- DBI::dbConnect(RSQLite::SQLite(), fx$path)
+  part <- function(q) {
+    x <- as.character(unlist(DBI::dbGetQuery(con, q), use.names = FALSE))
+    paste0(nchar(x, "bytes"), ":", x, collapse = "|")
+  }
+  seal <- as.character(openssl::sha256(paste(
+    part("SELECT name, description, isolate_selection, created, finalized,
+                 finalized_by FROM phylotrace_analyses"),
+    part("SELECT name, plot_type, inputs_json, thumb_b64, created, modified,
+                 data_json FROM phylotrace_plots"),
+    part("SELECT title, body, created, modified FROM phylotrace_notes"),
+    sep = "#"
+  )))
+  DBI::dbDisconnect(con)
+  sql(fx$path, "UPDATE phylotrace_analyses SET seal = ?", params = list(seal))
+
+  expect_true(s$seal_intact(fx$path, fx$aid))
+  expect_identical(s$plot_images(fx$path, fx$aid)$figure, FALSE)
+  s$ensure_schema(fx$path)
+  expect_true(s$seal_intact(fx$path, fx$aid))
+})
+
 test_that("a database from before records and locking still works", {
   dir <- local_tempdir()
   path <- file.path(dir, "old.db")

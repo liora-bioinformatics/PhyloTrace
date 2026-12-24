@@ -29,6 +29,7 @@ box::use(
     showNotification,
     span,
     tagAppendAttributes,
+    tagList,
     tags,
     textInput,
     uiOutput,
@@ -48,15 +49,11 @@ ui <- function(id) {
   uiOutput(ns("box_container"))
 }
 
+.has_thumb <- function(b64) length(b64) == 1 && analysis_store$is_image(b64)
+
 # The plot miniature, or a neutral placeholder when no thumbnail was captured.
 .thumb_ui <- function(b64, ns) {
-  # Only a real PNG or JPEG (base64 of their signatures): a failed browser
-  # capture once stored "data:," here, which showed as a broken image (PHYL-133).
-  has_thumb <- !is.null(b64) &&
-    length(b64) == 1 &&
-    !is.na(b64) &&
-    grepl("^(iVBORw0KGgo|/9j/)", b64)
-  inner <- if (has_thumb) {
+  inner <- if (.has_thumb(b64)) {
     tags$img(
       src = paste0("data:image/png;base64,", b64),
       class = "ad-plot-thumb",
@@ -90,6 +87,8 @@ server <- function(
   data_state = shiny::reactive(NULL),
   # TRUE while the Analysis is finalized: the plot can only be opened.
   locked = shiny::reactive(FALSE),
+  # Returns the plot's "Include in report" button, or NULL.
+  report_toggle = function() NULL,
   session_reset = shiny::reactive(0L)
 ) {
   moduleServer(id, function(input, output, session) {
@@ -209,28 +208,32 @@ server <- function(
         class = "ad-plot-box",
         # Fills the box edge-to-edge; everything else overlays on top of it.
         .thumb_ui(row$thumb_b64, ns),
-        if (!isTRUE(locked())) div(
+        div(
           class = "ad-box-actions",
-          actionButton(
-            ns("duplicate_plot"),
-            label = NULL,
-            icon = icon("copy"),
-            class = "btn-sm btn-light",
-            title = "Duplicate this plot"
-          ),
-          actionButton(
-            ns("toggle_edit"),
-            label = NULL,
-            icon = btn_icon,
-            class = "btn-sm btn-light",
-            title = "Rename"
-          ),
-          actionButton(
-            ns("trigger_delete_box"),
-            label = NULL,
-            icon = icon("trash"),
-            class = "btn-sm btn-light",
-            title = "Delete"
+          # A plot without an image cannot be in a report.
+          if (.has_thumb(row$thumb_b64)) report_toggle(),
+          if (!isTRUE(locked())) tagList(
+            actionButton(
+              ns("duplicate_plot"),
+              label = NULL,
+              icon = icon("copy"),
+              class = "btn-sm btn-light",
+              title = "Duplicate this plot"
+            ),
+            actionButton(
+              ns("toggle_edit"),
+              label = NULL,
+              icon = btn_icon,
+              class = "btn-sm btn-light",
+              title = "Rename"
+            ),
+            actionButton(
+              ns("trigger_delete_box"),
+              label = NULL,
+              icon = icon("trash"),
+              class = "btn-sm btn-light",
+              title = "Delete"
+            )
           )
         ),
         # A card that no longer shows what the database holds says so.
