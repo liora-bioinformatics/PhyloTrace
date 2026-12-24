@@ -193,7 +193,7 @@ server <- function(
       }
       if (ncol(read$data) < 2L || !nrow(read$data)) {
         shiny$showNotification(
-          "The table needs an isolate column, at least one more column and one row.",
+          "The table needs an isolate column and at least one data column.",
           type = "error",
           duration = 8
         )
@@ -220,7 +220,7 @@ server <- function(
       shiny$req(length(path) == 1L, file.exists(path))
       if (isTRUE(blocked())) {
         shiny$showNotification(
-          "Save or discard the unsaved edits in the Values table before importing.",
+          "Save or discard your edits in the Values table first.",
           type = "warning",
           duration = 6
         )
@@ -325,23 +325,14 @@ server <- function(
         collapse = ", "
       )
       infos <- list(
+        sprintf("Isolates are matched by column \u201c%s\u201d.", a$key),
         sprintf(
-          paste(
-            "Isolates are matched on column \u201c%s\u201d. Isolate names are unique",
-            "within a database, so every row maps to at most one isolate."
-          ),
-          a$key
-        ),
-        sprintf(
-          "%d column(s) besides the key will be reviewed in the next step.",
+          "%d data column(s) to review in the next step.",
           nrow(a$columns)
         ),
         if (length(absent)) {
           sprintf(
-            paste(
-              "%d isolate(s) are not in this database and are ignored \u2014 an",
-              "import only adds data to existing isolates: %s."
-            ),
+            "%d isolate(s) are not in this database and are ignored: %s.",
             length(absent),
             .preview_list(absent)
           )
@@ -371,10 +362,7 @@ server <- function(
           )
         },
         sprintf(
-          paste(
-            "Empty cells and %s count as missing. Missing values are never",
-            "written, so an import never clears a value already in the database."
-          ),
+          "Empty cells and %s are skipped. Existing values are kept.",
           missing_tokens
         )
       )
@@ -383,8 +371,8 @@ server <- function(
         if (!length(a$matched)) {
           .note(
             "circle-xmark",
-            "None of the table's isolates are in this database, so nothing can be",
-            "imported. Isolate names must match exactly (letter case included).",
+            "No matching isolates found. Names must match exactly, including",
+            "upper and lower case.",
             kind = "danger"
           )
         },
@@ -392,9 +380,10 @@ server <- function(
           .note(
             "triangle-exclamation",
             shiny$tags$strong(sprintf("%d isolate(s) excluded:", length(p$conflicting))),
-            "they are listed more than once with differing values, and which row is",
-            "right cannot be decided automatically. Fix the table and re-import",
-            sprintf("to include them (%s).", .preview_list(p$conflicting)),
+            sprintf(
+              "listed more than once with different values (%s).",
+              .preview_list(p$conflicting)
+            ),
             kind = "warning"
           )
         },
@@ -402,10 +391,7 @@ server <- function(
           .note(
             "triangle-exclamation",
             sprintf(
-              paste(
-                "%d isolate(s) match a database isolate only when ignoring letter",
-                "case and were not matched: %s."
-              ),
+              "%d isolate(s) not matched because upper and lower case differ: %s.",
               length(a$case_only),
               .preview_list(a$case_only)
             ),
@@ -417,9 +403,8 @@ server <- function(
             "triangle-exclamation",
             sprintf(
               paste(
-                "No column is headed \u201cisolate\u201d, so isolates are matched on",
-                "\u201c%s\u201d, the column holding the most isolate names of this",
-                "database. Pick another column above if that is wrong."
+                "No \u201cisolate\u201d column found. Using \u201c%s\u201d, which has",
+                "the most matches. You can choose another column above."
               ),
               a$key
             ),
@@ -431,9 +416,8 @@ server <- function(
             "triangle-exclamation",
             sprintf(
               paste(
-                "No column is headed \u201cisolate\u201d and none holds isolate names",
-                "of this database, so the left-most column \u201c%s\u201d is used.",
-                "Pick another column above if that is wrong."
+                "No \u201cisolate\u201d column found. Using the first column,",
+                "\u201c%s\u201d. You can choose another column above."
               ),
               a$key
             ),
@@ -808,7 +792,7 @@ server <- function(
       }
       if (length(problems)) {
         shiny$showNotification(
-          "The database changed meanwhile - check the highlighted columns.",
+          "The database has changed. Please check the highlighted columns.",
           type = "warning",
           duration = 6
         )

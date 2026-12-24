@@ -85,12 +85,8 @@ Shiny.addCustomMessageHandler("pt-reconnected", function (msg) {
   if (!reconnected) return;
   Shiny.notifications.show({
     html: msg.reopened
-      ? "The connection to PhyloTrace was interrupted (for example by sleep " +
-        "or standby), and your database was reopened. Any typing run in " +
-        "progress was cancelled; changes that had not been saved were lost."
-      : "The connection to PhyloTrace was interrupted (for example by sleep " +
-        "or standby), so the app was reloaded. Changes that had not been " +
-        "saved were lost.",
+      ? "The connection to PhyloTrace was interrupted. Database was reopened."
+      : "The connection to PhyloTrace was interrupted. App was reloaded.",
     type: "warning",
     duration: null
   });

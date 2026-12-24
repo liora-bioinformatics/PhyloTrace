@@ -341,18 +341,31 @@ test_that("an export carries the provenance of the isolates it contains", {
   expect_identical(rows$genome_digest, "digestA")
 })
 
-test_that("geocoded places travel with exported metadata only", {
+test_that("only the geocoded places of what is exported travel with it", {
   dir <- local_tempdir()
-  src <- fixture(dir)
-  write_geocodes(src, data.frame(place = "Berlin, Germany", latitude = 52.52, longitude = 13.4))
+  src <- file.path(dir, "source.db")
+  build_db(
+    src,
+    default_local(),
+    metadata = meta_df(
+      c("A", "B"),
+      extra = list(geo_loc_name_city = c("Berlin", "Munich"))
+    )
+  )
+  write_geocodes(src, data.frame(
+    place = c("Berlin", "Munich"),
+    latitude = c(52.52, 48.14),
+    longitude = c(13.4, 11.58)
+  ))
+  places <- function(...) {
+    dest <- file.path(dir, "out.db")
+    export_database(src, dest, "A", ...)
+    read_geocodes(dest)$place
+  }
 
-  with_meta <- file.path(dir, "with.db")
-  export_database(src, with_meta, "A", "sample_collection_date")
-  expect_identical(read_geocodes(with_meta)$place, "Berlin, Germany")
-
-  without <- file.path(dir, "without.db")
-  export_database(src, without, "A", include_metadata = FALSE)
-  expect_identical(nrow(read_geocodes(without)), 0L)
+  expect_identical(places("geo_loc_name_city"), "Berlin")
+  expect_identical(places("sample_collection_date"), character(0))
+  expect_identical(places(include_metadata = FALSE), character(0))
 })
 
 test_that("provenance claims about left-out results are cleared in the export", {

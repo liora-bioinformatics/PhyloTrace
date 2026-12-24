@@ -4,7 +4,7 @@
 # container of saved Plots (see group.R / item.R).
 
 box::use(
-  bslib[page_sidebar, sidebar, tooltip],
+  bslib[as_fill_carrier, nav_item, nav_menu, nav_panel, tooltip],
   DT[datatable, dataTableProxy, DTOutput, JS, renderDT, selectRows],
   jsonlite[fromJSON, toJSON],
   rlang[`%||%`],
@@ -12,7 +12,6 @@ box::use(
     actionButton,
     dateRangeInput,
     div,
-    hr,
     icon,
     isolate,
     modalButton,
@@ -31,13 +30,15 @@ box::use(
     showModal,
     showNotification,
     span,
+    tagAppendAttributes,
     tagList,
+    tags,
     textAreaInput,
     textInput,
     uiOutput,
     updateDateRangeInput,
   ],
-  shinyWidgets[pickerInput, pickerOptions],
+  shinyWidgets[pickerInput],
 )
 
 box::use(
@@ -53,39 +54,52 @@ box::use(
   app / view / analysis_dashboard / group,
 )
 
+#' Analysis Dashboard Navbar Menu
+#'
+#' The "Analysis Dashboard" entry of the main navbar: a dropdown that lists the
+#' Analyses of the loaded database, like the "Database Browser" one lists its
+#' interfaces (app/view/database.R). They all share one tab, since an Analysis
+#' can also be shown together with the others; its own link in the menu is
+#' hidden (main.scss) and the entries of `output$menu` stand in for it.
+#'
 #' @export
 ui <- function(id) {
   ns <- NS(id)
 
-  page_sidebar(
-    fillable = TRUE,
-    shinyjs::useShinyjs(),
-    sidebar = sidebar(
+  nav_menu(
+    title = "Analysis Dashboard",
+    value = "analysis_dashboard_menu",
+    nav_item(uiOutput(ns("menu"))),
+    as_fill_carrier(nav_panel(
       title = "Analysis Dashboard",
-      width = "280px",
-      actionButton(
-        ns("trigger_group_modal"),
-        "Add Analysis",
-        icon = icon("folder-plus"),
-        class = "btn-success w-100 mb-3"
-      ),
-      uiOutput(ns("sidebar_navigation"))
-    ),
-    # pt-delayed-busy (app/js/delayed-busy.js): a re-render of the stack that
-    # runs past a short delay shows a spinner over it rather than cards
-    # emptying and refilling one by one; a fast one shows nothing.
-    div(
-      class = "ad-stack-host pt-delayed-busy",
-      div(
-        class = "ad-group-stack",
-        uiOutput(ns("groups_vertical_stack"))
-      ),
-      div(
-        class = "ad-stack-busy",
-        div(class = "spinner-border", role = "status"),
-        span(class = "visually-hidden", "Loading analyses")
-      )
-    )
+      value = "analysis_dashboard_panel",
+      shinyjs::useShinyjs(),
+      # .db-section lets main.scss run the tab edge to edge.
+      as_fill_carrier(div(
+        class = "db-section",
+        div(
+          class = "ad-page",
+          # The setup of an Analysis, in place of the stack while it is open
+          # (main.scss hides the stack, so that it keeps its rendered cards).
+          uiOutput(ns("setup"), class = "ad-setup-host"),
+          # pt-delayed-busy (app/js/delayed-busy.js): a re-render of the stack
+          # that runs past a short delay shows a spinner over it rather than
+          # cards emptying and refilling one by one; a fast one shows nothing.
+          div(
+            class = "ad-stack-host pt-delayed-busy",
+            div(
+              class = "ad-group-stack",
+              uiOutput(ns("groups_vertical_stack"))
+            ),
+            div(
+              class = "ad-stack-busy",
+              div(class = "spinner-border", role = "status"),
+              span(class = "visually-hidden", "Loading analyses")
+            )
+          )
+        )
+      ))
+    ))
   )
 }
 
@@ -120,7 +134,11 @@ server <- function(
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
+    # The Analysis picked in the menu, by id, or "all".
     current_view <- reactiveVal("all")
+
+    # Advances when a pick in the menu should bring the dashboard to the front.
+    request_show <- reactiveVal(0L)
 
     # Requests bubbled up to main.R. Each carries a monotonic `n` so repeated
     # clicks on the same target still fire the downstream observeEvent.
@@ -172,6 +190,7 @@ server <- function(
     observeEvent(
       session_reset(),
       {
+        setup(NULL)
         current_view("all")
         sync_db()
       },
@@ -207,25 +226,61 @@ server <- function(
       })
     })
 
-    # ----------------------------------------------- Analysis setup wizard ---
-    # Creating (or editing) an Analysis walks the user through two steps:
-    #   1. name + optional description
-    #   2. the isolate table — the set every plot in this Analysis will use
-    # `editing_analysis` is NULL while creating, or the id being edited. The
-    # step values live in reactiveVals so they survive the modal being re-shown
-    # as the user moves between steps.
-    wizard_step <- reactiveVal(1L)
-    editing_analysis <- reactiveVal(NULL)
-    wizard_name <- reactiveVal("")
-    wizard_desc <- reactiveVal("")
-    wizard_selection <- reactiveVal(NULL)
+    # The picked Analysis, or "all" once it has been deleted.
+    shown_view <- reactive({
+      view <- current_view()
+      if (view %in% analyses()$id) view else "all"
+    })
 
-    # Isolate names ticked in the wizard's table right now — kept separately
+    # ------------------------------------------------------ Analysis setup ---
+    # Creating or editing an Analysis takes over the body of the tab: its name,
+    # an optional description, and the isolates every plot in it will use.
+    #
+    # NULL while no setup is open, otherwise a list with the Analysis's `id`
+    # (NULL for a new one), the `name`, `desc` and `selection` to start from,
+    # and `n_plots`, the number of plots already saved in it.
+    setup <- reactiveVal(NULL)
+
+    open_setup <- function(values) {
+      # Read now: they may come from reactives, out of reach after the flush.
+      force(values)
+      # An open one is closed first, in a flush of its own: its table would
+      # otherwise report its ticked rows into the new one.
+      if (!is.null(isolate(setup()))) {
+        setup(NULL)
+        session$onFlushed(function() open_setup(values))
+        return()
+      }
+      wiz_checked(values$selection %||% character(0))
+      wiz_field("")
+      setup(values)
+    }
+
+    # A new Analysis, from the menu or the empty dashboard. One that is being
+    # set up already is kept as it is.
+    add_analysis <- function() {
+      if (is.null(setup()) || !is.null(setup()$id)) {
+        open_setup(list(
+          name = paste("Analysis", nrow(analyses()) + 1L),
+          desc = "",
+          n_plots = 0L
+        ))
+      }
+    }
+
+    # Isolate names ticked in the setup's table right now — kept separately
     # from input$wiz_table_rows_selected (row *indices*, which point at
     # different isolates once the time window changes and the table
     # re-renders) so a tick survives narrowing or widening the window. Seeded
-    # from wizard_selection() each time step 2 is (re)shown; see show_wizard().
+    # each time a setup is opened; see open_setup().
     wiz_checked <- reactiveVal(character(0))
+
+    # The time filter: the column it works along ("" for none) and its window.
+    # Held here rather than read from the inputs, which still report the last
+    # setup's filter when the next one opens. Every setup starts without one: a
+    # leftover filter would restrict the new selection unasked.
+    wiz_field <- reactiveVal("")
+    wiz_range <- reactiveVal(NULL)
 
     # Isolate metadata backing the selection step — the same table the
     # Visualization module's isolate picker shows, drawn from the same shared
@@ -261,8 +316,8 @@ server <- function(
     # free-text collection date) unreadable. NULL when no column is chosen.
     wiz_dates <- reactive({
       meta <- settings_meta()
-      col <- input$wiz_date_field
-      if (is.null(meta) || is.null(col) || !nzchar(col)) {
+      col <- wiz_field()
+      if (is.null(meta) || !nzchar(col)) {
         return(NULL)
       }
       if (!col %in% names(meta)) {
@@ -277,15 +332,18 @@ server <- function(
       meta <- settings_meta()
       req(meta)
       d <- wiz_dates()
-      rng <- input$wiz_date_range
-      if (is.null(d) || is.null(rng) || length(rng) != 2 || anyNA(rng)) {
+      if (is.null(d)) {
         return(meta)
       }
-      keep <- in_date_range(meta[[input$wiz_date_field]], rng)
+      rng <- wiz_range()
+      if (length(rng) != 2 || anyNA(rng)) {
+        return(meta)
+      }
+      keep <- in_date_range(meta[[wiz_field()]], rng)
       meta[keep, , drop = FALSE]
     })
 
-    # Isolate names the wizard's table currently represents as "selected": the
+    # Isolate names the setup's table currently represents as "selected": the
     # ticked set if anything is ticked, otherwise every isolate the active
     # time window leaves (all of them, with no window) — the same "empty
     # means everything visible" convention the Visualization module's isolate
@@ -300,170 +358,124 @@ server <- function(
       if (length(ticked)) ticked else tbl$isolate
     }
 
-    # Displays the multi-step analysis creation and editing wizard modal
-    show_wizard <- function() {
-      creating <- is.null(editing_analysis())
-      if (identical(wizard_step(), 1L)) {
-        showModal(modalDialog(
-          title = if (creating) "New Analysis" else "Analysis settings",
-          # allow-free-text: name/description are display text, so they take
-          # spaces and punctuation (see isExemptFromCharset in app/js/index.js).
-          div(
-            class = "allow-free-text",
+    # Rebuilt only when a setup is opened or closed: a change to the database
+    # meanwhile must not discard what was typed.
+    output$setup <- renderUI({
+      s <- setup()
+      if (!is.null(s)) isolate(setup_ui(s))
+    })
+
+    setup_ui <- function(s) {
+      dates <- wiz_date_choices()
+
+      div(
+        class = "ad-setup",
+        tags$h2(
+          class = "ad-setup-title",
+          if (is.null(s$id)) "New Analysis" else "Analysis settings"
+        ),
+        # allow-free-text: name/description are display text, so they take
+        # spaces and punctuation (see isExemptFromCharset in app/js/index.js).
+        div(
+          class = "allow-free-text ad-setup-fields",
+          tagAppendAttributes(
             textInput(
               ns("wiz_name"),
               "Analysis name",
-              value = wizard_name(),
+              value = s$name,
               width = "100%"
             ),
-            textAreaInput(
-              ns("wiz_desc"),
-              "Description (optional)",
-              value = wizard_desc(),
-              width = "100%",
-              rows = 3
-            )
+            maxlength = analysis_store$NAME_MAX_CHARS,
+            .cssSelector = "input"
           ),
-          footer = tagList(
-            modalButton("Cancel"),
-            actionButton(
-              ns("wiz_next"),
-              "Next",
-              icon = icon("arrow-right"),
-              class = "btn-primary"
-            )
+          textAreaInput(
+            ns("wiz_desc"),
+            "Description (optional)",
+            value = s$desc,
+            width = "100%",
+            rows = 2
+          )
+        ),
+        div(
+          class = "selection-modal-toolbar",
+          actionButton(
+            ns("wiz_sel_all"),
+            title = "Select all",
+            label = "All",
+            icon = icon("check-double")
           ),
-          easyClose = TRUE
-        ))
-      } else {
-        # Editing an Analysis that already holds plots: warn up front that the
-        # isolate set is what those plots were built from.
-        n_saved <- 0L
-        if (!creating) {
-          saved_plots <- guard_db(
-            "Opening the Analysis settings",
-            analysis_store$list_plots(db_path(), editing_analysis())
-          )
-          if (db_failed(saved_plots)) {
-            return()
-          }
-          n_saved <- nrow(saved_plots)
-        }
-        retro_warning <- if (n_saved > 0) {
-          plural <- if (n_saved == 1) "" else "s"
-          tooltip(
-            div(
-              class = "ad-retro-warning",
-              icon("triangle-exclamation"),
-              sprintf(" %d saved plot%s built from this set", n_saved, plural)
-            ),
-            sprintf(
-              paste(
-                "This Analysis already contains %d saved plot%s built from",
-                "the current isolate set. Changing it re-bases them onto",
-                "different data — they will be flagged as out of date."
-              ),
-              n_saved,
-              plural
-            )
-          )
-        }
-
-        # Sticky across reopens, like the Visualization module's isolate
-        # picker: the ticked set carries over from wizard_selection() (the
-        # prior/persisted selection — from an edited Analysis, or from
-        # wiz_back on the way out of step 2) and the date controls come back
-        # holding whatever they were last set to rather than resetting, so
-        # neither Back nor reopening to edit discards a chosen time window.
-        wiz_checked(wizard_selection() %||% character(0))
-        dates <- wiz_date_choices()
-        field <- isolate(input$wiz_date_field) %||% ""
-        rng <- isolate(input$wiz_date_range)
-
-        showModal(div(
-          class = "selection-modal",
-          modalDialog(
-            title = NULL,
-            div(
-              class = "selection-modal-toolbar",
-              actionButton(
-                ns("wiz_sel_all"),
-                title = "Select all",
-                label = "All",
-                icon = icon("check-double")
-              ),
-              actionButton(
-                ns("wiz_sel_none"),
-                title = "Select none",
-                label = "None",
-                icon = icon("xmark")
-              ),
-              retro_warning,
-              uiOutput(ns("wiz_sel_count"), class = "selection-modal-count")
-            ),
-            div(
-              class = "isolate-selection-table",
-              DTOutput(ns("wiz_table"), fill = FALSE)
-            ),
-            footer = tagList(
-              # Shares the footer row with the buttons (pushed to its left by
-              # .selection-modal-filter); omitted when the database has no
-              # date-typed column to filter along.
-              if (length(dates)) {
-                div(
-                  class = "selection-modal-filter",
-                  pickerInput(
-                    ns("wiz_date_field"),
-                    label = NULL,
-                    choices = c("No time filter" = "", dates),
-                    selected = if (field %in% dates) field else "",
-                    width = "fit"
-                  ),
-                  div(
-                    id = ns("wiz_date_range_wrap"),
-                    dateRangeInput(
-                      ns("wiz_date_range"),
-                      label = NULL,
-                      start = rng[1],
-                      end = rng[2],
-                      separator = "–",
-                      width = "17rem"
-                    )
-                  )
+          actionButton(
+            ns("wiz_sel_none"),
+            title = "Select none",
+            label = "None",
+            icon = icon("xmark")
+          ),
+          span(
+            class = "ad-setup-hint",
+            "Isolates for every plot of this Analysis. None selected means all shown."
+          ),
+          # The isolate set is what the saved plots were built from.
+          if (s$n_plots > 0L) {
+            tooltip(
+              div(
+                class = "ad-retro-warning",
+                icon("triangle-exclamation"),
+                sprintf(
+                  " %d saved plot%s built from this set",
+                  s$n_plots,
+                  if (s$n_plots == 1L) "" else "s"
                 )
-              },
-              modalButton("Cancel"),
-              actionButton(ns("wiz_back"), "Back", icon = icon("arrow-left")),
-              actionButton(
-                ns("wiz_confirm"),
-                if (creating) "Create Analysis" else "Save settings",
-                class = "btn-primary"
+              ),
+              paste(
+                "Changing the selection marks saved plots as out of date.",
+                "Reopening a plot rebuilds it with the new selection."
               )
-            ),
-            easyClose = TRUE
+            )
+          },
+          uiOutput(ns("wiz_sel_count"), class = "selection-modal-count")
+        ),
+        div(
+          class = "isolate-selection-table",
+          DTOutput(ns("wiz_table"), fill = FALSE)
+        ),
+        div(
+          class = "ad-setup-footer",
+          # Shares the row with the buttons (pushed to its left by
+          # .selection-modal-filter); omitted when the database has no
+          # date-typed column to filter along.
+          if (length(dates)) {
+            div(
+              class = "selection-modal-filter",
+              pickerInput(
+                ns("wiz_date_field"),
+                label = NULL,
+                choices = c("No time filter" = "", dates),
+                width = "fit"
+              ),
+              # Without a column it has nothing to filter; the observer on
+              # input$wiz_date_field owns its state from then on.
+              shinyjs::disabled(dateRangeInput(
+                ns("wiz_date_range"),
+                label = NULL,
+                separator = "–",
+                width = "17rem"
+              ))
+            )
+          },
+          actionButton(ns("wiz_cancel"), "Cancel"),
+          actionButton(
+            ns("wiz_confirm"),
+            if (is.null(s$id)) "Create Analysis" else "Save settings",
+            class = "btn-primary"
           )
-        ))
-        # The range input is created enabled; disable it right away when the
-        # modal opens with no column chosen (the observer on
-        # input$wiz_date_field owns it from then on).
-        shinyjs::toggleState(
-          "wiz_date_range",
-          condition = nzchar(field) && field %in% dates
         )
-      }
+      )
     }
 
-    # "Add Analysis" starts a fresh wizard.
-    observeEvent(input$trigger_group_modal, {
-      editing_analysis(NULL)
-      wizard_name(paste("Analysis", nrow(isolate(analyses())) + 1L))
-      wizard_desc("")
-      wizard_selection(NULL)
-      wizard_step(1L)
-      show_wizard()
-    })
+    observeEvent(input$add_analysis, add_analysis())
+    observeEvent(input$wiz_cancel, setup(NULL))
 
-    # The pencil on an Analysis card reopens the same wizard, prefilled.
+    # The pencil on an Analysis card opens the same setup, prefilled.
     handle_edit_settings <- function(analysis_id) {
       row <- guard_db(
         "Opening the Analysis settings",
@@ -472,32 +484,28 @@ server <- function(
       if (db_failed(row) || is.null(row)) {
         return()
       }
-      editing_analysis(analysis_id)
-      wizard_name(row$name)
-      wizard_desc(if (is.na(row$description)) "" else row$description)
-      wizard_selection(.parse_selection(row$isolate_selection))
-      wizard_step(1L)
-      show_wizard()
+      plots <- guard_db(
+        "Opening the Analysis settings",
+        analysis_store$list_plots(db_path(), analysis_id)
+      )
+      if (db_failed(plots)) {
+        return()
+      }
+      open_setup(list(
+        id = analysis_id,
+        name = analysis_store$limit_name(row$name),
+        desc = if (is.na(row$description)) "" else row$description,
+        selection = .parse_selection(row$isolate_selection),
+        n_plots = nrow(plots)
+      ))
     }
-
-    observeEvent(input$wiz_next, {
-      wizard_name(if (is.null(input$wiz_name)) "" else input$wiz_name)
-      wizard_desc(if (is.null(input$wiz_desc)) "" else input$wiz_desc)
-      wizard_step(2L)
-      show_wizard()
-    })
-
-    observeEvent(input$wiz_back, {
-      # Carry the table's current ticks back so returning to step 2 keeps them.
-      wizard_selection(selected_from_table())
-      wizard_step(1L)
-      show_wizard()
-    })
 
     # Switching the time axis re-bases the window on the new column's own
     # span, since a window tuned for the collection date is meaningless on,
     # say, the date an isolate entered the database.
     observeEvent(input$wiz_date_field, {
+      wiz_range(NULL)
+      wiz_field(input$wiz_date_field)
       d <- wiz_dates()
       shinyjs::toggleState("wiz_date_range", condition = !is.null(d))
       if (is.null(d) || all(is.na(d))) {
@@ -505,6 +513,7 @@ server <- function(
       }
       # A bare year runs to 31 December, so the window ends there too.
       span <- date_extent(settings_meta()[[input$wiz_date_field]])
+      wiz_range(c(span[[1]], span[[2]]))
       updateDateRangeInput(
         session,
         "wiz_date_range",
@@ -515,22 +524,28 @@ server <- function(
       )
     })
 
+    observeEvent(input$wiz_date_range, wiz_range(input$wiz_date_range))
+
     # Isolates ticked in the table, held by name rather than by row index so
     # that changing the window — which re-renders the table and renumbers its
-    # rows — does not silently discard them.
+    # rows — does not silently discard them. The table only speaks for the rows
+    # it shows: those outside the window keep their tick.
     observeEvent(
       input$wiz_table_rows_selected,
       {
-        rows <- input$wiz_table_rows_selected
-        tbl <- wiz_filtered()
-        wiz_checked(if (length(rows)) tbl$isolate[rows] else character(0))
+        shown <- wiz_filtered()$isolate
+        ticked <- shown[input$wiz_table_rows_selected]
+        wiz_checked(c(setdiff(wiz_checked(), shown), ticked))
       },
       ignoreNULL = FALSE
     )
 
-    # Renders the interactive DataTables view for isolate selection in wizard step 2
+    # Renders the interactive DataTables view for isolate selection
     output$wiz_table <- renderDT(
       {
+        # Without a setup there is no table: a page that kept the last one
+        # would show it, with its ticks, in the next setup first.
+        req(setup())
         tbl <- wiz_filtered()
         req(tbl)
 
@@ -540,10 +555,9 @@ server <- function(
         # column the time filter is currently set to, moved to sit right
         # after it — mirrors the Visualization module's isolate picker (see
         # app/view/visualization_plot.R).
-        date_col <- input$wiz_date_field
+        date_col <- wiz_field()
         pin_cols <- if (
-          !is.null(date_col) &&
-            nzchar(date_col) &&
+          nzchar(date_col) &&
             !identical(date_col, "isolate") &&
             date_col %in% names(tbl)
         ) {
@@ -634,7 +648,9 @@ server <- function(
     )
     observeEvent(input$wiz_sel_none, selectRows(wiz_proxy, NULL))
 
-    # Writes the wizard's collected settings. `isolate_universe` records the
+    outputOptions(output, "wiz_table", suspendWhenHidden = FALSE)
+
+    # Writes the setup's settings. `isolate_universe` records the
     # concrete isolate list the database held at this moment even when nothing
     # is restricted, so isolates added later are detectable (see the drift hint
     # on the Analysis card).
@@ -651,20 +667,21 @@ server <- function(
       universe_json <- as.character(
         toJSON(as.character(meta$isolate), auto_unbox = FALSE)
       )
-      nm <- wizard_name()
+      nm <- trimws(input$wiz_name %||% "")
       if (!nzchar(nm)) {
         nm <- "Analysis"
       }
-      desc <- wizard_desc()
+      desc <- input$wiz_desc %||% ""
       desc <- if (nzchar(desc)) desc else NULL
+      aid <- setup()$id
 
       # The write is guarded because the database can be gone by the time the
-      # user confirms - deleted or unmounted while the wizard was open - and an
+      # user confirms - deleted or unmounted while the setup was open - and an
       # error escaping this observer would end the session rather than the
-      # click. The modal stays up so the entered settings are not lost.
+      # click. The setup stays open so the entered settings are not lost.
       written <- tryCatch(
         {
-          if (is.null(editing_analysis())) {
+          if (is.null(aid)) {
             new_id <- analysis_store$add_analysis(
               db_path(),
               nm,
@@ -676,7 +693,7 @@ server <- function(
           } else {
             analysis_store$update_analysis_settings(
               db_path(),
-              editing_analysis(),
+              aid,
               nm,
               desc,
               sel_json,
@@ -700,9 +717,12 @@ server <- function(
 
       db_events$bump(db_rev, "analyses")
       removeModal()
+      setup(NULL)
     }
 
     observeEvent(input$wiz_confirm, {
+      # A second press, after the first has closed the setup.
+      req(setup())
       if (!length(selected_from_table())) {
         showNotification(
           "No isolates left to select — widen the time filter.",
@@ -711,7 +731,7 @@ server <- function(
         return()
       }
 
-      aid <- editing_analysis()
+      aid <- setup()$id
 
       # Editing an existing Analysis that already holds plots: changing the
       # isolate set retroactively re-bases every saved plot onto different
@@ -749,14 +769,10 @@ server <- function(
           showModal(modalDialog(
             title = "⚠️ Change isolate selection?",
             paste0(
-              "This Analysis already contains ",
               n_plots,
               " saved plot",
-              if (n_plots == 1) "" else "s",
-              ". They were built from the current isolate set; changing it",
-              " means they no longer match the data they were saved with.",
-              " Affected plots will be flagged on the dashboard, and",
-              " reopening one rebuilds it against the new selection."
+              if (n_plots == 1) " uses" else "s use",
+              " the current selection and will be marked as out of date."
             ),
             footer = tagList(
               modalButton("Cancel"),
@@ -775,40 +791,76 @@ server <- function(
       commit_settings()
     })
 
-    observeEvent(input$confirm_selection_change, commit_settings())
+    observeEvent(input$confirm_selection_change, {
+      req(setup())
+      commit_settings()
+    })
 
-    # Renders the sidebar dropdown to switch view filter between analyses
-    output$sidebar_navigation <- renderUI({
+    # The menu entry that stands for what the tab shows.
+    current_entry <- reactive({
+      s <- setup()
+      if (is.null(s)) shown_view() else as.character(s$id %||% "add")
+    })
+
+    # Marked in the page: drawing the menu again on a pick would take it from
+    # under the pointer, which opens it once more (app/js/navbar-menu.js).
+    observeEvent(current_entry(), {
+      shinyjs::runjs(sprintf(
+        "$('#%s .dropdown-item').each(function() {
+           var on = $(this).attr('data-entry') === '%s';
+           $(this).toggleClass('ad-current', on).attr('aria-current', on ? 'page' : null);
+         });",
+        ns("menu"),
+        current_entry()
+      ))
+    })
+
+    # The entries of the navbar menu. The current one must not be marked with
+    # Bootstrap's `active`: Shiny takes that for a second open tab and then
+    # reports none at all, so a reopened database forgets its tab.
+    output$menu <- renderUI({
       df <- analyses()
-      choices_list <- c("Show All Analyses" = "all")
+      current <- isolate(current_entry())
 
-      if (nrow(df) > 0) {
-        for (i in seq_len(nrow(df))) {
-          choices_list[df$name[i]] <- as.character(df$id[i])
-        }
-      }
-
-      # Keep the current selection valid after a delete.
-      sel <- isolate(current_view())
-      if (!sel %in% choices_list) {
-        sel <- "all"
-      }
-
-      pickerInput(
-        ns("selected_group_view"),
-        "Navigate Analyses",
-        choices = choices_list,
-        selected = sel,
-        options = pickerOptions(
-          title = "No analysis",
-          size = 10,
-          container = "body"
+      entry <- function(value, label, icon = NULL) {
+        tags$a(
+          href = "#",
+          class = paste("dropdown-item", if (value == current) "ad-current"),
+          `aria-current` = if (value == current) "page",
+          `data-entry` = value,
+          title = label,
+          onclick = sprintf(
+            "Shiny.setInputValue('%s', '%s', {priority: 'event'}); return false;",
+            ns("pick"),
+            value
+          ),
+          icon,
+          label
         )
+      }
+
+      div(
+        # pt-no-lock: like the links of the real tabs, a pick must not raise the
+        # busy shield (app/js/busy-shield.js). It would cover the pointer, which
+        # counts as leaving the menu and opens it again once the shield is gone.
+        class = "ad-menu pt-no-lock",
+        entry("all", "All Analyses"),
+        if (nrow(df)) {
+          div(class = "ad-menu-list", Map(entry, as.character(df$id), df$name))
+        },
+        tags$hr(class = "dropdown-divider"),
+        entry("add", "Add Analysis", icon("folder-plus"))
       )
     })
 
-    observeEvent(input$selected_group_view, {
-      current_view(input$selected_group_view)
+    observeEvent(input$pick, {
+      if (identical(input$pick, "add")) {
+        add_analysis()
+      } else {
+        setup(NULL)
+        current_view(input$pick)
+      }
+      request_show(request_show() + 1L)
     })
 
     # Renders the list of active analysis group UI modules
@@ -816,28 +868,20 @@ server <- function(
       df <- analyses()
 
       if (nrow(df) == 0) {
-        return(p(
-          class = "ad-empty ad-empty-block",
-          paste(
-            "No analyses yet. Click 'Add Analysis' to create a container,",
-            "then build and save plots into it from the Visualization tab."
+        return(div(
+          class = "ad-empty-block",
+          p(class = "ad-empty", "No analyses yet."),
+          actionButton(
+            ns("add_analysis"),
+            "Add Analysis",
+            icon = icon("folder-plus"),
+            class = "btn-success"
           )
         ))
       }
 
-      view <- current_view()
-      visible_ids <- if (view == "all") {
-        df$id
-      } else {
-        intersect(df$id, suppressWarnings(as.numeric(view)))
-      }
-
-      if (length(visible_ids) == 0) {
-        return(p(
-          class = "ad-empty",
-          "The selected analysis is no longer active."
-        ))
-      }
+      view <- shown_view()
+      visible_ids <- if (view == "all") df$id else as.integer(view)
 
       lapply(visible_ids, function(a_id) {
         group$ui(ns(paste0("group_instance_", a_id)))
@@ -846,10 +890,11 @@ server <- function(
 
     # Keep outputs live while the panel is detached from the DOM (nav_remove on
     # session reset) so reset-triggered changes propagate before re-insertion.
-    outputOptions(output, "sidebar_navigation", suspendWhenHidden = FALSE)
+    outputOptions(output, "menu", suspendWhenHidden = FALSE)
     outputOptions(output, "groups_vertical_stack", suspendWhenHidden = FALSE)
 
     list(
+      request_show = request_show,
       request_add_plot = request_add_plot,
       request_open_plot = request_open_plot
     )

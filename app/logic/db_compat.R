@@ -113,8 +113,8 @@ check_db_loadable <- function(db_path) {
     return(list(
       ok = FALSE,
       reason = paste0(
-        "The database file is no longer at this location. It may have been ",
-        "moved, renamed, deleted, or is on a disconnected drive."
+        "The database file was not found. It may have been moved, renamed ",
+        "or deleted."
       )
     ))
   }
@@ -432,7 +432,7 @@ mlst_scheme_relation <- function(local, ext) {
       adopt_default = TRUE,
       note = paste(
         "The loaded database has no classical MLST scheme. Adopt the imported one",
-        "to type sequence types for new isolates too."
+        "to assign sequence types to new isolates."
       )
     ))
   }
@@ -444,9 +444,8 @@ mlst_scheme_relation <- function(local, ext) {
       sprintf("Different scheme: %s (advisory)", why),
       classical = FALSE,
       note = paste(
-        "The imported database uses a different classical MLST scheme, so its",
-        "sequence types are not comparable with the local ones. Its classical",
-        "MLST results are left out unless you tick them."
+        "The databases use different classical MLST schemes. Sequence types are",
+        "not comparable and are not imported by default."
       )
     )
   }
@@ -510,8 +509,8 @@ mlst_scheme_relation <- function(local, ext) {
     adopt = TRUE,
     adopt_default = FALSE,
     note = paste(
-      "The imported database carries a newer copy of the same classical MLST",
-      "scheme. Adopt it to replace the local copy."
+      "The imported database has a newer version of this scheme. Adopt it to",
+      "replace the local one."
     )
   )
 }

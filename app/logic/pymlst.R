@@ -247,7 +247,11 @@ start_typing <- function(
     ),
     wd = dirname(db_path),
     # cleanup_tree terminates child Python subprocesses to prevent orphaned locks on the SQLite database
-    cleanup_tree = TRUE
+    cleanup_tree = TRUE,
+    # cleanup_tree needs a living R. When R is killed or crashes, processx's
+    # supervisor stops the script; otherwise it would type every remaining
+    # genome. Windows ends the process together with R by itself.
+    supervise = .Platform$OS.type != "windows"
   )
 }
 
@@ -572,7 +576,7 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL, cache = NULL) 
     if (grepl("No path was found for the core genome", chunk)) {
       return(outcome(
         "Incompatible",
-        "No core genes matched - assembly likely does not match the scheme species."
+        "No core genes matched. The assembly may be from a different species."
       ))
     }
     if (grepl("BLAT binary was not found", chunk)) {

@@ -30,11 +30,7 @@ failure <- function(reason) {
 db_failure_reason <- function(e) {
   msg <- conditionMessage(e)
   if (grepl("database is (locked|busy)", msg, ignore.case = TRUE)) {
-    paste(
-      "the database is locked by another process (a typing run, an import, or",
-      "another PhyloTrace session using the same file). Try again once it has",
-      "finished."
-    )
+    "the database is in use by another process. Please try again later."
   } else {
     msg
   }

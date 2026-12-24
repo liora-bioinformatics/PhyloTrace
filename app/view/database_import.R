@@ -761,8 +761,7 @@ server <- function(
       div(
         class = "dest-label is-empty",
         icon("circle-info"),
-        " Typing is writing to this database. Merge and restore are available",
-        " again once the run has finished."
+        " Merge and restore are not available while typing is running."
       )
     })
 
@@ -835,8 +834,7 @@ server <- function(
         "Staged typing results",
         div(
           class = "dest-label is-empty mb-2",
-          "These isolates have allele profiles but no sequences, so they are",
-          " available in the Tree and MST views only."
+          "Available in the Tree and MST only."
         ),
         lapply(seq_len(nrow(sets)), function(i) {
           div(
@@ -894,7 +892,7 @@ server <- function(
               icon("triangle-exclamation"),
               " ",
               strong("This database cannot be merged."),
-              " It was not built from the same scheme as the loaded database."
+              " It uses a different scheme."
             )
           )
         ))
@@ -937,7 +935,7 @@ server <- function(
               class = "dest-label is-empty",
               icon("circle-info"),
               sprintf(
-                " %d isolate(s) are already in the database with an identical allele profile and will be skipped.",
+                " %d identical isolate(s) already in the database will be skipped.",
                 p$n_identical_dupes
               )
             )
@@ -948,8 +946,7 @@ server <- function(
               icon("table-columns"),
               " ",
               strong("New metadata fields: "),
-              paste(field_labels_for(p$metadata_only_ext), collapse = ", "),
-              " — selected fields are added as new columns."
+              paste(field_labels_for(p$metadata_only_ext), collapse = ", ")
             )
           }
         ),
@@ -958,7 +955,7 @@ server <- function(
             "Resolve name conflicts",
             div(
               class = "dest-label is-empty mb-2",
-              "These isolates already exist locally under the same name but carry a different allele profile."
+              "These isolate names already exist with a different allele profile."
             ),
             lapply(seq_len(nrow(cl)), function(i) {
               if (!cl$isolate[i] %in% clashes()) {
@@ -1007,8 +1004,7 @@ server <- function(
             tags$br(),
             span(
               class = "small",
-              "Allele hashes link straight to this database. Integer allele",
-              " numbers from another tool need their allele sequences too."
+              "Allele numbers from other tools also need the allele sequences."
             )
           ),
           staged_ui()
@@ -1038,8 +1034,7 @@ server <- function(
                 icon("triangle-exclamation"),
                 " ",
                 strong("These results cannot be linked to this database."),
-                " Without a link from each call to a real allele, any distance we",
-                " computed would be meaningless."
+                " See the checks for details."
               )
             }
           ),
@@ -1076,9 +1071,8 @@ server <- function(
           div(
             class = "dest-label is-empty",
             icon("circle-info"),
-            " These isolates are staged beside the database, not merged into it:",
-            " a profile table carries no sequences, so they can contribute allele",
-            " identity to the Tree and MST but cannot be typed against."
+            " These isolates are not merged into the database. They are",
+            " available in the Tree and MST only."
           ),
           if (length(clash)) {
             div(
@@ -1204,7 +1198,7 @@ server <- function(
           strong("Typing results added."),
           tags$br(),
           sprintf(
-            "%d isolate(s) staged as '%s'. Select the set in Visualization to include them in a Tree or MST.",
+            "%d isolate(s) added as '%s'. Select the set in Visualization to show them in a Tree or MST.",
             length(resolved()$isolates),
             trimws(input$set_name)
           )
@@ -1252,7 +1246,7 @@ server <- function(
     # Tells the user that a typing run blocks merge / restore right now.
     notify_typing_busy <- function(what) {
       showNotification(
-        sprintf("%s is not possible while typing writes to this database.", what),
+        sprintf("%s is not available while typing is running.", what),
         type = "warning",
         duration = 6
       )
@@ -1291,12 +1285,12 @@ server <- function(
           },
           if (adopt) {
             tags$p(
-              "The local classical MLST scheme is replaced by the imported database's scheme."
+              "The classical MLST scheme will be replaced by the imported one."
             )
           },
           tags$p(
             class = "dest-label is-empty",
-            "The current database is saved as a timestamped backup first, so this can be rolled back."
+            "A backup of the current database is created first."
           )
         ),
         footer = tagList(
@@ -1438,7 +1432,7 @@ server <- function(
         if (busy) {
           div(
             class = "dest-label is-empty",
-            "Not available while typing writes to this database."
+            "Not available while typing is running."
           )
         }
       )
@@ -1460,7 +1454,7 @@ server <- function(
         )),
         tags$p(
           class = "dest-label is-empty",
-          "The database being replaced is itself backed up first."
+          "A backup of the current database is created first."
         ),
         footer = tagList(
           modalButton("Cancel"),

@@ -75,7 +75,7 @@ box::use(
 box::use(
   app / logic / date_bins[date_extent, in_date_range],
   app / logic / db_events,
-  app / logic / db_guard[db_failed, guard_db, guard_db_read],
+  app / logic / db_guard[db_failed, db_failure_reason, guard_db, guard_db_read],
   app / logic / db_staging[imported_metadata_wide],
   app / logic / dist_cache[new_dist_cache],
   app / logic / field_labels[field_labels_for],
@@ -95,6 +95,7 @@ box::use(
       export_widget_px,
       write_data_uri
     ],
+  app / logic / analysis_data[record_data],
   app / logic / analysis_store,
   app / logic / ui_hold[hold_on_click, hold_until, release_ui],
   app / logic / viz_layers[default_save_name],
@@ -517,9 +518,9 @@ THUMB_TIMEOUT_MS <- 25000L
 
 # The name a new saved plot is stored under: the typed one, whitespace
 # collapsed and capped so dashboard cards keep their shape, or the default.
-.save_name <- function(typed, default, max_chars = 100L) {
+.save_name <- function(typed, default) {
   x <- gsub("\\s+", " ", trimws(paste(typed %||% "", collapse = " ")))
-  if (!nzchar(x)) default else substr(x, 1L, max_chars)
+  analysis_store$limit_name(if (!nzchar(x)) default else x)
 }
 
 .save_message <- function(name, group, overwrite = FALSE) {
@@ -621,7 +622,11 @@ ui <- function(id, plot_type) {
               )),
               shinyjs::hidden(div(
                 id = ns("save_name_wrap"),
-                textInput(ns("save_name"), "Plot name", width = "100%")
+                tagAppendAttributes(
+                  textInput(ns("save_name"), "Plot name", width = "100%"),
+                  maxlength = analysis_store$NAME_MAX_CHARS,
+                  .cssSelector = "input"
+                )
               )),
               hold_on_click(
                 shinyjs::disabled(actionButton(
@@ -706,6 +711,8 @@ server <- function(
   db_path = shiny::reactive(NULL),
   # Local per-isolate metadata, read and cached once by the coordinator.
   viz_metadata = shiny::reactive(NULL),
+  # Checksums of the isolate data (db_store's `state`), recorded with a save.
+  data_state = shiny::reactive(NULL),
   # One row per metadata column: its declared type, distinct-value count,
   # coverage and group. Built once by the coordinator and threaded to every
   # engine, which is what lets their field pickers agree on what a variable is
@@ -902,9 +909,9 @@ server <- function(
       }
       showNotification(
         tagList(
-          tags$strong("Open plots show isolates removed from the database."),
+          tags$strong("Open plots contain removed isolates."),
           tags$br(),
-          "Press Generate in the affected plot tabs to update them."
+          "Generate them again to update."
         ),
         id = "viz-plot-missing",
         type = "warning",
@@ -934,6 +941,9 @@ server <- function(
     # a database is loaded, which must keep working before anything is drawn.
     applied_metadata <- reactiveVal(NULL)
     applied_metadata_all <- reactiveVal(NULL)
+    # Record of the data behind the drawing, stored with it on a save. Taken at
+    # Generate, not at the save: the database may change in between.
+    applied_record <- reactiveVal(NULL)
 
     # The press of Generate last applied, which is what the engines draw on.
     # Set by apply_generate(), after everything above.
@@ -1908,6 +1918,14 @@ server <- function(
       # topology and the table describing it can never disagree afterwards.
       applied_metadata(.subset_meta(isolate(viz_metadata()), sel))
       applied_metadata_all(.subset_meta(isolate(viz_metadata_all()), sel))
+      state <- isolate(data_state())
+      applied_record(if (!is.null(state)) {
+        record_data(
+          state,
+          isolate(applied_metadata())$isolate,
+          isolate(imported_sets())
+        )
+      })
       generated_once(TRUE)
       selection_touched(FALSE)
 
@@ -2069,7 +2087,11 @@ server <- function(
       )
       if (restricted) {
         isolate(selected_isolates(sel))
-        isolate(applied_selection(sel))
+        # Not `applied_selection` once something is drawn: that is the record of
+        # what is on screen, and the difference is what offers Generate.
+        if (!isolate(generated_once())) {
+          isolate(applied_selection(sel))
+        }
       }
     }))
 
@@ -2129,11 +2151,12 @@ server <- function(
           p$name,
           p$plot_type,
           p$inputs_json,
-          thumb
+          thumb,
+          p$data_json
         ),
-        error = function(e) NULL
+        error = identity
       )
-      ok <- !is.null(new_id)
+      ok <- !inherits(new_id, "error")
 
       if (ok) {
         plot_id(as.integer(new_id))
@@ -2158,7 +2181,10 @@ server <- function(
           type = "message"
         )
       } else {
-        showNotification("Could not save the plot.", type = "error")
+        showNotification(
+          paste("Could not save the plot:", db_failure_reason(new_id)),
+          type = "error"
+        )
       }
 
       if (is.function(p$on_done)) {
@@ -2211,6 +2237,25 @@ server <- function(
       # a selection the user has picked and not yet generated.
       effective_selection <- static_sel %||% applied_selection()
 
+      # The figure must be the one the record describes. A plot drawn from other
+      # isolates than the Analysis allows has to be drawn again first.
+      drawn <- applied_metadata_all()$isolate
+      if (
+        !is.null(static_sel) && !is.null(drawn) && !setequal(static_sel, drawn)
+      ) {
+        showNotification(
+          paste(
+            "This Analysis uses a fixed set of isolates.",
+            "Generate the plot again before saving it."
+          ),
+          type = "warning"
+        )
+        if (is.function(on_done)) {
+          on_done(FALSE)
+        }
+        return(invisible(FALSE))
+      }
+
       # `selection` is the *restriction* (NULL = "all isolates"), which on its
       # own can't distinguish "all" at save time from "all" later — so a plot
       # built before isolates were added would silently look unchanged. Record
@@ -2218,7 +2263,8 @@ server <- function(
       # Analysis selection *or* new isolates) is detectable on reopen.
       resolved_selection <- effective_selection
       if (is.null(resolved_selection)) {
-        m <- viz_metadata()
+        # As drawn, not as the database is now.
+        m <- applied_metadata() %||% viz_metadata()
         resolved_selection <- if (is.null(m)) character(0) else m$isolate
       }
 
@@ -2243,6 +2289,7 @@ server <- function(
       pending(list(
         seq = seq,
         inputs_json = as.character(inputs_json),
+        data_json = applied_record(),
         plot_type = plot_type,
         analysis_id = analysis_id,
         plot_id = target_plot_id,
@@ -2315,10 +2362,9 @@ server <- function(
         showModal(modalDialog(
           title = "Overwrite saved plot?",
           paste0(
-            "This replaces the saved plot '",
+            "Replace '",
             if (is.null(existing)) "this plot" else existing$name,
-            "' with the plot currently shown. The previous version cannot",
-            " be recovered."
+            "' with the current plot? This cannot be undone."
           ),
           footer = tagList(
             actionButton(ns("cancel_overwrite_save"), "Cancel"),
@@ -2408,7 +2454,7 @@ server <- function(
           message("Plot restore failed: ", conditionMessage(e))
           showNotification(
             paste(
-              "Some saved settings of this plot could not be restored:",
+              "Some plot settings could not be restored:",
               conditionMessage(e)
             ),
             type = "warning",
@@ -2488,6 +2534,7 @@ server <- function(
       applied_selection(NULL)
       applied_metadata(NULL)
       applied_metadata_all(NULL)
+      applied_record(NULL)
       selection_touched(FALSE)
       generated_once(FALSE)
       pending(NULL)

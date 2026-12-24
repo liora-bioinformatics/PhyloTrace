@@ -40,6 +40,49 @@ GEOCODE_TABLE <- "phylotrace_geocodes"
     file.exists(db_path)
 }
 
+#' Place Strings of Isolates
+#'
+#' Joins postcode/city/state/country (most specific first) into one string per
+#' isolate, so Nominatim resolves each to the finest available point; the
+#' postcode leads its city ("10115 Berlin, Berlin, Germany"), as addresses write
+#' it. The one definition of the cache's keys: the lookup, the count announced
+#' before it and the export all have to agree on them.
+#'
+#' @param meta Data frame of isolate metadata.
+#' @param postcode Logical. `FALSE` gives the coarser string the map retries
+#'   with.
+#' @return Character vector, `""` for an isolate without a place.
+#' @export
+build_place_strings <- function(meta, postcode = TRUE) {
+  col <- function(name) {
+    v <- if (name %in% names(meta)) {
+      meta[[name]]
+    } else {
+      rep(NA_character_, nrow(meta))
+    }
+    v <- trimws(as.character(v))
+    v[is.na(v)] <- ""
+    v
+  }
+  city <- col("geo_loc_name_city")
+  if (postcode) {
+    city <- trimws(paste(col("geo_loc_name_postal_code"), city))
+  }
+  country <- col("geo_loc_name_country")
+  # A state alone is a guess for the geocoder: "WA" comes back as Western
+  # Australia, "IL" as Israel. Without a country it is left out, and
+  # build_map_coords() reports the isolates it leaves with no place.
+  state <- ifelse(nzchar(country), col("geo_loc_name_state_province"), "")
+  vapply(
+    seq_len(nrow(meta)),
+    function(i) {
+      parts <- c(city[i], state[i], country[i])
+      paste(parts[nzchar(parts)], collapse = ", ")
+    },
+    character(1)
+  )
+}
+
 #' Read the Geocode Cache
 #'
 #' @param db_path Character path to the SQLite database file, or `NULL`.

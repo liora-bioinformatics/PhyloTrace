@@ -25,6 +25,7 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / field_labels[CUSTOM_COL_PREFIX, field_labels_for],
   app / logic / functions[table_loading],
+  app / logic / overview_ui[hint_icon],
   app / logic / pymlst[existing_strains],
   app / logic / sheet_grid,
   app / view / database_custom_import,
@@ -709,7 +710,7 @@ server <- function(
         ),
         shiny$div(
           class = "text-muted small mb-3",
-          "Comma-separated. Only these values may be entered."
+          "Separate values with commas."
         )
       )
 
@@ -726,15 +727,22 @@ server <- function(
             },
             shiny$textInput(
               ns("var_name"),
-              "Name",
+              shiny$tagList(
+                "Name",
+                hint_icon(
+                  "variable names",
+                  paste(
+                    "Also used as the column name in exports. In the app,",
+                    "\"sampling_site\" is shown as \"Sampling Site\"."
+                  )
+                )
+              ),
               value = if (editing) def$name[[1]] else "",
               placeholder = "e.g. sampling_site"
             ),
             shiny$div(
               class = "text-muted small mb-3",
-              "Letters, digits, '_' and '-' only — the name doubles as the column",
-              "name when the variable is exported. It is shown prettified:",
-              "\"sampling_site\" reads as \"Sampling Site\"."
+              "Letters, digits, '_' and '-' only."
             ),
             if (editing) {
               shiny$div(
@@ -746,7 +754,7 @@ server <- function(
                 ),
                 shiny$div(
                   class = "text-muted small",
-                  "The type cannot be changed — create a new variable instead."
+                  "The type cannot be changed."
                 )
               )
             } else {
@@ -1042,15 +1050,8 @@ empty_hint <- function(ns) {
     class = "custom-fields-hint",
     shiny$h5("No custom variables yet"),
     shiny$p(
-      "Custom variables are your own metadata fields, on top of the standard",
-      "ones. Each has a name, a type and an optional description, and holds",
-      "one value per isolate."
-    ),
-    shiny$p(
-      "They live inside this database file, so they travel with it and can be",
-      "carried through Export and Import. Once defined they can be shown in",
-      "Browse Entries and used to colour, label and group plots in the",
-      "Visualization module."
+      "Add your own metadata fields and use them to colour, label and group",
+      "isolates in plots."
     ),
     shiny$tags$ul(
       class = "custom-fields-hint_examples",
@@ -1062,14 +1063,7 @@ empty_hint <- function(ns) {
     ),
     shiny$p(
       class = "text-muted",
-      "The type decides what may be entered: a whole-number cell refuses",
-      "\"12.5\", a category cell only accepts one of its allowed values."
-    ),
-    shiny$p(
-      class = "text-muted",
-      "Already keep this information in a spreadsheet? Import it: a table with",
-      "one row per isolate, the isolate name in a column headed \"isolate\"",
-      "(or the first column), and one column per variable."
+      "You can also import them from a spreadsheet with one row per isolate."
     ),
     shiny$div(
       class = "custom-fields-hint_actions",

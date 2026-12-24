@@ -59,9 +59,8 @@ empty_reason <- function(ov, species) {
   if (identical(ov$state, "skipped")) {
     return(sprintf(
       paste(
-        "No classical MLST scheme was available for %s when its isolates were",
-        "typed, so classical MLST was skipped for %s isolate(s). Add a scheme",
-        "under <strong>Scheme Setup</strong> and retype them to obtain STs."
+        "No classical MLST scheme was available for %s when %s isolate(s) were",
+        "typed. Add one under <strong>Scheme Setup</strong> and retype them."
       ),
       species,
       fmt(skipped)
@@ -77,9 +76,8 @@ empty_reason <- function(ov, species) {
     ))
   }
   paste(
-    "No classical MLST results in this database. Isolates of", species,
-    "typed in PhyloTrace receive a classical MLST call once the database",
-    "carries a scheme - see <strong>Scheme Setup</strong>."
+    "No classical MLST results in this database. Sequence types are assigned",
+    "during typing once a scheme is added under <strong>Scheme Setup</strong>."
   )
 }
 
@@ -788,9 +786,8 @@ server <- function(
       info <- stored_scheme()
       if (is.null(info)) {
         return(setup_note(paste(
-          "This database carries no classical MLST scheme, so typing does not",
-          "determine sequence types. Import one below from files you downloaded",
-          "from its provider."
+          "No classical MLST scheme in this database. Import one below to assign",
+          "sequence types."
         )))
       }
       details <- c(

@@ -73,14 +73,12 @@ typing_note <- function(sequences) {
       shiny$icon("circle-info"),
       " Alleles are written as ",
       shiny$strong("sha256 hashes"),
-      " of their DNA sequence — the same allele hashes the same in any",
-      " database, so a peer can compare these isolates against their own."
+      ", which are comparable across databases."
     )),
     if (!identical(sequences, "none")) {
       shiny$tags$p(shiny$tagList(
         shiny$icon("dna"),
-        " The allele sequences are included, so the recipient can link these",
-        " calls to their own alleles whatever identifiers they use."
+        " Allele sequences are included."
       ))
     }
   )
@@ -408,10 +406,7 @@ server <- function(
           selected_isolates(if (length(live$kept)) live$kept else NULL)
           shiny$showNotification(
             sprintf(
-              paste(
-                "%d selected isolate(s) are no longer in the database and",
-                "were removed from the export selection."
-              ),
+              "%d isolate(s) no longer in the database were deselected.",
               length(live$dropped)
             ),
             type = "warning",
@@ -513,7 +508,7 @@ server <- function(
       # visible effect. Say so instead.
       if (!length(isolates())) {
         shiny$showNotification(
-          "This database has no isolates yet — nothing to select for export.",
+          "This database has no isolates yet.",
           type = "warning",
           duration = 5
         )
@@ -879,9 +874,8 @@ server <- function(
                 class = "export-note mb-0",
                 shiny$tagList(
                   shiny$icon("circle-info"),
-                  " The scheme reference, loci and scheme info are always",
-                  " included, so the exported file can be typed against and",
-                  " imported by a peer."
+                  " The cgMLST scheme is always included. Export Analyses",
+                  " from the Analysis Dashboard."
                 )
               )
             }

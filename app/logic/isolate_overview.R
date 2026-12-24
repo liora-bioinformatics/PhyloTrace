@@ -607,9 +607,8 @@ isolate_checks <- function(iso, orphans) {
       "danger",
       sprintf(
         paste(
-          "%d isolate(s) have a different assembly on record than the one their",
-          "allele profile was called from: %s. Their assembly record no longer",
-          "describes their profile; retype them from the intended assembly."
+          "The assembly of %d isolate(s) has changed since typing: %s. Retype",
+          "them from the correct assembly."
         ),
         sum(iso$changed),
         paste(head(iso$isolate[iso$changed], 5), collapse = ", ")
@@ -627,8 +626,7 @@ isolate_checks <- function(iso, orphans) {
       sprintf(
         paste(
           "%d isolates in %d group(s) share an identical assembly: %s. They are",
-          "one genome under several names, so they count twice in clusters and",
-          "statistics."
+          "counted more than once in plots and statistics."
         ),
         sum(iso$duplicate),
         length(groups),
@@ -645,8 +643,8 @@ isolate_checks <- function(iso, orphans) {
       "warning",
       sprintf(
         paste(
-          "%d isolate(s) have no cgMLST allele profile: %s. They are left out of",
-          "every allele-distance analysis; retype them from their assemblies."
+          "%d isolate(s) have no cgMLST allele profile: %s. They are not shown in",
+          "the Tree and MST until retyped."
         ),
         sum(no_profile),
         paste(head(iso$isolate[no_profile], 5), collapse = ", ")
@@ -662,8 +660,8 @@ isolate_checks <- function(iso, orphans) {
       "warning",
       sprintf(
         paste(
-          "%d isolate(s) have an analysis that failed or whose results were not",
-          "stored: %s. Retyping them may succeed."
+          "%d isolate(s) have a failed or incomplete analysis: %s. Try retyping",
+          "them."
         ),
         sum(failed),
         overview_common$tally(c(
@@ -681,11 +679,7 @@ isolate_checks <- function(iso, orphans) {
       "Analyses not run",
       "info",
       sprintf(
-        paste(
-          "%d isolate(s) lack an analysis other isolates in the database have: %s.",
-          "Typed before the analysis existed or with it switched off, or imported",
-          "without its results; they are missing from its plots and comparisons."
-        ),
+        "%d isolate(s) are missing analyses that other isolates have: %s.",
         sum(gap),
         overview_common$tally(c(
           rep(ANALYSES$label[2], sum(iso$mlst_gap)),
@@ -704,11 +698,9 @@ isolate_checks <- function(iso, orphans) {
       "warning",
       sprintf(
         paste(
-          "%d isolate(s) have near-complete assemblies (up to %d contigs, typical",
-          "of long-read or hybrid sequencing) next to %d draft",
-          "assemblies (typical of short reads). Long-read-only assemblies can carry",
-          "small indel errors that show up as extra allele differences, so compare",
-          "isolates across sequencing technologies with care."
+          "%d near-complete (up to %d contigs) and %d draft assemblies.",
+          "Sequencing technology can affect allele differences, so compare them",
+          "with care."
         ),
         sum(complete),
         CONTIGUITY$upper[1],
@@ -725,8 +717,7 @@ isolate_checks <- function(iso, orphans) {
       sprintf(
         paste(
           "%d isolate(s) have an assembly more than %d%% off the median length",
-          "of %s bp - possibly contaminated or a mixed sample (larger), or",
-          "incomplete (smaller)."
+          "of %s bp. They may be contaminated or incomplete."
         ),
         sum(iso$odd_size),
         round(100 * overview_common$SIZE_TOLERANCE),
@@ -743,8 +734,8 @@ isolate_checks <- function(iso, orphans) {
       "warning",
       sprintf(
         paste(
-          "Assemblies were hashed with different algorithms: %s. Digests of",
-          "different algorithms never match, so duplicates between them go unnoticed."
+          "Assemblies were hashed with different algorithms: %s. Duplicates",
+          "between them cannot be detected."
         ),
         overview_common$tally(algorithms)
       ),
@@ -758,8 +749,8 @@ isolate_checks <- function(iso, orphans) {
       "info",
       sprintf(
         paste(
-          "%d isolate(s) have an assembly with over %d times the median contig",
-          "count; loci split across contigs are more often missed."
+          "%d isolate(s) have over %d times the median contig count. More loci",
+          "may be missing."
         ),
         sum(iso$fragmented),
         overview_common$FRAGMENT_FACTOR
@@ -787,9 +778,8 @@ isolate_checks <- function(iso, orphans) {
       "info",
       sprintf(
         paste(
-          "%d isolate(s) have no assembly on record - typed before assemblies",
-          "were hashed, or imported without their records. Duplicates and",
-          "replaced assemblies cannot be detected for them."
+          "%d isolate(s) have no assembly record. Duplicate assemblies cannot be",
+          "detected for them."
         ),
         sum(iso$no_assembly)
       ),
@@ -810,9 +800,8 @@ isolate_checks <- function(iso, orphans) {
       "info",
       sprintf(
         paste(
-          "Records of %d isolate(s) no longer in the database (%s) remain in: %s.",
-          "PhyloTrace removes these with the isolate, so the database file was",
-          "edited outside the app; other overviews may still count them as isolates."
+          "Records of %d deleted isolate(s) (%s) remain in: %s. They may still be",
+          "counted in other overviews."
         ),
         length(left),
         paste(head(left, 3), collapse = ", "),
@@ -828,7 +817,7 @@ isolate_checks <- function(iso, orphans) {
     add(
       "Record consistency",
       "success",
-      sprintf("No assembly or record problems found across the %d recorded assemblies.", recorded)
+      sprintf("No problems found in %d recorded assemblies.", recorded)
     )
     out <- checks$table()
   }
@@ -856,7 +845,7 @@ one_isolate_checks <- function(iso, i) {
       "Assembly changed since typing",
       "danger",
       sprintf(
-        "The assembly on record (%s) is not the one the profile was called from (%s).",
+        "The assembly on record (%s) is not the one that was typed (%s).",
         short(row$digest),
         short(row$prov_digest)
       )
@@ -888,7 +877,7 @@ one_isolate_checks <- function(iso, i) {
       "Other digest algorithm",
       "info",
       sprintf(
-        "Hashed with %s, unlike most assemblies; duplicates of it cannot be found.",
+        "Hashed with %s, unlike most assemblies. Duplicates cannot be detected.",
         row$algorithm
       )
     )
@@ -897,14 +886,14 @@ one_isolate_checks <- function(iso, i) {
     add(
       "No assembly record",
       "info",
-      "Typed before assemblies were hashed, or imported without its records."
+      "Duplicate assemblies cannot be detected."
     )
   }
   if (row$cgmlst != "done") {
     add(
       "No allele profile",
       "warning",
-      "Left out of every allele-distance analysis; retype it from its assembly."
+      "Not shown in the Tree and MST until retyped."
     )
   }
   for (i in 2:nrow(ANALYSES)) {
@@ -913,13 +902,13 @@ one_isolate_checks <- function(iso, i) {
       add(
         paste(ANALYSES$label[i], "failed"),
         "warning",
-        "The step failed or its results were not stored; retyping may succeed."
+        "Try retyping the isolate."
       )
     } else if (row[[paste0(key, "_gap")]]) {
       add(
         paste("No", ANALYSES$label[i]),
         "info",
-        "Other isolates in the database have it; this one is missing from its comparisons."
+        "Available for other isolates in this database."
       )
     }
   }

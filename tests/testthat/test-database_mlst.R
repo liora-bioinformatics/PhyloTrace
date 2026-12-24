@@ -28,7 +28,7 @@ test_that("without a stored scheme the import form is open", {
   testServer(database_mlst$server, args = list(db_path = reactive(path)), {
     session$flushReact()
     expect_false(form_hidden(output))
-    expect_match(paste(unlist(output$stored_scheme), collapse = ""), "carries no classical MLST")
+    expect_match(paste(unlist(output$stored_scheme), collapse = ""), "No classical MLST scheme")
   })
 })
 

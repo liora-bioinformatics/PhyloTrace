@@ -119,6 +119,7 @@ box::use(
     logic /
     genome_hash[
       classify_with_digest,
+      genome_check_alive,
       genome_hash_map,
       genome_hash_row,
       read_genome_check,
@@ -173,6 +174,14 @@ paging_options <- function(n) {
   }
 }
 
+# A table of the page's accordion, built as soon as its render arrives, even
+# while its tab or accordion panel is hidden. By default DT holds such a render
+# back until the table is shown, so the pane opened on the outdated table and
+# then on an empty one while the rows were fetched (PB-97).
+pane_datatable <- function(...) {
+  datatable(..., lazyRender = FALSE)
+}
+
 # UI hold key (app/logic/ui_hold.R) the start click holds under until its
 # handler returns. The genome check after it holds nothing: it hashes in a
 # background process, and the app stays usable while it runs.
@@ -198,11 +207,7 @@ skipped_status <- "name_taken"
 # Why a file was left out, in the user's terms rather than classifier
 # vocabulary. One reason only: the name axis is the sole thing that skips a
 # file, and it is not hashed, so nothing finer is known about it.
-name_taken_reason <- paste(
-  "Isolate name already in this database. pyMLST identifies an isolate by",
-  "name, so this file cannot be added under it - rename it to type it as a",
-  "new isolate."
-)
+name_taken_reason <- "Isolate name already exists. Rename the file to add it as a new isolate."
 
 # Rows of the pre-run check worth reporting, rendered for display: the outcome
 # spelled out per file, plus the reason. Skipped files (name axis) and typed
@@ -434,15 +439,16 @@ dup_report_columns <- list(
     name = "Outcome",
     class = "pt-col-outcome",
     tip = paste(
-      "Whether this file is typed in this run. Decided by the isolate name",
-      "alone: pyMLST rejects a name the database already holds."
+      "Whether this file is typed in this run. Files whose isolate name",
+      "already exists in the database are skipped."
     )
   ),
   list(
     name = "Why",
     tip = paste(
-      "The isolate-name verdict, and whether the assembly's content matches",
-      "an isolate already stored under a different name."
+      "Why the file is skipped, or which isolate has an identical assembly.",
+      "Identical assemblies are not necessarily the same isolate, so check",
+      "the metadata before merging records."
     )
   )
 )
@@ -620,6 +626,9 @@ follow_script <- tags$script(HTML(
       $(el).on('scroll', function() {
         if (Date.now() - s.intent < 1000) judge(id);
       });
+      // A hidden pane cannot scroll. This runs before the pane's first paint
+      // when it is shown, so it opens on the current row, not a jump away.
+      new ResizeObserver(function() { if (s.on) reveal(id); }).observe(el);
     },
     drawn: function(api) {
       var el = pane(api);
@@ -750,25 +759,8 @@ format_elapsed <- function(secs) {
 ui <- function(id) {
   ns <- NS(id)
 
-  # Reports back whenever this module's panel becomes visible again, so the
-  # server can rebuild the results table (see render_nonce). The tab bar lives
-  # outside this module, so the trigger is a document-level listener that
-  # simply checks whether our own table is on screen once a tab has been
-  # shown - `offsetParent` is null for anything inside a hidden pane.
-  panel_shown_script <- tags$script(HTML(sprintf(
-    "$(document).on('shown.bs.tab', function() {
-       var el = document.getElementById('%s');
-       if (!el || el.offsetParent === null) return;
-       if (!window.Shiny || !Shiny.setInputValue) return;
-       Shiny.setInputValue('%s', Date.now(), {priority: 'event'});
-     });",
-    ns("results_table"),
-    ns("panel_shown")
-  )))
-
   page_sidebar(
     useShinyjs(),
-    panel_shown_script,
     follow_script,
     fillable = TRUE,
     sidebar = sidebar(
@@ -2130,16 +2122,12 @@ server <- function(
         tags$p(
           class = "mb-1",
           tags$strong("Isolate name"),
-          " decides whether a file can be typed: the database already holds",
-          " that name, so pyMLST would reject the file and it is skipped."
+          " already in the database: the file is skipped."
         ),
         tags$p(
           class = "mb-0",
           tags$strong("Identical assembly"),
-          " is advisory only: the file's content matches an isolate already",
-          " stored under a different name. It is still typed - identical",
-          " content is not necessarily the same epidemiological isolate, so",
-          " check the metadata before merging the two records."
+          " stored under another name: the file is still typed."
         )
       )
     })
@@ -2164,21 +2152,15 @@ server <- function(
     # Everything the last check found worth reporting, one row per file, with
     # the outcome stated outright rather than implied by a classifier name.
     # Structural render only, on the same terms as results_table: it fires when
-    # the report appears (initialized flips TRUE), on reset (flips FALSE), and
-    # when the panel is revealed again (render_nonce) so a render that landed in
-    # a hidden pane is rebuilt on a visible one. Data goes through replaceData
-    # below, which preserves scroll position.
+    # the report appears (initialized flips TRUE) and on reset (flips FALSE).
+    # Data goes through replaceData below, which preserves scroll position.
     output$duplicate_advisories_table <- renderDT({
       render_info("output$duplicate_advisories_table")
-      render_nonce()
 
       if (!dup_report_initialized()) {
-        return(datatable(
+        return(pane_datatable(
           data.frame(
-            " " = paste(
-              "Nothing flagged. Start an analysis to check the selected",
-              "genomes against this database."
-            ),
+            " " = "No duplicates found. Genomes are checked when typing starts.",
             check.names = FALSE
           ),
           rownames = FALSE,
@@ -2187,7 +2169,7 @@ server <- function(
         ))
       }
 
-      datatable(
+      pane_datatable(
         isolate(build_dup_report_df(Typing$dup_report)),
         container = dup_report_header,
         rownames = FALSE,
@@ -2350,7 +2332,7 @@ server <- function(
       selection_paged()
 
       if (!selection_has_files()) {
-        return(datatable(
+        return(pane_datatable(
           data.frame(" " = "No genomes selected yet.", check.names = FALSE),
           rownames = FALSE,
           selection = "none",
@@ -2358,7 +2340,7 @@ server <- function(
         ))
       }
 
-      datatable(
+      pane_datatable(
         isolate(
           build_selection_df(
             Typing$files,
@@ -2696,17 +2678,17 @@ server <- function(
 
     # Per-strain results — structural render only.
     # Fires when results are first seeded (results_initialized flips TRUE) to
-    # build the correct column layout, on reset (flips FALSE) to show the
-    # placeholder, and whenever the panel is revealed again (render_nonce), so
-    # a first render that landed in a hidden pane is rebuilt on a visible one.
+    # build the correct column layout, and on reset (flips FALSE) to show the
+    # placeholder. Must not re-run when the tab is shown again: a re-render
+    # swaps the finished table for an empty one until its rows arrive, which
+    # is a visible flicker (PB-97).
     # Live data is pushed via replaceData below, which preserves scroll
     # position.
     output$results_table <- renderDT({
       render_info("output$results_table")
-      render_nonce()
 
       if (!results_initialized()) {
-        return(datatable(
+        return(pane_datatable(
           data.frame(" " = "No results yet.", check.names = FALSE),
           rownames = FALSE,
           selection = "none",
@@ -2714,7 +2696,7 @@ server <- function(
         ))
       }
 
-      datatable(
+      pane_datatable(
         isolate(build_results_df(
           Typing$results,
           scheme_total(),
@@ -2754,10 +2736,7 @@ server <- function(
       p(
         class = "text-muted small mb-0 px-3 pb-3",
         sprintf(
-          paste(
-            "%d strain%s failed. Hover the red badge for the cause,",
-            "or open the Process Log."
-          ),
+          "%d strain%s failed. Hover the red badge for details.",
           failed,
           if (failed == 1L) "" else "s"
         )
@@ -2812,29 +2791,6 @@ server <- function(
     outputOptions(output, "results_table", suspendWhenHidden = FALSE)
     outputOptions(output, "log", suspendWhenHidden = FALSE)
     outputOptions(output, "status_line", suspendWhenHidden = FALSE)
-
-    # Rebuild the results table from scratch whenever the panel is revealed
-    # again (input$panel_shown, fired by the script in ui()).
-    #
-    # A run seeds its first results row - and so triggers the table's one
-    # structural render - while the user may already have switched to another
-    # tab. That first render lands in a hidden pane and can end up without its
-    # rows; the live replaceData updates that follow only replace data in a
-    # table that was built correctly, so they never repair it, and the table
-    # still reads empty when the tab is revisited. Re-rendering on reveal is
-    # what makes that recoverable: it rebuilds against the current data on a
-    # pane that is actually visible, which is the same path that always works
-    # when the user simply stays put.
-    render_nonce <- reactiveVal(0L)
-    observeEvent(
-      input$panel_shown,
-      {
-        if (isTRUE(results_initialized())) {
-          render_nonce(isolate(render_nonce()) + 1L)
-        }
-      },
-      ignoreInit = TRUE
-    )
 
     # Start typing
     observeEvent(input$start, {
@@ -2894,9 +2850,8 @@ server <- function(
         showNotification(
           if (sum(name_taken) > 0) {
             paste(
-              "Nothing to type: every selected genome's isolate name is",
-              "already in this database. Rename the files to add them as new",
-              "isolates - see the Duplicate Check panel."
+              "All selected genomes are already in the database. Rename files",
+              "to add them as new isolates."
             )
           } else {
             "All selected genomes are excluded."
@@ -2929,11 +2884,10 @@ server <- function(
           HTML(paste0(
             "<strong>",
             sum(name_taken),
-            " genome(s) skipped - isolate name already in this database:",
+            " genome(s) skipped, isolate name already exists:",
             "</strong><br>",
             paste(htmlEscape(Typing$skipped_strains), collapse = "<br>"),
-            "<br><em>Rename them to add them as new isolates. See the ",
-            "\"Duplicate Check\" panel for details.</em>"
+            "<br><em>Rename the files to add them as new isolates.</em>"
           )),
           type = "error",
           duration = NULL
@@ -2953,14 +2907,11 @@ server <- function(
         easyClose = FALSE,
         tags$p(sprintf(
           paste(
-            "%d of the %d selected genomes will NOT be typed: their isolate",
-            "name is already in this database, and pyMLST identifies an",
-            "isolate by that name. Rename those files to add them as new",
-            "isolates, or continue and type the remaining %d."
+            "%d of %d selected genomes will be skipped because their isolate",
+            "name already exists. Rename the files to add them as new isolates."
           ),
           n_skipped,
-          n_total,
-          n_typeable
+          n_total
         )),
         div(
           class = "typing-scrollpane",
@@ -3074,11 +3025,11 @@ server <- function(
       )
     }
 
-    # Poll the background hashing process, classifying each digest it has
+    # Poll the background hashing processes, classifying each digest it has
     # written against the database (see classify_with_digest). R is idle
     # between polls, so the app stays usable and a Terminate click lands at
     # once. When every file is in, hand the classification off to
-    # launch_typing(); if Terminate fired, kill the process and reset to idle.
+    # launch_typing(); if Terminate fired, kill the processes and reset to idle.
     observe({
       if (!identical(Typing$status, "checking")) {
         return(NULL)
@@ -3101,9 +3052,9 @@ server <- function(
         return(NULL)
       }
 
-      # Read before the output: once the process has exited, every line it
-      # wrote is in the file, so a dead process with lines missing has failed.
-      alive <- chk$job$proc$is_alive()
+      # Read before the output: once the check is over, all its processes wrote
+      # is in their files, so lines still missing mean one of them failed.
+      alive <- genome_check_alive(chk$job)
       digests <- read_genome_check(chk$job$out, from = chk$i)
       for (k in seq_along(digests)) {
         i <- chk$i + k
@@ -3142,8 +3093,8 @@ server <- function(
         showNotification(
           sprintf(
             paste(
-              "The genome check stopped after %d of %d genomes; the rest are",
-              "typed without the duplicate-assembly check."
+              "Only %d of %d genomes were checked for duplicate assemblies.",
+              "Typing continues."
             ),
             chk$i,
             chk$n
@@ -3223,10 +3174,8 @@ server <- function(
           HTML(paste0(
             "<strong>",
             nrow(same_assembly),
-            " genome(s) will be typed although the database already holds ",
-            "the same assembly under another isolate name.</strong><br>",
-            "<em>Identical content is not necessarily the same isolate - see ",
-            "the \"Duplicate Check\" panel before merging these records.</em>"
+            " genome(s) already stored under another isolate name.</strong><br>",
+            "<em>They will still be typed. See \"Duplicate Check\" for details.</em>"
           )),
           type = "warning",
           duration = 8
@@ -3808,10 +3757,7 @@ server <- function(
         # The killed screen produced nothing, so drop its marker rather than let
         # the AMR column keep advertising work in progress.
         results$amr_status[screening] <- NA_character_
-        results$detail[frozen & results$cg_done] <- paste(
-          "Added to the database before the run was terminated;",
-          "classical MLST / AMR did not finish."
-        )
+        results$detail[frozen & results$cg_done] <- "Run terminated before classical MLST / AMR finished."
         results$detail[frozen & !results$cg_done] <- "Run terminated."
         Typing$results <- results
       }

@@ -113,7 +113,7 @@ test_that("an unreachable host is classified as a network failure, quickly", {
 test_that("each stop reason has an explanation for the user", {
   reasons <- c("offline", "connection_lost", "rate_limited", "blocked", "unavailable")
   for (reason in reasons) {
-    expect_match(geocoder$geocode_stop_text(reason, "nominatim.example.org"), "Nominatim")
+    expect_match(geocoder$geocode_stop_text(reason, "nominatim.example.org"), "location service", ignore.case = TRUE)
   }
   expect_match(geocoder$geocode_stop_text("declined"), "Generate again")
   expect_match(geocoder$geocode_stop_text("disabled"), "switched off")

@@ -1748,10 +1748,14 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 }
 
 // Group card header: title on the left, delete button on the right.
+// The dates and buttons stay on one line each and move below the title as a
+// whole where the card is too narrow for both.
 .ad-group-header {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
+    gap: 0.25rem 1.5rem;
     width: 100%;
 }
 
@@ -1767,7 +1771,13 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 }
 
 // Group title. Theme-aware so it stays legible in dark mode.
+// Names are limited in length (NAME_MAX_CHARS in analysis_store.R); longer ones
+// from before that end in an ellipsis, with the whole name as tooltip.
 .ad-group-name {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 1.25rem;
     color: var(--bs-emphasis-color);
 }
@@ -1775,7 +1785,8 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 // Created / last-modified line under the group header.
 .ad-group-meta {
     display: flex;
-    gap: 20px;
+    flex-wrap: wrap;
+    gap: 0 20px;
     font-size: 0.8rem;
     color: var(--bs-secondary-color);
 }
@@ -1845,6 +1856,12 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     display: flex;
     gap: 6px;
     align-items: center;
+    // Stays at the right when it wraps below the title.
+    margin-left: auto;
+
+    .btn {
+        white-space: nowrap;
+    }
 }
 
 // Saved-plot miniature, stretched to fill `.ad-plot-box` as a background.
@@ -1972,6 +1989,15 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     overflow-wrap: anywhere;
 }
 
+// Two lines at most, but for the field a plot is renamed in.
+.ad-plot-name:not(:has(input)),
+.ad-note-open {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+}
+
 .ad-plot-overlay-meta {
     display: flex;
     align-items: center;
@@ -2008,6 +2034,25 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     font-weight: 500;
 }
 
+// "Finalized" badge on an Analysis card, and its history dialog.
+.ad-final-badge {
+    color: var(--bs-success-text-emphasis);
+    font-weight: 500;
+
+    &.is-broken {
+        color: var(--bs-danger-text-emphasis);
+    }
+}
+
+.ad-history td {
+    overflow-wrap: anywhere;
+
+    &:first-child {
+        white-space: nowrap;
+        color: var(--bs-secondary-color);
+    }
+}
+
 // Optional Analysis description, shown under the card header. pre-wrap keeps
 // the line breaks the user typed in the textarea (HTML would otherwise collapse
 // them into single spaces) while still wrapping long lines — done in CSS rather
@@ -2038,7 +2083,7 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     border-radius: var(--bs-border-radius);
     padding: .25rem 1rem;
     cursor: default;
-    height: 47px;
+    min-height: 47px;
     gap: 1rem;
     margin-left: auto;
 }
@@ -2064,6 +2109,98 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     background-color: rgba(60, 50, 10, 0.75);
 }
 
+// A note, on the same card a saved plot has: its text where the plot's
+// thumbnail would be, clipped above the title strip.
+.ad-note-box {
+    display: flex;
+    flex-direction: column;
+    background-color: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+}
+
+.ad-note-box:hover {
+    box-shadow: 0 0.4rem 1rem rgba(0, 0, 0, 0.18);
+}
+
+.ad-note-text {
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 0.75rem 0.75rem 0;
+    overflow: hidden;
+    font-size: 0.8rem;
+}
+
+// The button's ::after covers the card, so the strip it sits in must not be
+// the positioned ancestor (nor its backdrop-filter, which makes it one).
+.ad-note-box .ad-plot-overlay-info {
+    position: static;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+
+.ad-note-open {
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font-weight: inherit;
+    text-align: left;
+}
+
+// No scrollbar of its own: the dialog's body scrolls (.scroll-modal).
+.ad-note-preview {
+    min-height: 12rem;
+    padding: 0.75rem 0;
+}
+
+// Headings scaled to a card / dialog rather than to a page.
+.ad-note-text,
+.ad-note-preview {
+    overflow-wrap: anywhere;
+
+    h1, h2, h3, h4, h5, h6 {
+        font-size: 1.15em;
+        font-weight: 600;
+    }
+
+    h1 {
+        font-size: 1.4em;
+    }
+
+    h2 {
+        font-size: 1.25em;
+    }
+
+    td, th {
+        padding: 0.2rem 0.6rem;
+        border: 1px solid var(--bs-border-color);
+    }
+}
+
+.ad-note-editor .tab-content {
+    padding-top: 0.75rem;
+}
+
+// Read / Write stay in reach while a long note scrolls below them.
+.ad-note-editor .nav-tabs {
+    position: sticky;
+    // Over the dialog body's top padding, or the text shows above the tabs.
+    top: -1.5rem;
+    z-index: 1;
+    background-color: var(--bs-modal-bg, var(--bs-body-bg));
+}
+
+.ad-add-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    height: 100%;
+
+    .add-box {
+        flex: 1;
+    }
+}
+
 // Hidden trigger the thumbnail click forwards to (open in Visualization).
 .ad-open-trigger {
     position: absolute;
@@ -2085,6 +2222,132 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 .ad-empty-block {
     text-align: center;
     margin-top: 50px;
+}
+
+// The dashboard's tab: scrolls as a page, on the background the cards need.
+.ad-page {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--bslib-spacer, 1rem);
+    background-color: var(--bs-tertiary-bg);
+}
+
+// The entries of the navbar menu are drawn by the dashboard itself
+// (output$menu); the link of the one tab behind them only has to exist.
+.navbar .dropdown-menu>li:has(>[data-value="analysis_dashboard_panel"]) {
+    display: none;
+}
+
+.ad-menu {
+    // Only the floating menu; the collapsed navbar gives it the full width.
+    @media (min-width: 992px) {
+        max-width: 22rem;
+    }
+
+    .dropdown-item {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+
+        // There a long name would widen the whole navbar instead.
+        @media (max-width: 991.98px) {
+            white-space: normal;
+            overflow-wrap: anywhere;
+        }
+    }
+
+    // Scrolls by itself, so "Add Analysis" stays in reach below a long list.
+    .ad-menu-list {
+        max-height: 60vh;
+        overflow-y: auto;
+    }
+}
+
+// The picked entry is only marked while the dashboard is the open tab.
+.navbar .dropdown-toggle.active+.dropdown-menu .ad-menu .ad-current {
+    background-color: var(--bs-dropdown-link-active-bg);
+    color: var(--bs-dropdown-link-active-color);
+    font-weight: 600;
+}
+
+// Setup of an Analysis, in place of the stack: fields on top, buttons at the
+// bottom, and the isolate table filling what is left.
+.ad-page:has(>.ad-setup-host>.ad-setup) {
+    display: flex;
+    flex-direction: column;
+
+    >.ad-stack-host {
+        display: none;
+    }
+
+    >.ad-setup-host {
+        flex: 1 0 auto;
+        display: flex;
+    }
+}
+
+.ad-setup {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: 1.25rem;
+    background-color: var(--bs-body-bg);
+    border: 1px solid var(--bs-border-color);
+    border-radius: 4px;
+
+    .selection-modal-toolbar {
+        flex-wrap: wrap;
+    }
+
+    // Room for some rows even in a low window, where the page scrolls.
+    .isolate-selection-table {
+        flex: 1 0 18rem;
+        min-height: 0;
+
+        .datatables,
+        .dataTables_wrapper {
+            height: 100% !important;
+        }
+
+        // The table over the row with its count and pages, never taller than
+        // the room there is.
+        .dataTables_wrapper {
+            display: grid;
+            grid-template: minmax(0, 1fr) auto / minmax(0, 1fr) auto;
+        }
+
+        .dataTables_scroll {
+            grid-column: 1 / -1;
+            align-self: start;
+            max-height: 100%;
+        }
+    }
+}
+
+.ad-setup-title {
+    font-size: 1.25rem;
+}
+
+.ad-setup-fields {
+    display: grid;
+    grid-template-columns: minmax(14rem, 1fr) 2fr;
+    gap: 0 1.5rem;
+}
+
+.ad-setup-hint {
+    font-size: 0.875rem;
+    color: var(--bs-secondary-color);
+}
+
+.ad-setup-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.5rem;
+    padding-top: 1rem;
 }
 
 .datatables .glyphicon {
@@ -3586,7 +3849,7 @@ table.dataTable thead>tr>th.sorting {
 .progress {
     height: 3rem;
     background: transparent;
-    border: 1px solid black;
+    border: 1px solid var(--bs-border-color);
     font-size: 2em;
 }
 
@@ -5909,14 +6172,33 @@ html .shiny-bound-output[id^="app-typing-"] {
 // MLST's Min. identity/coverage paragraph) needs the clamp, so the body below
 // scrolls internally instead of growing the dialog past the viewport and
 // pushing a scrollbar onto the whole page.
-.info-modal .modal-content {
+.info-modal .modal-content,
+.scroll-modal .modal-content {
     max-height: min(calc(100vh - 3.5rem), 700px);
     overflow: hidden;
     display: flex;
     flex-direction: column;
 }
 
-.info-modal .modal-body {
+// The same for a dialog that may be read at length (a note, a history).
+.scroll-modal .modal-content {
+    max-height: calc(100vh - 3.5rem);
+}
+
+// A finalized Analysis's note has its own title there.
+.scroll-modal .modal-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+// A width of its own: shrunk to its content, a note's dialog would change size
+// between its Read and Write tabs.
+.scroll-modal.modal-wide .modal-dialog {
+    width: min(1400px, 95vw);
+}
+
+.info-modal .modal-body,
+.scroll-modal .modal-body {
     flex: 1 1 auto;
     overflow-y: auto;
     min-height: 0;
@@ -6096,13 +6378,21 @@ html .shiny-bound-output[id^="app-typing-"] {
 // Confirm-discard modal for closing an unsaved plot tab: wide enough that its
 // three footer buttons (Cancel / Close anyway / Save and close) stay on one
 // row instead of wrapping at Bootstrap's default 500px modal width.
-.unsaved-plot-modal .modal-dialog {
+.unsaved-plot-modal .modal-dialog,
+.data-changed-modal .modal-dialog {
     width: auto;
     max-width: 560px;
     margin: 1.75rem auto;
 }
 
-.unsaved-plot-modal .modal-footer {
+// The same for reopening a saved plot whose isolates changed; its buttons name
+// the isolate counts (visualization.R).
+.data-changed-modal .modal-dialog {
+    max-width: 700px;
+}
+
+.unsaved-plot-modal .modal-footer,
+.data-changed-modal .modal-footer {
     flex-wrap: nowrap;
 }
 
@@ -8568,6 +8858,21 @@ table.dataTable.overview-table thead>tr>th,
     border-bottom: 1px solid var(--bs-emphasis-color);
     // Above a sidebar's collapse arrow (1000), which the menu opens over.
     z-index: 1001;
+}
+
+// Sidebars open and close at once (PB-89). bslib animates the grid's column
+// width, and every step of that lays out the whole main area again and resizes
+// each output in it: beside a large table a 300 ms animation came to about four
+// jumps, and three times the work. bslib keeps a 5 ms transition, whose end
+// event it relies on.
+.bslib-sidebar-layout {
+    --bslib-sidebar-transition-duration: 0ms;
+}
+
+// bslib hides a sidebar's content until its transition has ended, which without
+// the animation only shows as a flash of an empty sidebar.
+.bslib-sidebar-layout.transitioning:not(.sidebar-collapsed)>.sidebar>.sidebar-content {
+    display: flex;
 }
 
 .bslib-sidebar-layout>.sidebar {

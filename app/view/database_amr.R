@@ -93,9 +93,8 @@ empty_reason <- function(ov) {
     ))
   }
   paste(
-    "No AMR screening results in this database. Isolates typed in PhyloTrace are",
-    "screened with abritamr (AMRFinderPlus) unless screening is switched off in",
-    "<strong>Add Isolates</strong>."
+    "No AMR screening results in this database. Turn on AMR screening in",
+    "<strong>Add Isolates</strong> and retype the isolates."
   )
 }
 

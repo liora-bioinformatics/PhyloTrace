@@ -452,7 +452,7 @@ test_that("import module refuses merge and restore while typing runs", {
     args = list(db_path = reactive(local), session_reset = reactive(0L), typing_active = busy),
     {
       pick_file(session, "ext_db", peer)
-      expect_true(grepl("Typing is writing", output$typing_busy_note$html))
+      expect_true(grepl("not available while typing", output$typing_busy_note$html))
 
       session$setInputs(confirm_merge = 1)
       expect_equal(session$returned$imported(), 0L)

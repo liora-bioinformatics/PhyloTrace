@@ -77,6 +77,7 @@ box::use(
     logic /
     geocode_cache[
       clear_geocodes,
+      build_place_strings,
       read_geocode_consent,
       read_geocodes,
       write_geocode_consent,
@@ -648,43 +649,6 @@ status_for_view <- function(s, mode, level) {
     drop = FALSE
   ]
   s
-}
-
-# Join postcode/city/state/country (most specific first) into one place string
-# per isolate row, so Nominatim resolves each to the finest available point;
-# the postcode leads its city ("10115 Berlin, Berlin, Germany"), as addresses
-# write it. `postcode = FALSE` gives the coarser string build_map_coords()
-# retries with. Shared with geocode_pending_count() (the pre-flight count shown
-# in the waiter), so the two can never disagree about which strings get
-# geocoded.
-build_place_strings <- function(meta, postcode = TRUE) {
-  col <- function(name) {
-    v <- if (name %in% names(meta)) {
-      meta[[name]]
-    } else {
-      rep(NA_character_, nrow(meta))
-    }
-    v <- trimws(as.character(v))
-    v[is.na(v)] <- ""
-    v
-  }
-  city <- col("geo_loc_name_city")
-  if (postcode) {
-    city <- trimws(paste(col("geo_loc_name_postal_code"), city))
-  }
-  country <- col("geo_loc_name_country")
-  # A state alone is a guess for the geocoder: "WA" comes back as Western
-  # Australia, "IL" as Israel. Without a country it is left out, and
-  # build_map_coords() reports the isolates it leaves with no place.
-  state <- ifelse(nzchar(country), col("geo_loc_name_state_province"), "")
-  vapply(
-    seq_len(nrow(meta)),
-    function(i) {
-      parts <- c(city[i], state[i], country[i])
-      paste(parts[nzchar(parts)], collapse = ", ")
-    },
-    character(1)
-  )
 }
 
 # Which explicit coordinates fall more than COUNTRY_TOLERANCE_M outside the
@@ -4040,9 +4004,7 @@ server <- function(
             if (nzchar(s$geocode_error %||% "")) {
               sprintf("(%s)", s$geocode_error)
             },
-            "Places not looked up yet are tried again on the next Generate;",
-            "isolates with coordinates or with places geocoded before are",
-            "still shown. Not mapped:"
+            "Generate again to retry. Not mapped:"
           )
         } else if (nzchar(s$geocode_error %||% "")) {
           paste0("The geocoder failed (", s$geocode_error, "). Not found:")
@@ -4099,11 +4061,8 @@ server <- function(
         easyClose = TRUE,
         shiny$p(sprintf(
           paste(
-            "This database keeps the coordinates of %d place%s looked up for",
-            "its isolates. Clearing them makes the next",
-            "Generate look each place up again, which needs an internet",
-            "connection and takes about a second per place. Use this when a",
-            "place was put in the wrong spot. The current map does not change."
+            "Remove the saved coordinates of %d place%s? They are looked up",
+            "online again the next time you generate the map."
           ),
           n_cache,
           if (n_cache == 1) "" else "s"
@@ -4127,7 +4086,7 @@ server <- function(
         if (ok) {
           "PhyloTrace will ask before looking up places online again."
         } else {
-          "This could not be changed: the database cannot be written."
+          "The setting could not be saved."
         },
         type = if (ok) "message" else "error"
       )
@@ -5334,7 +5293,7 @@ server <- function(
           consent_rev(consent_rev() + 1L)
         } else {
           shiny$showNotification(
-            "Your choice could not be saved in this database; PhyloTrace will ask again.",
+            "Your choice could not be saved.",
             type = "warning"
           )
         }
@@ -5444,17 +5403,14 @@ server <- function(
         shiny$showNotification(
           paste0(
             if (identical(built$status$geocode_stop, "declined")) {
-              "No isolate could be placed without the lookup."
+              "No isolates could be placed without the online lookup."
             } else if (nzchar(built$status$geocode_stop)) {
               paste(
                 geocode_stop_text(built$status$geocode_stop),
-                "No isolate place could be geocoded."
+                "No isolates could be placed."
               )
             } else {
-              paste(
-                "No mappable locations found. Fill in coordinates, or a city,",
-                "postcode, state/province or country."
-              )
+              "No locations found. Add coordinates or a place to your isolates."
             },
             choropleth_note
           ),
@@ -5471,8 +5427,7 @@ server <- function(
           shiny$showNotification(
             paste(
               geocode_stop_text(stopped),
-              "The map shows the isolates placed so far; Generate again to",
-              "look up the rest."
+              "Some isolates are missing from the map."
             ),
             type = "warning",
             duration = 10

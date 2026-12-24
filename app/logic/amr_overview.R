@@ -613,10 +613,7 @@ amr_checks <- function(iso, hits) {
       "Results missing",
       "danger",
       sprintf(
-        paste(
-          "%d isolate(s) have fewer elements stored than their screen reported;",
-          "the missing results were lost on the way into the database."
-        ),
+        "AMR results of %d isolate(s) are incomplete. Retype them.",
         sum(iso$lost)
       ),
       sum(iso$lost)
@@ -629,7 +626,7 @@ amr_checks <- function(iso, hits) {
       "Failed screens",
       "warning",
       sprintf(
-        "AMR screening failed or did not finish for %d isolate(s): %s. Retyping them may succeed.",
+        "AMR screening failed or did not finish for %d isolate(s): %s. Try retyping them.",
         sum(failed),
         tally(SCREEN_LABELS[iso$status[failed]])
       ),
@@ -644,9 +641,8 @@ amr_checks <- function(iso, hits) {
       "warning",
       sprintf(
         paste(
-          "Isolates were screened against different AMRFinderPlus databases: %s.",
-          "Elements added to a newer database are missing from isolates screened",
-          "against an older one."
+          "Isolates were screened with different AMRFinderPlus databases: %s.",
+          "Older screens may miss newer elements."
         ),
         tally(dbs)
       ),
@@ -661,8 +657,8 @@ amr_checks <- function(iso, hits) {
       "warning",
       sprintf(
         paste(
-          "%d screened isolate(s) were searched without point mutations; their",
-          "chromosomal resistance (e.g. quinolone, colistin) is not covered."
+          "%d isolate(s) were screened without point mutations. Some resistance",
+          "(e.g. quinolone, colistin) may be missed."
         ),
         sum(!pm)
       ),
@@ -673,8 +669,8 @@ amr_checks <- function(iso, hits) {
       "No point mutations",
       "info",
       paste(
-        "AMRFinderPlus has no organism option for this species, so only acquired",
-        "genes were screened; chromosomal resistance mutations are not covered."
+        "Point mutations are not supported for this species. Only acquired",
+        "genes were screened."
       )
     )
   }
@@ -686,8 +682,8 @@ amr_checks <- function(iso, hits) {
       "info",
       sprintf(
         paste(
-          "%d element call(s) in %d isolate(s) are partial, cut at a contig end",
-          "or interrupted by a stop codon (%s) - assembly breaks or truncated genes."
+          "%d element(s) in %d isolate(s) are truncated or interrupted (%s) and",
+          "may not be functional."
         ),
         sum(hits$partial),
         length(partial_iso),
@@ -729,13 +725,7 @@ amr_checks <- function(iso, hits) {
     add(
       "No screening record",
       "info",
-      sprintf(
-        paste(
-          "%d isolate(s) have no AMR screening result - typed before screening was",
-          "available, or imported without AMR results."
-        ),
-        sum(unscreened)
-      ),
+      sprintf("%d isolate(s) have no AMR screening result.", sum(unscreened)),
       sum(unscreened)
     )
   }
@@ -746,7 +736,7 @@ amr_checks <- function(iso, hits) {
       "Screening consistency",
       "success",
       sprintf(
-        "All %d screened isolates share database, settings and complete results.",
+        "All %d screened isolates have complete and comparable results.",
         nrow(screened)
       )
     )
