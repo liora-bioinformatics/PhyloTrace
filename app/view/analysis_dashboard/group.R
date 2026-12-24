@@ -740,7 +740,7 @@ server <- function(
           layout_column_wrap(
             width = "250px",
             !!!c(
-              note$cards(ns("notes"), notes(), function(note_id) {
+              note$cards(ns("notes"), notes(), locked(), function(note_id) {
                 report_dialog$toggle(note_element(note_id))
               }),
               box_uis,

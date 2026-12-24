@@ -956,6 +956,18 @@ list_notes <- function(db_path, analysis_id) {
   notes
 }
 
+# Stops a note from being added to an Analysis that holds the most it can.
+.check_note_room <- function(con, analysis_id) {
+  n <- dbGetQuery(
+    con,
+    "SELECT COUNT(*) AS n FROM phylotrace_notes WHERE analysis_id = ?",
+    params = list(as.integer(analysis_id))
+  )$n
+  if (n >= NOTES_MAX) {
+    stop("an Analysis holds at most ", NOTES_MAX, " notes.", call. = FALSE)
+  }
+}
+
 #' Create or Overwrite a Note
 #'
 #' @param db_path Character path to the SQLite database file.
@@ -978,14 +990,7 @@ upsert_note <- function(db_path, analysis_id, note_id, title, body) {
     stop("the note is too long. Split it into several.", call. = FALSE)
   }
   if (is_new) {
-    n <- dbGetQuery(
-      con,
-      "SELECT COUNT(*) AS n FROM phylotrace_notes WHERE analysis_id = ?",
-      params = list(as.integer(analysis_id))
-    )$n
-    if (n >= NOTES_MAX) {
-      stop("an Analysis holds at most ", NOTES_MAX, " notes.", call. = FALSE)
-    }
+    .check_note_room(con, analysis_id)
   }
 
   note_id <- dbWithTransaction(con, {
@@ -1015,6 +1020,78 @@ upsert_note <- function(db_path, analysis_id, note_id, title, body) {
   })
   log_event("DB", "note", sprintf("id=%s saved (analysis=%s)", note_id, analysis_id))
   as.integer(note_id)
+}
+
+#' Duplicate a Note
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer source note identifier.
+#' @return Title of the copy, or `NULL` if the source is missing.
+#' @export
+duplicate_note <- function(db_path, id) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  .ensure_tables(con)
+  analysis_id <- .owner(con, "phylotrace_notes", id)
+  if (is.na(analysis_id)) {
+    return(NULL)
+  }
+  .check_open(con, analysis_id)
+  .check_note_room(con, analysis_id)
+  old <- .label(con, "phylotrace_notes", id)
+  title <- .copy_name(
+    old,
+    dbGetQuery(
+      con,
+      "SELECT title FROM phylotrace_notes WHERE analysis_id = ?",
+      params = list(analysis_id)
+    )$title
+  )
+  now <- .now()
+  dbWithTransaction(con, {
+    dbExecute(
+      con,
+      "INSERT INTO phylotrace_notes (analysis_id, title, body, created, modified)
+         SELECT analysis_id, ?, body, ?, ? FROM phylotrace_notes WHERE id = ?",
+      params = list(title, now, now, as.integer(id))
+    )
+    .record(con, analysis_id, sprintf("Note '%s' duplicated", old))
+  })
+  log_event("DB", "note", sprintf("id=%s duplicated", id))
+  title
+}
+
+#' Rename a Note
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer note identifier.
+#' @param title New display title.
+#' @return Invisible `NULL`.
+#' @export
+rename_note <- function(db_path, id, title) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+
+  .ensure_tables(con)
+  analysis_id <- .owner(con, "phylotrace_notes", id)
+  # Gone already, e.g. deleted in a second window.
+  if (is.na(analysis_id)) {
+    return(invisible(NULL))
+  }
+  .check_open(con, analysis_id)
+  title <- limit_name(title)
+  dbWithTransaction(con, {
+    old <- .label(con, "phylotrace_notes", id)
+    dbExecute(
+      con,
+      "UPDATE phylotrace_notes SET title = ?, modified = ? WHERE id = ?",
+      params = list(title, .now(), as.integer(id))
+    )
+    .record(con, analysis_id, sprintf("Note '%s' renamed to '%s'", old, title))
+  })
+  log_event("DB", "note", sprintf("id=%s renamed", id))
+  invisible(NULL)
 }
 
 #' Delete a Note
