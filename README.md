@@ -31,6 +31,23 @@ University of Graz (MUG). Featured on ShinyConf 2024 and R/Medicine 2024.</sup><
 
 ## Features
 
+### From Raw Reads to Genomes
+
+No assemblies yet? Pick the folder with your sequencer's FASTQ files: Illumina pairs, Oxford Nanopore
+reads (R10.4.1), or both for the same isolate. PhyloTrace finds the isolates, trims and assembles
+their reads, warns about thin, mixed or unusual samples, and types the genomes right away. Every
+genome comes with a record of its reads' checksums, the tools and their versions, and the same reads
+always give the same genome.
+
+| Reads | Assembly |
+|---|---|
+| Illumina | fastp, SPAdes |
+| Nanopore | fastplong, Flye, Dnaapler; bases the two strands disagree on are masked |
+| Both | as Nanopore, then corrected with Polypolish and Pypolca |
+
+Nanopore reads need basecalling with a super-accuracy (SUP) model of version 5 or later for cgMLST.
+Plan for at least 50x depth, 12 GB of memory and about 20 GB of free disk space.
+
 ### Core-Genome Multilocus Sequence Typing (cgMLST and MLST)
 
 High-resolution strain typing using standardized cgMLST and classical MLST schemes. PhyloTrace's

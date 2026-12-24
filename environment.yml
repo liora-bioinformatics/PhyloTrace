@@ -9,6 +9,7 @@
 #   - nodejs                                        -> rhino::build_sass()
 #   - pyMLST (wgMLST / claMLST) + blat + mafft      -> cgMLST + classical typing
 #   - abritamr + ncbi-amrfinderplus (blast+hmmer)   -> AMR screening
+#   - SPAdes, Flye and helpers                      -> assembly of raw reads
 #
 # Rebuild from scratch:   conda env create -f environment.yml
 # Update an existing env:  conda env update -f environment.yml --prune
@@ -87,6 +88,21 @@ dependencies:
   # --- AMR screening (blast + hmmer come in transitively) ---
   - abritamr=1.0.19
   - ncbi-amrfinderplus=3.12.8
+  # --- Assembly of raw reads (app/logic/assemble.py). Pinned: another version
+  # can give another genome, so raise these together with a run of
+  # dev/assembly_benchmark.py. ---
+  - fastp=1.4.0
+  - fastplong=0.7.1
+  - spades=4.3.0
+  - flye=2.9.7
+  - minimap2=2.31
+  - samtools=1.24
+  - bwa=0.7.19
+  - polypolish=0.7.1
+  - pypolca=0.5.0
+  - freebayes=1.3.10
+  - dnaapler=1.4.0
+  - pigz
   # --- pyMLST itself (pip, pinned, non-editable) ---
   - pip
   - pip:

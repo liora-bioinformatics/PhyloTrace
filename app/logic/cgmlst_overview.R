@@ -85,7 +85,7 @@ load_cgmlst_overview <- function(db_path) {
     NULL
   }
   per_isolate <- if (has_mlst) {
-    dbGetQuery(con, "SELECT souche, COUNT(*) AS loci FROM mlst GROUP BY souche")
+    dbGetQuery(con, "SELECT souche, COUNT(DISTINCT gene) AS loci FROM mlst GROUP BY souche")
   } else {
     NULL
   }

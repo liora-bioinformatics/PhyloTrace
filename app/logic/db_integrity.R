@@ -24,6 +24,7 @@ ISOLATE_TABLES <- c(
   metadata = "isolate",
   genome_hashes = "isolate",
   typing_provenance = "isolate",
+  assembly_provenance = "isolate",
   amr_results = "isolate",
   amr_summary = "isolate",
   classical_mlst = "isolate",

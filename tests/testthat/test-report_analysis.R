@@ -6,6 +6,7 @@ box::use(
 )
 box::use(
   app / logic / analysis_store,
+  app / logic / assembly[ASSEMBLY_DDL],
   app / logic / db_events,
   app / logic / db_store,
   app / logic / provenance[store_provenance],
@@ -139,6 +140,25 @@ test_that("a report holds what was selected, in order, with nothing unescaped", 
 
   few <- report_analysis$analysis_report(context(fx), "isolates")
   expect_identical(vapply(few$steps, `[[`, "", "section"), c("summary", "isolates"))
+})
+
+test_that("genomes assembled from reads are described, others are not", {
+  fx <- fixture(local_tempdir())
+  store_provenance(fx$path, "A", list(pymlst_version = "2.2"))
+  store_provenance(fx$path, "B", list(pymlst_version = "2.2"))
+  run <- function(section) {
+    run_all(report_analysis$analysis_report(context(fx), section))[[2]]
+  }
+  expect_false(grepl("Assembl(er|ed by)|Read depth", paste(run("methods"), run("typing"))))
+  con <- DBI::dbConnect(RSQLite::SQLite(), fx$path)
+  on.exit(DBI::dbDisconnect(con))
+  DBI::dbExecute(con, ASSEMBLY_DDL)
+  DBI::dbExecute(con, "INSERT INTO assembly_provenance (isolate, read_type, assembler, depth, warnings)
+                       VALUES ('A', 'ont', 'Flye 2.9.7', 61.5, 'One.' || char(10) || ?)", params = list(PAYLOAD))
+  expect_match(run("methods"), "Nanopore reads (1)", fixed = TRUE)
+  expect_match(run("methods"), "Flye 2.9.7 (1)", fixed = TRUE)
+  expect_match(run("typing"), "Assembly warnings")
+  expect_match(run("typing"), "One. &lt;img", fixed = TRUE)
 })
 
 test_that("typing methods say which isolates a value applies to", {

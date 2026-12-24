@@ -104,9 +104,17 @@ use_session_log <- function(path) {
 #'
 #' @return Absolute file path string for typing log output[cite: 11].
 #' @export
-typing_log_file <- function() {
+typing_log_file <- function() run_log_file("typing")
+
+#' Generate Path for Assembly Run Process Log
+#'
+#' @return Absolute file path string for the log of one run of assemble.py.
+#' @export
+assembly_log_file <- function() run_log_file("assembly")
+
+run_log_file <- function(kind) {
   tempfile(
-    pattern = format(Sys.time(), "typing_%Y%m%d_%H%M%S_"),
+    pattern = format(Sys.time(), paste0(kind, "_%Y%m%d_%H%M%S_")),
     tmpdir = logdir,
     fileext = ".log"
   )

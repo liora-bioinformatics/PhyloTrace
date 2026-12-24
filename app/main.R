@@ -1135,6 +1135,9 @@ server <- function(id) {
         if (isTRUE(TYPING_vals$typing_active())) {
           "A typing run in progress, which will be cancelled"
         },
+        if (isTRUE(TYPING_vals$assembly_active())) {
+          "An assembly in progress, which will be cancelled (finished genomes are kept)"
+        },
         if (isTRUE(DB_WIZARD_vals$building())) {
           "A database being created, which will be cancelled"
         }

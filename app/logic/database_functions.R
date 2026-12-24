@@ -47,7 +47,8 @@ ISOLATE_KEYED_TABLES <- c(
   "amr_summary",
   "phylotrace_custom_values",
   "genome_hashes",
-  "typing_provenance"
+  "typing_provenance",
+  "assembly_provenance"
 )
 
 #' Canonical Metadata Column Order

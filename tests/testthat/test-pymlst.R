@@ -7,6 +7,7 @@ box::use(
   withr[local_tempdir],
 )
 box::use(
+  app / logic / cgmlst_overview,
   app / logic / pymlst,
 )
 
@@ -769,4 +770,18 @@ test_that("a cached parse of a growing log matches a fresh one (PB-68)", {
   }
   final <- pymlst$parse_typing_log(polls[[5]], strains)
   expect_identical(final$status, c("Added", "Added", "Added", "Pending"))
+})
+
+test_that("a locus with two alleles counts once towards completeness", {
+  # What a mixed sample leaves: pyMLST stores every copy it finds.
+  path <- file.path(local_tempdir(), "db.db")
+  build_db(path, default_local())
+  con <- DBI::dbConnect(RSQLite::SQLite(), path)
+  on.exit(DBI::dbDisconnect(con))
+  loci <- length(default_local()$A)
+  expect_identical(unname(pymlst$strain_gene_counts(path, "A")), loci)
+  DBI::dbExecute(con, "INSERT INTO mlst (souche, gene, seqid) SELECT 'A', gene, 9999 FROM mlst WHERE souche = 'A' LIMIT 1")
+  expect_identical(unname(pymlst$strain_gene_counts(path, "A")), loci)
+  shown <- cgmlst_overview$load_cgmlst_overview(path)$isolates
+  expect_identical(shown$loci[shown$isolate == "A"], loci)
 })

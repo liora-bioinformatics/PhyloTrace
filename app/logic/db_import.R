@@ -36,6 +36,7 @@ box::use(
   app / logic / genome_hash[GENOME_HASHES_DDL],
   app / logic / logging[log_event],
   app / logic / mlst_scheme[write_mlst_scheme],
+  app / logic / assembly[ASSEMBLY_DDL],
   app / logic / provenance[PROVENANCE_DDL],
   app / logic / pymlst[CLASSICAL_MLST_DDL, hash_database],
 )
@@ -748,7 +749,8 @@ importable_custom_fields <- function(local_path, ext_path) {
   amr_results = sub("EXISTS ", "EXISTS main.", AMR_RESULTS_DDL, fixed = TRUE),
   amr_summary = sub("EXISTS ", "EXISTS main.", AMR_SUMMARY_DDL, fixed = TRUE),
   genome_hashes = sub("EXISTS ", "EXISTS main.", GENOME_HASHES_DDL, fixed = TRUE),
-  typing_provenance = sub("EXISTS ", "EXISTS main.", PROVENANCE_DDL, fixed = TRUE)
+  typing_provenance = sub("EXISTS ", "EXISTS main.", PROVENANCE_DDL, fixed = TRUE),
+  assembly_provenance = sub("EXISTS ", "EXISTS main.", ASSEMBLY_DDL, fixed = TRUE)
 )
 
 # Names of the tables in the working copy itself; the attached external
@@ -1005,7 +1007,8 @@ merge_databases <- function(
       if (isTRUE(include_classical)) "classical_mlst",
       if (isTRUE(include_amr)) c("amr_results", "amr_summary"),
       "genome_hashes",
-      "typing_provenance"
+      "typing_provenance",
+      "assembly_provenance"
     ),
     ext_tables
   )

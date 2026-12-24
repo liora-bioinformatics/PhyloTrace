@@ -51,6 +51,7 @@ box::use(
     runjs,
     useShinyjs,
     disabled,
+    toggleClass,
     toggleState,
     disable,
     enable,
@@ -127,6 +128,8 @@ box::use(
       stop_genome_check,
       store_genome_hash,
     ],
+  app / logic / assembly[store_assembly_provenance],
+  app / view / assembly,
   app / view / file_dialog,
 )
 
@@ -807,7 +810,8 @@ ui <- function(id) {
                 width = "100%"
               )
             )
-          )
+          ),
+          div(class = "mt-2", assembly$ui(ns("assembly")))
         ),
         step_panel(
           2,
@@ -983,6 +987,7 @@ ui <- function(id) {
             DTOutput(ns("selection_table"))
           )
         ),
+        assembly$panel(ns("assembly")),
         # Panel order follows the run: what was selected, what the pre-run check
         # made of it, what typing produced, and finally the raw transcript.
         accordion_panel(
@@ -1339,6 +1344,16 @@ server <- function(
             error = function(e) FALSE
           )
         }
+        # Known only for genomes PhyloTrace assembled itself; every other FASTA
+        # has no manifest beside it and gets no row.
+        if (isTRUE(stored)) {
+          tryCatch(
+            store_assembly_provenance(db_path(), strain, file),
+            error = function(e) {
+              log_typing("Assembly provenance not stored", paste(strain, conditionMessage(e)))
+            }
+          )
+        }
         record("hash", strain, stored)
         touched <- union(touched, strain)
       }
@@ -1581,7 +1596,7 @@ server <- function(
         return(invisible())
       }
 
-      is_dir <- dir.exists(path)
+      is_dir <- length(path) == 1L && dir.exists(path)
       files <- if (is_dir) {
         list.files(
           path,
@@ -1595,7 +1610,7 @@ server <- function(
 
       log_typing(
         if (is_dir) "Folder selected" else "File selected",
-        sprintf("%d genome(s) | %s", length(files), path)
+        sprintf("%d genome(s) | %s", length(files), path[1])
       )
 
       Typing$genome_input <- path
@@ -1841,6 +1856,13 @@ server <- function(
         "Genome input",
         tags$dt("Supported formats"),
         tags$dd("Assembled genomes as .fasta, .fa or .fna files."),
+        tags$dt("Assemble raw reads"),
+        tags$dd(
+          "No assemblies yet? Pick the folder with the sequencer's FASTQ files:",
+          "Illumina pairs, Nanopore reads (R10.4.1), or both for the same",
+          "isolate. PhyloTrace assembles each isolate, saves it as a .fasta file",
+          "and then types it."
+        ),
         tags$dt("Single file or folder"),
         tags$dd(
           "Pick one assembly, or a folder - scanned non-recursively - of",
@@ -2215,13 +2237,18 @@ server <- function(
       # live run, so it locks the same controls and keeps Terminate live.
       running <- identical(Typing$status, "running") ||
         identical(Typing$status, "checking")
+      # An assembly ends with a selection of its own, so none is made meanwhile.
+      assembling <- assembly_vals$active()
       ready <- isTRUE(valid_db()) &&
         length(Typing$strains) > 0 &&
-        !running
+        !running &&
+        !assembling
       toggleState("start", condition = ready)
       toggleState("terminate", condition = running)
+      toggleState("assembly-reads-open", condition = !running && !assembling)
+      toggleClass("assembly-reads-open", "custom-disable", condition = running || assembling)
 
-      if (running) {
+      if (running || assembling) {
         disable("genome_file-open")
         addClass("genome_file-open", "custom-disable")
         disable("genome_dir-open")
@@ -2792,8 +2819,37 @@ server <- function(
     outputOptions(output, "log", suspendWhenHidden = FALSE)
     outputOptions(output, "status_line", suspendWhenHidden = FALSE)
 
+    # Raw reads are assembled first (app/view/assembly.R); the finished genomes
+    # then become the selection, and are typed right away if the user asked for
+    # it. From here on they are ordinary FASTA files.
+    assembly_vals <- assembly$server(
+      "assembly",
+      species = reactive(tryCatch(db_species(db_path()), error = function(e) NA_character_)),
+      busy = reactive(Typing$status %in% c("checking", "running")),
+      session_reset = session_reset
+    )
+    observeEvent(assembly_vals$active(), {
+      if (assembly_vals$active()) {
+        accordion_panel_open("typing_accordion", "Assembly")
+      }
+    })
+    observeEvent(assembly_vals$finished(), {
+      run <- assembly_vals$finished()
+      if (Typing$status %in% c("checking", "running")) {
+        return()
+      }
+      set_selection(run$files)
+      if (isTRUE(run$type)) {
+        start_requested()
+      }
+    })
+
     # Start typing
     observeEvent(input$start, {
+      start_requested()
+    })
+
+    start_requested <- function() {
       # Ends the hold the click took out (hold_on_click), whichever way this
       # handler exits: req() failing, an early return, the skip gate's modal,
       # an error, or the hand-over to the checking phase.
@@ -2810,6 +2866,10 @@ server <- function(
           identical(Typing$status, "checking")
       ) {
         log_typing("Start ignored: run already in progress", Typing$status)
+        return()
+      }
+      if (assembly_vals$active()) {
+        showNotification("Wait for the assembly to finish, or stop it.", type = "warning")
         return()
       }
 
@@ -2895,7 +2955,7 @@ server <- function(
       }
 
       start_checking_phase()
-    })
+    }
 
     # The confirmation gate raised when a selection is mostly already-named
     # files. Cancel abandons the click entirely; confirming drops through to the
@@ -3812,6 +3872,7 @@ server <- function(
     list(
       db_updated = db_updated,
       typing_active = typing_active,
+      assembly_active = assembly_vals$active,
       open_scheme_setup = open_scheme_setup
     )
   })

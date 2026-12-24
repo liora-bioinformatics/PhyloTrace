@@ -47,9 +47,9 @@ CLASSICAL_TABLES <- c("classical_mlst")
 AMR_TABLES <- c("amr_results", "amr_summary")
 
 # Genome provenance: assembly checksums, so receiving systems can verify genome
-# integrity, and the per-isolate record of the software and reference data that
-# produced each call.
-GENOME_TABLES <- c("genome_hashes", "typing_provenance")
+# integrity, the per-isolate record of the software and reference data that
+# produced each call, and how a genome was assembled from its reads.
+GENOME_TABLES <- c("genome_hashes", "typing_provenance", "assembly_provenance")
 
 # User-defined custom metadata variables.
 # Variable selection is managed individually per field to permit targeted sharing.

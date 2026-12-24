@@ -123,6 +123,9 @@ NA_HANDLING <- c(
 # differ from the next, so each is reported with the isolates it applies to.
 METHODS <- c(
   phylotrace_version = "PhyloTrace version",
+  read_type = "Assembled by PhyloTrace from",
+  assembler = "Assembler",
+  assembly_pipeline = "Assembly pipeline version",
   cg_scheme_database = "cgMLST scheme source",
   cg_scheme_version = "cgMLST scheme version",
   cg_seed_genome = "Seed genome",
@@ -151,7 +154,15 @@ TYPING <- c(
   total_length = "Assembly length (bp)",
   cg_loci_found = "Loci found",
   cg_completeness = "Completeness (%)",
-  file_sha256 = "Assembly file SHA-256"
+  file_sha256 = "Assembly file SHA-256",
+  depth = "Read depth",
+  assembly_warnings = "Assembly warnings"
+)
+
+READ_TYPES <- c(
+  illumina = "Illumina reads",
+  ont = "Nanopore reads",
+  hybrid = "Nanopore and Illumina reads"
 )
 
 # --- Elements ----------------------------------------------------------------
@@ -478,7 +489,8 @@ COLUMNS_MAX <- 12L
   ))
 }
 
-# The typing_provenance rows of the report's isolates; no rows when none.
+# The typing_provenance rows of the report's isolates, with how PhyloTrace
+# assembled those it did assemble; no rows when none.
 .provenance <- function(ctx) {
   con <- connect(ctx$db_path)
   on.exit(dbDisconnect(con))
@@ -486,7 +498,21 @@ COLUMNS_MAX <- 12L
     return(data.frame())
   }
   rows <- dbGetQuery(con, "SELECT * FROM typing_provenance")
-  rows[rows$isolate %in% ctx$isolates, , drop = FALSE]
+  rows <- rows[rows$isolate %in% ctx$isolates, , drop = FALSE]
+  if ("assembly_provenance" %in% dbListTables(con)) {
+    made <- dbGetQuery(
+      con,
+      "SELECT isolate, read_type, assembler, pipeline_version AS assembly_pipeline,
+              round(depth) AS depth, replace(warnings, char(10), ' ') AS assembly_warnings
+         FROM assembly_provenance"
+    )
+    made$read_type <- unname(READ_TYPES[made$read_type])
+    made <- made[made$isolate %in% rows$isolate, , drop = FALSE]
+    if (nrow(made)) {
+      rows <- cbind(rows, made[match(rows$isolate, made$isolate), names(made) != "isolate"])
+    }
+  }
+  rows
 }
 
 NO_RECORD <- "How these isolates were typed is not recorded in the database."

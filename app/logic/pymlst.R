@@ -1144,7 +1144,7 @@ strain_gene_counts <- function(db_path, strains) {
   result <- dbGetQuery(
     con,
     paste0(
-      "SELECT souche, COUNT(*) AS n FROM mlst WHERE souche IN (",
+      "SELECT souche, COUNT(DISTINCT gene) AS n FROM mlst WHERE souche IN (",
       placeholders,
       ") GROUP BY souche"
     ),
