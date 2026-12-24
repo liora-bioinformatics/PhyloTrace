@@ -38,6 +38,7 @@ box::use(
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / note_markdown[note_html],
+  app / logic / sheet_grid[key_hints],
 )
 
 # A note longer than this opens in the wide dialog.
@@ -63,12 +64,66 @@ add_button <- function(id) {
   )
 }
 
+# The Markdown a note is formatted with, beside the text it is written in.
+.markdown_hints <- function() {
+  hint <- function(key, what) list(keys = tags$kbd(key), what = what)
+  div(
+    class = "ad-note-hints",
+    div(class = "control-group-label", "Formatting"),
+    key_hints(
+      list(
+        hint("**text**", "Bold"),
+        hint("*text*", "Italic"),
+        hint("# text", "Heading"),
+        hint("- text", "List"),
+        hint("[text](https://...)", "Link")
+      ),
+      note = "Anyone who gets this database file can read its notes."
+    )
+  )
+}
+
+# The tool buttons of a note's card, like those of a plot's (item.R).
+.card_actions <- function(id, note_id) {
+  button <- function(title, onclick, ...) {
+    tags$button(
+      type = "button",
+      class = "btn btn-default btn-sm btn-light",
+      title = title,
+      `aria-label` = title,
+      onclick = onclick,
+      ...
+    )
+  }
+  report <- function(input) {
+    sprintf(
+      "Shiny.setInputValue('%s', %d, {priority: 'event'})",
+      NS(id, input),
+      note_id
+    )
+  }
+  div(
+    class = "ad-box-actions",
+    button("Duplicate this note", report("duplicate"), icon("copy")),
+    # Handled by app/js/note-editor.js.
+    button(
+      "Rename",
+      NULL,
+      class = "ad-note-rename-toggle",
+      icon("pencil"),
+      icon("check")
+    ),
+    button("Delete", report("delete_card"), icon("trash"))
+  )
+}
+
 #' One card per note, to be laid out in the Analysis's grid.
 #' @export
-cards <- function(id, notes) {
+cards <- function(id, notes, locked = FALSE) {
   lapply(seq_len(nrow(notes)), function(i) {
     div(
       class = "ad-plot-box ad-note-box",
+      if (!locked) .card_actions(id, notes$id[i]),
       # Clipped by the card; the dialog shows all of it.
       div(class = "ad-note-text", note_html(substr(notes$body[i], 1, 2000))),
       div(
@@ -86,7 +141,23 @@ cards <- function(id, notes) {
               notes$id[i]
             ),
             notes$title[i]
-          )
+          ),
+          # Takes the title's place while the note is renamed. No Shiny input:
+          # app/js/note-editor.js reports the new title when it is confirmed.
+          if (!locked) {
+            div(
+              class = "allow-free-text",
+              tags$input(
+                type = "text",
+                class = "form-control ad-note-rename",
+                value = analysis_store$limit_name(notes$title[i]),
+                maxlength = analysis_store$NAME_MAX_CHARS,
+                `aria-label` = "Note title",
+                `data-input` = NS(id, "rename"),
+                `data-note` = notes$id[i]
+              )
+            )
+          }
         ),
         div(
           class = "ad-plot-overlay-meta",
@@ -155,7 +226,11 @@ server <- function(
           ),
           tabsetPanel(
             selected = if (is_new) "Write" else "Read",
-            tabPanel("Read", uiOutput(ns("preview"), class = "ad-note-preview")),
+            # In a box of its own: an output has none (display: contents).
+            tabPanel(
+              "Read",
+              div(class = "ad-note-preview", uiOutput(ns("preview")))
+            ),
             tabPanel(
               "Write",
               textAreaInput(
@@ -166,14 +241,7 @@ server <- function(
                 rows = 14,
                 placeholder = "Text, formatted with Markdown"
               ),
-              div(
-                class = "form-text",
-                "**bold**, *italic*, # heading, - list, [link](https://...)"
-              ),
-              div(
-                class = "form-text",
-                "Anyone who gets this database file can read its notes."
-              )
+              .markdown_hints()
             )
           )
         ),
@@ -201,9 +269,14 @@ server <- function(
       show_editor()
     })
 
-    observeEvent(input$open, {
+    # The row of a note a card reported; none when it is gone meanwhile.
+    note_row <- function(note_id) {
       all <- notes()
-      note <- all[all$id == input$open, ]
+      all[all$id == note_id, ]
+    }
+
+    observeEvent(input$open, {
+      note <- note_row(input$open)
       if (!nrow(note)) {
         return()
       }
@@ -239,16 +312,65 @@ server <- function(
       db_events$bump(db_rev, "analyses")
     })
 
-    observeEvent(input$delete, {
+    observeEvent(input$duplicate, {
+      if (!nrow(note_row(input$duplicate))) {
+        return()
+      }
+      copy <- guard_db(
+        "Duplicating the note",
+        analysis_store$duplicate_note(db_path(), input$duplicate)
+      )
+      if (db_failed(copy)) {
+        return()
+      }
+      db_events$bump(db_rev, "analyses")
+      if (!is.null(copy)) {
+        showNotification(
+          paste0("Duplicated as '", copy, "'."),
+          type = "message"
+        )
+      }
+    })
+
+    # The card stays in edit mode on failure, so the typed title is not lost.
+    observeEvent(input$rename, {
+      title <- trimws(input$rename$title)
+      if (!nzchar(title) || !nrow(note_row(input$rename$id))) {
+        return()
+      }
+      renamed <- guard_db(
+        "Renaming the note",
+        analysis_store$rename_note(db_path(), input$rename$id, title)
+      )
+      if (!db_failed(renamed)) {
+        db_events$bump(db_rev, "analyses")
+      }
+    })
+
+    confirm_delete <- function(what, cancel) {
       showModal(modalDialog(
         title = "Delete Note",
-        "Permanently delete this note? This cannot be undone.",
+        paste0("Permanently delete ", what, "? This cannot be undone."),
         footer = tagList(
-          actionButton(ns("cancel_delete"), "Cancel"),
+          cancel,
           actionButton(ns("confirm_delete"), "Delete Note", class = "btn-danger")
         ),
         easyClose = FALSE
       ))
+    }
+
+    observeEvent(
+      input$delete,
+      confirm_delete("this note", actionButton(ns("cancel_delete"), "Cancel"))
+    )
+
+    observeEvent(input$delete_card, {
+      note <- note_row(input$delete_card)
+      if (!nrow(note)) {
+        return()
+      }
+      editing(note$id)
+      confirm_delete(paste0("'", note$title, "'"), modalButton("Cancel"))
     })
 
     # Back to the editor, with whatever had been typed there.

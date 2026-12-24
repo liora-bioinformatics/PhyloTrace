@@ -609,7 +609,7 @@ server <- function(
           layout_column_wrap(
             width = "250px",
             !!!c(
-              note$cards(ns("notes"), notes()),
+              note$cards(ns("notes"), notes(), locked()),
               box_uis,
               add_card_placeholder
             )

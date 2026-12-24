@@ -92,6 +92,38 @@ test_that("a deleted Analysis gives way to all of them", {
   })
 })
 
+test_that("the menu lists the ten latest changed Analyses", {
+  path <- fixture(local_tempdir())
+  testServer(analysis_dashboard$server, args = list(db_path = reactive(path)), {
+    session$flushReact()
+    entries <- function() {
+      m <- regmatches(
+        output$menu$html,
+        gregexpr('data-entry="[0-9]+"', output$menu$html)
+      )[[1]]
+      as.integer(gsub("[^0-9]", "", m))
+    }
+    for (i in 2:10) analysis_store$add_analysis(path, paste("Analysis", i))
+    sync_db()
+    session$flushReact()
+    expect_identical(entries(), 1:10)
+    expect_false(grepl("All Analyses (", output$menu$html, fixed = TRUE))
+
+    for (i in 11:12) analysis_store$add_analysis(path, paste("Analysis", i))
+    con <- DBI::dbConnect(RSQLite::SQLite(), path)
+    DBI::dbExecute(con, "UPDATE phylotrace_analyses SET modified = '2020-01-01'")
+    DBI::dbExecute(
+      con,
+      "UPDATE phylotrace_analyses SET modified = '2021-01-01' WHERE id = 1"
+    )
+    DBI::dbDisconnect(con)
+    sync_db()
+    session$flushReact()
+    expect_identical(entries(), c(1L, 4:12))
+    expect_match(output$menu$html, "All Analyses (12)", fixed = TRUE)
+  })
+})
+
 test_that("menu entries escape the names in the database", {
   path <- fixture(local_tempdir())
   testServer(analysis_dashboard$server, args = list(db_path = reactive(path)), {

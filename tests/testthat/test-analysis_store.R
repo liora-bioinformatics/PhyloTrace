@@ -62,6 +62,8 @@ test_that("a finalized Analysis refuses every change until it is reopened", {
     function() s$upsert_note(fx$path, fx$aid, NULL, "x", "x"),
     function() s$upsert_note(fx$path, fx$aid, fx$nid, "x", "x"),
     function() s$delete_note(fx$path, fx$nid),
+    function() s$duplicate_note(fx$path, fx$nid),
+    function() s$rename_note(fx$path, fx$nid, "x"),
     function() s$finalize_analysis(fx$path, fx$aid, "x")
   )
   for (w in writes) expect_error(w(), "finalized")
