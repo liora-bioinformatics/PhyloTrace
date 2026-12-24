@@ -2269,6 +2269,55 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     }
 }
 
+// Report dialog and the "Include in report" toggles (app/view/report.R).
+.pt-report-toggle {
+    &[aria-pressed="true"] .fa-file-circle-xmark,
+    &[aria-pressed="false"] .fa-file-circle-check {
+        display: none;
+    }
+
+    // Above the buttons' own colour in dark mode.
+    .ad-box-actions &.btn[aria-pressed="true"] {
+        color: var(--bs-success);
+    }
+}
+
+.pt-report-modal {
+    fieldset {
+        margin-bottom: 1rem;
+    }
+
+    legend {
+        margin-bottom: 0.25rem;
+        font-size: 1rem;
+        font-weight: 600;
+    }
+
+    .form-check-label {
+        overflow-wrap: anywhere;
+    }
+
+    .form-check-input {
+        margin-right: 0.5rem;
+    }
+
+    .pt-report-hint {
+        margin-left: 0.5rem;
+        font-size: 0.8rem;
+        color: var(--bs-secondary-color);
+    }
+
+    .pt-report-label {
+        margin-top: 0.5rem;
+        color: var(--bs-secondary-color);
+        overflow-wrap: anywhere;
+    }
+
+    .pt-report-result {
+        margin-left: 0.5rem;
+    }
+}
+
 .ad-add-stack {
     display: flex;
     flex-direction: column;

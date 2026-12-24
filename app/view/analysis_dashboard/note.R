@@ -102,8 +102,7 @@ add_button <- function(id) {
       note_id
     )
   }
-  div(
-    class = "ad-box-actions",
+  tagList(
     button("Duplicate this note", report("duplicate"), icon("copy")),
     # Handled by app/js/note-editor.js.
     button(
@@ -118,12 +117,24 @@ add_button <- function(id) {
 }
 
 #' One card per note, to be laid out in the Analysis's grid.
+#' @param report_toggle Function of a note's id returning its "Include in
+#'   report" button, or `NULL`.
 #' @export
-cards <- function(id, notes, locked = FALSE) {
+cards <- function(
+  id,
+  notes,
+  locked = FALSE,
+  report_toggle = function(note_id) NULL
+) {
   lapply(seq_len(nrow(notes)), function(i) {
     div(
       class = "ad-plot-box ad-note-box",
-      if (!locked) .card_actions(id, notes$id[i]),
+      div(
+        class = "ad-box-actions",
+        # Also on a finalized Analysis: it changes nothing in it.
+        report_toggle(notes$id[i]),
+        if (!locked) .card_actions(id, notes$id[i])
+      ),
       # Clipped by the card; the dialog shows all of it.
       div(class = "ad-note-text", note_html(substr(notes$body[i], 1, 2000))),
       div(

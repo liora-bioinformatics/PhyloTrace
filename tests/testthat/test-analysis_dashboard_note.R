@@ -91,7 +91,7 @@ test_that("the notes of a finalized Analysis have no tool buttons", {
   notes <- data.frame(id = 7L, title = "t", body = "b", modified = "now")
   html <- function(...) as.character(note$cards("n", notes, ...)[[1]])
   expect_match(html(), "ad-box-actions", fixed = TRUE)
-  expect_false(grepl("ad-box-actions|ad-note-rename", html(locked = TRUE)))
+  expect_false(grepl("duplicate|delete_card|ad-note-rename", html(locked = TRUE)))
 })
 
 test_that("deleting an Analysis removes its notes only", {

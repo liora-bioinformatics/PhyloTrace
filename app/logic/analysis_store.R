@@ -150,11 +150,21 @@ limit_name <- function(x) substr(x, 1L, NAME_MAX_CHARS)
        thumb_b64 TEXT,
        created TEXT NOT NULL,
        modified TEXT NOT NULL,
-       data_json TEXT
+       data_json TEXT,
+       figure_thumb TEXT,
+       figure_b64 TEXT
      )"
   )
-  if (!"data_json" %in% dbListFields(con, "phylotrace_plots")) {
-    dbExecute(con, "ALTER TABLE phylotrace_plots ADD COLUMN data_json TEXT")
+  # The figure goes last: SQLite then skips its many pages when reading the
+  # other columns, as every plot card does.
+  for (col in setdiff(
+    c("data_json", "figure_thumb", "figure_b64"),
+    dbListFields(con, "phylotrace_plots")
+  )) {
+    dbExecute(
+      con,
+      sprintf("ALTER TABLE phylotrace_plots ADD COLUMN %s TEXT", col)
+    )
   }
 
   dbExecute(
@@ -560,6 +570,99 @@ get_plot <- function(db_path, id) {
   as.list(.clean(res)[1, ])
 }
 
+#' Is This the Base64 of a PNG or JPEG?
+#'
+#' Judged by its signature: a failed browser capture once stored "data:," as
+#' the image (PHYL-133).
+#'
+#' @param b64 Character vector.
+#' @return Logical vector.
+#' @export
+is_image <- function(b64) {
+  !is.na(b64) & grepl("^(iVBORw0KGgo|/9j/)", b64)
+}
+
+# Ties a figure to the thumbnail saved with it. A PhyloTrace from before figures
+# were stored overwrites a plot without touching its figure, which is then of
+# the plot as it was.
+.thumb_hash <- function(b64) {
+  b64 <- as.character(b64)
+  b64[is.na(b64)] <- ""
+  as.character(sha256(b64))
+}
+
+# The images of the plots that `where` selects. `expr` is the SQL for the
+# figure's column; figures that are not of the plot as saved come as NA.
+.images <- function(con, expr, where, id) {
+  stored <- all(
+    c("figure_b64", "figure_thumb") %in% dbListFields(con, "phylotrace_plots")
+  )
+  out <- dbGetQuery(
+    con,
+    sprintf(
+      "SELECT id, %s AS figure, %s AS figure_thumb, thumb_b64 AS preview
+         FROM phylotrace_plots WHERE %s ORDER BY id",
+      if (stored) expr else "NULL",
+      if (stored) "figure_thumb" else "NULL",
+      where
+    ),
+    params = list(as.integer(id))
+  )
+  out$figure <- as.character(out$figure)
+  out$preview <- as.character(out$preview)
+  out$figure[!out$figure_thumb %in% .thumb_hash(out$preview)] <- NA
+  out
+}
+
+#' Which Images the Plots of an Analysis Have
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param analysis_id Integer analysis identifier.
+#' @return Data frame with `id`, `figure` (stored in print quality) and
+#'   `preview` (the dashboard card's thumbnail), the last two logical.
+#' @export
+plot_images <- function(db_path, analysis_id) {
+  empty <- data.frame(id = integer(0), figure = logical(0), preview = logical(0))
+  if (!.usable(db_path)) {
+    return(empty)
+  }
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  if (!"phylotrace_plots" %in% dbListTables(con)) {
+    return(empty)
+  }
+  # The signature is enough to tell, without reading megabytes of image.
+  out <- .images(
+    con,
+    "substr(CAST(figure_b64 AS TEXT), 1, 16)",
+    "analysis_id = ?",
+    analysis_id
+  )
+  out$figure <- is_image(out$figure)
+  out$preview <- is_image(out$preview)
+  out[names(empty)]
+}
+
+#' The Best Stored Image of a Plot
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer plot identifier.
+#' @return List with `b64` and `preview` (`TRUE` when only the thumbnail was
+#'   stored), or `NULL` when there is no image.
+#' @export
+get_figure <- function(db_path, id) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  row <- .images(con, "figure_b64", "id = ?", id)
+  for (kind in c("figure", "preview")) {
+    b64 <- row[[kind]]
+    if (length(b64) == 1L && is_image(b64)) {
+      return(list(b64 = b64, preview = kind == "preview"))
+    }
+  }
+  NULL
+}
+
 #' Create or Overwrite a Saved Plot
 #'
 #' Inserts a new plot or updates an existing plot entry. Preserves original creation
@@ -574,6 +677,8 @@ get_plot <- function(db_path, id) {
 #' @param thumb_b64 Base64 encoded PNG preview string.
 #' @param data_json Record of the data the plot was drawn from (see
 #'   `analysis_data$record_data()`), or `NULL`.
+#' @param figure_b64 Base64 encoded PNG or JPEG of the whole plot in print
+#'   quality, for reports, or `NULL`.
 #' @return Integer plot identifier.
 #' @export
 upsert_plot <- function(
@@ -584,7 +689,8 @@ upsert_plot <- function(
   plot_type,
   inputs_json,
   thumb_b64,
-  data_json = NULL
+  data_json = NULL,
+  figure_b64 = NULL
 ) {
   con <- connect(db_path)
   on.exit(dbDisconnect(con))
@@ -594,6 +700,8 @@ upsert_plot <- function(
   name <- limit_name(name)
   now <- .now()
   data_json <- data_json %||% NA_character_
+  figure_b64 <- figure_b64 %||% NA_character_
+  figure_thumb <- .thumb_hash(thumb_b64)
   is_new <- is.null(plot_id)
 
   plot_id <- dbWithTransaction(con, {
@@ -602,8 +710,8 @@ upsert_plot <- function(
         con,
         "INSERT INTO phylotrace_plots
            (analysis_id, name, plot_type, inputs_json, thumb_b64,
-            created, modified, data_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            created, modified, data_json, figure_thumb, figure_b64)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params = list(
           as.integer(analysis_id),
           name,
@@ -612,7 +720,9 @@ upsert_plot <- function(
           thumb_b64,
           now,
           now,
-          data_json
+          data_json,
+          figure_thumb,
+          figure_b64
         )
       )
       plot_id <- .last_id(con)
@@ -621,7 +731,7 @@ upsert_plot <- function(
         con,
         "UPDATE phylotrace_plots
             SET name = ?, plot_type = ?, inputs_json = ?, thumb_b64 = ?,
-                modified = ?, data_json = ?
+                modified = ?, data_json = ?, figure_thumb = ?, figure_b64 = ?
           WHERE id = ?",
         params = list(
           name,
@@ -630,6 +740,8 @@ upsert_plot <- function(
           thumb_b64,
           now,
           data_json,
+          figure_thumb,
+          figure_b64,
           as.integer(plot_id)
         )
       )
@@ -684,7 +796,8 @@ duplicate_plot <- function(db_path, id) {
   .ensure_tables(con)
   src <- dbGetQuery(
     con,
-    "SELECT analysis_id, name, plot_type, inputs_json, thumb_b64, data_json
+    "SELECT analysis_id, name, plot_type, inputs_json, thumb_b64, data_json,
+            figure_thumb, figure_b64
        FROM phylotrace_plots
       WHERE id = ?",
     params = list(as.integer(id))
@@ -709,8 +822,8 @@ duplicate_plot <- function(db_path, id) {
       con,
       "INSERT INTO phylotrace_plots
          (analysis_id, name, plot_type, inputs_json, thumb_b64,
-          created, modified, data_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          created, modified, data_json, figure_thumb, figure_b64)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       params = list(
         analysis_id,
         name,
@@ -719,7 +832,9 @@ duplicate_plot <- function(db_path, id) {
         src$thumb_b64[[1]],
         now,
         now,
-        src$data_json[[1]]
+        src$data_json[[1]],
+        src$figure_thumb[[1]],
+        src$figure_b64[[1]]
       )
     )
     new_id <- .last_id(con)
@@ -1013,6 +1128,14 @@ delete_note <- function(db_path, id) {
 # made outside PhyloTrace; it is no signature, as whoever edits the file could
 # compute it anew.
 .seal <- function(con, id) {
+  # Only where there are figures: an Analysis finalized before they were stored
+  # keeps the checksum it has.
+  figures <- "figure_b64" %in% dbListFields(con, "phylotrace_plots") &&
+    dbGetQuery(
+      con,
+      "SELECT COUNT(figure_b64) AS n FROM phylotrace_plots WHERE analysis_id = ?",
+      params = list(as.integer(id))
+    )$n > 0L
   parts <- lapply(
     c(
       "SELECT name, description, isolate_selection, created, finalized,
@@ -1022,7 +1145,10 @@ delete_note <- function(db_path, id) {
               data_json
          FROM phylotrace_plots WHERE analysis_id = ? ORDER BY id",
       "SELECT title, body, created, modified
-         FROM phylotrace_notes WHERE analysis_id = ? ORDER BY id"
+         FROM phylotrace_notes WHERE analysis_id = ? ORDER BY id",
+      if (figures) {
+        "SELECT figure_b64 FROM phylotrace_plots WHERE analysis_id = ? ORDER BY id"
+      }
     ),
     function(sql) {
       # Lengths keep "ab" + "c" apart from "a" + "bc", and NA apart from "".

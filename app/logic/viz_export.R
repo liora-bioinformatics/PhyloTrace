@@ -137,6 +137,22 @@ export_qualities <- c(
   `Journal` = 600L
 )
 
+#' Width of the figure a widget engine stores with a saved plot, and of its
+#' thumbnail on the dashboard, in pixels. A report prints the figure across an
+#' A4 page, where this is about 280 dpi.
+#' @export
+FIGURE_PX <- 2000L
+
+#' @rdname FIGURE_PX
+#' @export
+THUMB_PX <- 960L
+
+#' Longest side of the figure a ggplot engine stores with a saved plot, in
+#' pixels. Larger than [FIGURE_PX], as a report can enlarge a figure on screen
+#' and a dense heatmap's labels need it.
+#' @export
+FIGURE_MAX_PX <- 4000L
+
 # Failsafe for the UI hold an export takes out. Save blocks the UI from the
 # click until the server reports the file handed over (or the export failed).
 # The server always releases it; this bound only matters if that release is

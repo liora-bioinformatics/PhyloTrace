@@ -90,6 +90,11 @@ fillable_panel <- function(...) {
   as_fill_carrier(nav_panel(...))
 }
 
+# bslib serves its component styles under one address but, for UI inserted later,
+# from its precompiled copy, where the file has another name: the page's own link
+# then answers 404. Capturing a map reads the styles again, and got no height.
+options(bslib.precompiled = FALSE)
+
 # The modal a restarted session opens with after a database failed to load.
 load_failed_modal <- function(title, reason) {
   div(
