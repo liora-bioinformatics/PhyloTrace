@@ -120,6 +120,9 @@ ui <- function(id) {
   isTRUE(check_db_loadable(path)$ok)
 }
 
+# The navbar menu lists at most this many Analyses.
+.MENU_MAX <- 10L
+
 #' @export
 server <- function(
   id,
@@ -370,10 +373,6 @@ server <- function(
 
       div(
         class = "ad-setup",
-        tags$h2(
-          class = "ad-setup-title",
-          if (is.null(s$id)) "New Analysis" else "Analysis settings"
-        ),
         # allow-free-text: name/description are display text, so they take
         # spaces and punctuation (see isExemptFromCharset in app/js/index.js).
         div(
@@ -820,6 +819,11 @@ server <- function(
     # reports none at all, so a reopened database forgets its tab.
     output$menu <- renderUI({
       df <- analyses()
+      n_all <- nrow(df)
+      # The latest changed ones, in their usual order, so that entries do not
+      # swap places with every edit. The rest is under "All Analyses".
+      latest <- order(df$modified, df$id, decreasing = TRUE)
+      df <- df[sort(utils::head(latest, .MENU_MAX)), ]
       current <- isolate(current_entry())
 
       entry <- function(value, label, icon = NULL) {
@@ -844,7 +848,14 @@ server <- function(
         # busy shield (app/js/busy-shield.js). It would cover the pointer, which
         # counts as leaving the menu and opens it again once the shield is gone.
         class = "ad-menu pt-no-lock",
-        entry("all", "All Analyses"),
+        entry(
+          "all",
+          if (n_all > .MENU_MAX) {
+            sprintf("All Analyses (%d)", n_all)
+          } else {
+            "All Analyses"
+          }
+        ),
         if (nrow(df)) {
           div(class = "ad-menu-list", Map(entry, as.character(df$id), df$name))
         },
