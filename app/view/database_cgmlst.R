@@ -23,6 +23,8 @@ box::use(
     logic /
     clusters[
       CLUSTER_MIN_COMPLETENESS,
+      CLUSTER_NA_POLICIES,
+      CLUSTER_NA_POLICY,
       cluster_column,
       cluster_history,
       cluster_run_caption,
@@ -192,6 +194,27 @@ ui <- function(id) {
                 max = 10000,
                 step = 1
               ),
+              shiny$numericInput(
+                ns("cluster_gate"),
+                "Completeness gate (% of loci called)",
+                value = CLUSTER_MIN_COMPLETENESS,
+                min = 0,
+                max = 100,
+                step = 1
+              ),
+              shiny$selectInput(
+                ns("cluster_na"),
+                "Missing values",
+                # The same three the plots offer, worded identically: it is the
+                # same decision, and a reader comparing a stored cluster with
+                # an MST should not have to work out which label means which.
+                choices = c(
+                  "Ignore for pairwise comparison" = "ignore_na",
+                  "Omit loci with missing values" = "omit",
+                  "Treat missing as allele variant" = "category"
+                ),
+                selected = CLUSTER_NA_POLICY
+              ),
               shiny$actionButton(
                 ns("save_clusters"),
                 "Save clusters",
@@ -200,12 +223,19 @@ ui <- function(id) {
               ),
               shiny$uiOutput(ns("cluster_status"))
             ),
+            # Three sentences, because this is a tooltip: the caveats a reader
+            # away from the app needs travel in the full caption, which every
+            # report carries, and are set out in docs/cgmlst-clusters.md.
             hint = paste(
               "Single linkage over every typed isolate in the database, never a",
-              "selection. The distance defaults to the scheme's own published",
-              "complex-type distance where it has one. Isolates below",
-              "the completeness gate are left out rather than allowed to bridge",
-              "two clusters."
+              "selection. The distance defaults to the scheme's published",
+              "complex-type distance and the gate to the 90% of loci cgMLST.org",
+              "calls good targets; the missing-value policy changes the",
+              "distances, so all three are stored with the run and named in its",
+              "caption. Labels are local to this database and this distance -",
+              "they are not cgMLST.org complex types, EnteroBase HierCC codes or",
+              "BIGSdb LIN codes, and a threshold is a triage trigger, not",
+              "evidence of transmission."
             )
           ),
           overview_ui$fill_card(
@@ -687,7 +717,7 @@ clusters_server <- function(input, output, session, db_path, db_rev, overview) {
   # number re-read the database once per digit.
   scope <- shiny$reactive({
     shiny$req(db_path())
-    cluster_scope(db_path(), overview())
+    cluster_scope(db_path(), overview(), gate())
   })
 
   # Debounced: cluster_stale() digests the whole profile table, so a distance
@@ -700,6 +730,23 @@ clusters_server <- function(input, output, session, db_path, db_rev, overview) {
     }),
     400
   )
+
+  # Debounced for the same reason, and clamped rather than rejected: a gate
+  # typed as 9 on the way to 90 is a transient, not a choice to cluster
+  # everything.
+  gate <- shiny$debounce(
+    shiny$reactive({
+      value <- suppressWarnings(as.numeric(input$cluster_gate))
+      shiny$req(length(value) == 1L, !is.na(value))
+      min(max(value, 0), 100)
+    }),
+    400
+  )
+
+  na_policy <- shiny$reactive({
+    shiny$req(input$cluster_na %in% CLUSTER_NA_POLICIES)
+    input$cluster_na
+  })
 
   # The scheme's own complex-type distance, offered once per database. Opening
   # another database always re-offers it: carrying one scheme's distance over
@@ -741,14 +788,14 @@ clusters_server <- function(input, output, session, db_path, db_rev, overview) {
         title = "Nothing to cluster",
         text = sprintf(
           "At least two isolates with %g%% of the scheme called are needed.",
-          CLUSTER_MIN_COMPLETENESS
+          gate()
         )
       )
       return()
     }
     ok <- guard_db(
       "Saving the cluster assignment",
-      save_clusters(db_path(), threshold())
+      save_clusters(db_path(), threshold(), gate(), na_policy())
     )
     if (db_failed(ok)) {
       return()
@@ -797,6 +844,12 @@ clusters_server <- function(input, output, session, db_path, db_rev, overview) {
       )))
     }
     stale <- cluster_stale(db_path(), threshold(), overview())
+    # A gate or policy the controls no longer agree with is not staleness: the
+    # stored run is still a correct answer to the question it was asked. But
+    # changing either and seeing nothing move reads as a broken control, so
+    # say which of the two the labels below belong to.
+    retuned <- !isTRUE(all.equal(this$min_completeness[[1]], gate())) ||
+      !identical(this$na_policy[[1]], na_policy())
     shiny$tagList(
       if (isTRUE(stale)) {
         overview_ui$empty_hint(paste(
@@ -805,7 +858,16 @@ clusters_server <- function(input, output, session, db_path, db_rev, overview) {
           "them up to date."
         ))
       },
-      shiny$p(class = "text-muted small mb-0", cluster_run_caption(this))
+      if (retuned) {
+        overview_ui$empty_hint(paste(
+          "The gate or missing-value policy above differs from the one these",
+          "labels were saved under. Save again to apply it."
+        ))
+      },
+      shiny$p(
+        class = "text-muted small mb-0",
+        cluster_run_caption(this, short = TRUE)
+      )
     )
   })
 

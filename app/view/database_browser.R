@@ -472,14 +472,19 @@ server <- function(
       appended_amr_groups <- attr(df, "amr_gene_groups", exact = TRUE)
       appended_amr_labels <- attr(df, "amr_gene_labels", exact = TRUE)
 
-      df <- guard_db_read("Loading custom variables", append_custom(df, path))
-      appended_custom <- attr(df, "custom_cols", exact = TRUE)
-
       # After the NA replacement for the same reason as the two above: an
       # isolate the stored run never saw is NA, and "" would make that look
       # like an answer - one the grid's level dropdown would then offer.
+      #
+      # Before the custom variables, because `header_groups()` reads the
+      # header's category order off the frame's column order: clusters are a
+      # typing result and belong beside MLST and AMR, with the user's own
+      # variables last.
       df <- guard_db_read("Loading clusters", append_cluster(df, path))
       appended_cluster <- attr(df, "cluster_cols", exact = TRUE)
+
+      df <- guard_db_read("Loading custom variables", append_custom(df, path))
+      appended_custom <- attr(df, "custom_cols", exact = TRUE)
 
       # Re-set last so they survive the NA replacement above.
       attr(df, "mlst_cols") <- appended_mlst
@@ -661,7 +666,7 @@ server <- function(
     })
 
     # The category every column sits under in the two-row header, named by
-    # column and in column order. The same four categories the field picker
+    # column and in column order. The same categories the field picker
     # groups by, so header and picker read as one scheme - except that AMR is
     # split by drug class / virulence-stress group rather than lumped under one
     # "AMR screening" span, which would say nothing a gene name doesn't.
@@ -685,8 +690,8 @@ server <- function(
         stats::setNames(rep("Sample metadata", length(base)), base),
         stats::setNames(rep("Classical MLST", length(mlst)), mlst),
         genes,
-        stats::setNames(rep("Custom variables", length(custom)), custom),
-        stats::setNames(rep("Clustering", length(clusters)), clusters)
+        stats::setNames(rep("Clustering", length(clusters)), clusters),
+        stats::setNames(rep("Custom variables", length(custom)), custom)
       )
       # Column order, so the sketch's contiguous-run detection sees the runs
       # the frame actually has.

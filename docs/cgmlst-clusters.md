@@ -99,33 +99,45 @@ not that the isolates share a source.
 
 ## The guardrails, and why each one is not optional
 
-**Completeness gate, fixed at 95 % of called loci.** Under the `ignore_na`
+**Completeness gate, 90 % of called loci by default.** Under the `ignore_na`
 policy a pair's distance counts only loci called in both, so an isolate missing
 many loci is systematically *closer* to everything; in the degenerate case of
 two isolates sharing no called locus the distance is 0 and they collapse into
-one node. The gate is what makes that unreachable. It is deliberately not
-configurable: the gate is part of the cluster definition, so a configurable
-gate is one more thing two laboratories can silently disagree about. The field
-does the same — cgMLST.org and SeqSphere require 90 % good targets,
-BIGSdb-Pasteur requires ≥ 599/629 loci for Klebsiella, ReporTree uses 95 %.
-An isolate below the gate is reported as *not clustered (incomplete)*, which is
-a different answer from *in no cluster*, and the two never collapse into a
-blank cell.
+one node. The gate is what makes that unreachable. 90 % is what cgMLST.org and
+SeqSphere call good targets, so it is the figure the published complex-type
+distances were drawn under; BIGSdb-Pasteur requires ≥ 599/629 loci for
+Klebsiella, ReporTree uses 95 %. An isolate below the gate is reported as *not
+clustered (incomplete)*, which is a different answer from *in no cluster*, and
+the two never collapse into a blank cell.
 
-**The distance policy is pinned to `ignore_na`.** `omit` drops every locus
-missing in *any* isolate of the set, so adding one isolate changes every
-distance — `dist_cache.R` already refuses to treat it as a pairwise policy.
-`category` scores missing-vs-missing as a match, which turns a shared
-sequencing failure into apparent relatedness, and no published threshold was
-ever derived under those semantics. Neither can back a stored name.
+The gate is adjustable, and the first version of this feature got that wrong.
+It was pinned to `LOW_COMPLETENESS` (95 %), the figure the cgMLST overview
+*flags* an isolate at — a different question. On a 1,521-locus *Legionella*
+set whose assemblies sit at a median 90.9 %, that excluded 295 of 299 isolates
+and returned nothing, with no control to turn and no way to see why. A gate
+that cannot be moved is not a safe default but an invisible one. The value a
+run used is stored on it and named in its caption, so two laboratories that
+differ can still see that they differ.
+
+**The missing-value policy is `ignore_na` by default and is also a setting.**
+It is the only one any published threshold was derived under, so it is what a
+cross-laboratory comparison should use. The other two are offered because they
+answer real questions, and each distorts a cluster in a way the caption names:
+`omit` drops every locus missing in *any* isolate of the set, so adding one
+isolate changes every distance — `dist_cache.R` already refuses to treat it as
+a pairwise policy — and `category` scores missing-vs-missing as a match, which
+turns a shared sequencing failure into apparent relatedness. A name saved under
+either is a local answer, not a portable one.
 
 **The run covers the whole database, never a plot's selection.** A name derived
 from an ad-hoc selection is the set-dependence of PHYL-163 with a hash on it.
 
 **Residual bias is stated, not hidden.** The gate bounds the bias but does not
-remove it: two isolates each at 95 % can still share only 90 % of the scheme,
-so an observed distance runs about 10 % low — a true 8 reads 7.2 and crosses a
-7-allele trigger. Every run records the lowest completeness among the isolates
+remove it: two isolates each at the gate can still share only `2 × gate − 100`
+of the scheme — at 90 % that is 80 %, so an observed distance runs about 20 %
+low and a true 9 reads 7.2, crossing a 7-allele trigger. Lowering the gate
+widens that band, which is the cost of the control and the reason the figure
+is in every caption. Every run records the lowest completeness among the isolates
 it clustered, and the caption spells out the worst-case shared fraction the
 gate allows (2 × gate − 100 %), so the number is never shown without the
 licence it was computed under.
@@ -168,6 +180,16 @@ threshold belong next to every name.
 - The MST tab keeps its own live clustering, now labelled **Cluster (this
   plot)**. It follows the slider over whatever the plot shows and is numbered
   by size. It is not stored and is not a name.
+
+  It is the *same computation*: single linkage at a distance, connected
+  components. At the same distance, the same missing-value policy and the same
+  isolates it gives the same grouping — on the 299-isolate *Legionella* set
+  both produce 24 clusters at ≤ 10 with the same five largest. Three things
+  can make them differ, and all three are visible: the stored run applies a
+  completeness gate and the plot does not, the stored run always covers the
+  whole database while the plot covers its selection, and the plot renumbers
+  by size on every redraw while a stored label is kept. A stored assignment
+  that disagrees with the MST is one of those three, not a different method.
 - Exporting a database does not carry the cluster tables. The receiving
   laboratory recomputes and gets the same grouping and the same anchors with
   labels of its own, which is the honest outcome — a label is local by

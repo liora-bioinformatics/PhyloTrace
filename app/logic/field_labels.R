@@ -127,8 +127,8 @@ GROUP_ORDER <- c(
   "Sample metadata",
   "Classical MLST",
   "AMR screening",
-  "Custom variables",
-  "Clustering"
+  "Clustering",
+  "Custom variables"
 )
 
 #' Prefix marking a gene-level AMR column (`amr_g1`, `amr_g2`, ...).
@@ -299,11 +299,11 @@ group_of <- function(
   out <- rep(GROUP_ORDER[[1]], length(fields))
   out[member(mlst_cols, MLST_COL_PREFIX)] <- GROUP_ORDER[[2]]
   out[member(amr_cols, AMR_COL_PREFIX)] <- GROUP_ORDER[[3]]
-  out[member(custom_cols, CUSTOM_COL_PREFIX)] <- GROUP_ORDER[[4]]
+  out[member(custom_cols, CUSTOM_COL_PREFIX)] <- GROUP_ORDER[[5]]
   # Stored clusters are never passed as an explicit set: the prefix is theirs
   # alone, and `validate_custom_name()` keeps a custom variable off it.
   out[startsWith(fields, CLUSTER_COL_PREFIX) & !(fields %in% claimed)] <-
-    GROUP_ORDER[[5]]
+    GROUP_ORDER[[4]]
   out
 }
 
@@ -347,10 +347,10 @@ grouped_field_choices <- function(
 
   mlst_cols <- in_group(GROUP_ORDER[[2]])
   amr_cols <- in_group(GROUP_ORDER[[3]])
-  custom_cols <- in_group(GROUP_ORDER[[4]])
-  cluster_cols <- in_group(GROUP_ORDER[[5]])
+  cluster_cols <- in_group(GROUP_ORDER[[4]])
+  custom_cols <- in_group(GROUP_ORDER[[5]])
   base_cols <- in_group(GROUP_ORDER[[1]])
-  grouped <- c(mlst_cols, amr_cols, custom_cols, cluster_cols)
+  grouped <- c(mlst_cols, amr_cols, cluster_cols, custom_cols)
   base_choices <- stats::setNames(base_cols, field_labels_for(base_cols))
 
   # Return flat named vector when no special grouped columns are present
@@ -372,16 +372,16 @@ grouped_field_choices <- function(
       amr_label(amr_cols)
     )
   }
-  if (length(custom_cols)) {
-    out[[GROUP_ORDER[[4]]]] <- stats::setNames(
-      custom_cols,
-      field_labels_for(custom_cols)
-    )
-  }
   if (length(cluster_cols)) {
-    out[[GROUP_ORDER[[5]]]] <- stats::setNames(
+    out[[GROUP_ORDER[[4]]]] <- stats::setNames(
       cluster_cols,
       field_labels_for(cluster_cols)
+    )
+  }
+  if (length(custom_cols)) {
+    out[[GROUP_ORDER[[5]]]] <- stats::setNames(
+      custom_cols,
+      field_labels_for(custom_cols)
     )
   }
   out

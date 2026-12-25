@@ -26,6 +26,7 @@ box::use(
     clusters[
       CLUSTER_INCOMPLETE,
       CLUSTER_MIN_COMPLETENESS,
+      CLUSTER_NA_POLICIES,
       CLUSTER_UNCLUSTERED,
       append_cluster,
       assign_cluster_labels,
@@ -385,4 +386,86 @@ test_that("a history row another laboratory's file could carry is dropped on rea
   log <- cluster_history(db, 5)
   expect_false(any(grepl("<", log$detail, fixed = TRUE)))
   expect_false(any(grepl("<", log$event, fixed = TRUE)))
+})
+
+test_that("the gate decides who is eligible and is not fixed at the default", {
+  db <- fixture_db()
+
+  # E has 17 of 20 loci: 85 percent. The default gate leaves it out; a gate it
+  # clears lets it in, which is the whole point of the control. This is also
+  # the case the default gate exists to prevent - E bridges A..C and D.
+  expect_true(CLUSTER_MIN_COMPLETENESS > 85)
+  expect_identical(cluster_scope(db)$excluded, "E")
+  expect_setequal(cluster_scope(db, NULL, 80)$eligible, c("A", "B", "C", "D", "E"))
+  expect_length(cluster_scope(db, NULL, 80)$excluded, 0L)
+
+  save_clusters(db, 5, min_completeness = 80)
+  wide <- load_clusters(db)
+  col <- cluster_column(5)
+  expect_equal(length(unique(wide[[col]])), 1L)
+  expect_identical(cluster_runs(db)$min_completeness, 80)
+})
+
+test_that("the default gate is the 90 percent cgMLST.org calls good targets", {
+  # Guards the bug this replaced: the gate was LOW_COMPLETENESS (95), the
+  # figure the overview *flags* at, which excluded whole ordinary datasets.
+  expect_equal(CLUSTER_MIN_COMPLETENESS, 90)
+})
+
+test_that("the missing-value policy is stored and named in the caption", {
+  db <- fixture_db()
+  save_clusters(db, 5, na_policy = "category")
+  run <- cluster_runs(db)
+
+  expect_identical(run$na_policy, "category")
+  expect_true(grepl("missing treated as an allele", cluster_run_caption(run)))
+  expect_true(grepl(
+    "missing ignored per pair",
+    cluster_run_caption(save_clusters(db, 5))
+  ))
+})
+
+test_that("a gate or policy nothing implements is refused", {
+  db <- fixture_db()
+  expect_error(save_clusters(db, 5, min_completeness = 101))
+  expect_error(save_clusters(db, 5, min_completeness = NA))
+  expect_error(save_clusters(db, 5, na_policy = "whatever"))
+  expect_identical(CLUSTER_NA_POLICIES, c("ignore_na", "omit", "category"))
+})
+
+test_that("a run row another laboratory's file could carry is dropped on read", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "UPDATE phylotrace_cluster_runs SET min_completeness = 999")
+  DBI::dbDisconnect(con)
+
+  # Out of range, so the row is not a run: dropped rather than passed to
+  # cluster_stale(), which would stop on it.
+  expect_equal(nrow(cluster_runs(db)), 0L)
+  expect_true(is.na(cluster_stale(db, 5)))
+})
+
+test_that("the short caption carries the settings and drops the caveats", {
+  db <- fixture_db()
+  run <- cluster_runs(db)[0, , drop = FALSE]
+  expect_true(is.na(cluster_run_caption(run, short = TRUE)))
+
+  save_clusters(db, 5)
+  run <- cluster_runs(db)
+  short <- cluster_run_caption(run, short = TRUE)
+  expect_true(grepl("gate 90%", short, fixed = TRUE))
+  expect_true(grepl("missing ignored per pair", short, fixed = TRUE))
+  expect_false(grepl("triage trigger", short, fixed = TRUE))
+  # Same opening, so the panel and a report cannot state different settings.
+  expect_true(startsWith(cluster_run_caption(run), short))
+})
+
+test_that("staleness is judged against the gate the run was saved under", {
+  db <- fixture_db()
+  # Saved with E in. Asked again, the stored gate is what decides who should
+  # be in scope - not the default, which would drop E and read as a change.
+  save_clusters(db, 5, min_completeness = 80)
+  expect_false(cluster_stale(db, 5))
 })

@@ -29,7 +29,7 @@ box::use(
 )
 
 box::use(
-  app / logic / cgmlst_overview[LOW_COMPLETENESS, load_cgmlst_overview],
+  app / logic / cgmlst_overview[load_cgmlst_overview],
   app / logic / db_compat[REF_SOUCHE],
   app / logic / db_connect[connect],
   app / logic / db_import[isolate_profile_hashes, ready_profile_hashes],
@@ -38,28 +38,43 @@ box::use(
   app / logic / phylo[compute_distance],
 )
 
-#' Missing-data policy every stored cluster is computed under.
+#' Default missing-data policy for a stored cluster.
 #'
-#' Pinned, not a parameter. `omit` drops every locus missing in any isolate of
-#' the set, so adding one isolate changes every distance - `dist_cache.R`
-#' already refuses to treat it as pairwise. `category` scores missing-against-
-#' missing as a match, which turns a shared sequencing failure into apparent
-#' relatedness, and no published threshold was derived under those semantics.
-#' Neither can stand behind a name a second laboratory is meant to reproduce.
+#' `ignore_na` is the only one a published threshold was derived under, so it
+#' is the default and the one a cross-laboratory comparison should use. The
+#' others are offered because they answer real questions, and each distorts a
+#' cluster in a way the caption has to name: `omit` drops every locus missing
+#' in any isolate of the set, so adding one isolate changes every distance -
+#' `dist_cache.R` already refuses to treat it as pairwise - and `category`
+#' scores missing-against-missing as a match, which turns a shared sequencing
+#' failure into apparent relatedness.
 #' @export
 CLUSTER_NA_POLICY <- "ignore_na"
 
-#' Share of the scheme's loci an isolate must have called to be clustered.
-#'
-#' The same figure the cgMLST overview already flags on, and deliberately not
-#' configurable: the gate is part of the cluster definition, so a knob here is
-#' one more thing two laboratories can disagree about without noticing. It does
-#' second duty as a correctness guard - under `ignore_na` a pair's distance
-#' counts only loci called in both, so two isolates sharing no called locus
-#' would be at distance 0 and collapse into one node. At 95 percent any two
-#' isolates share at least 90 percent of the scheme.
+#' The missing-data policies a stored run may be computed under.
 #' @export
-CLUSTER_MIN_COMPLETENESS <- LOW_COMPLETENESS
+CLUSTER_NA_POLICIES <- c("ignore_na", "omit", "category")
+
+#' Default share of the scheme's loci an isolate must have called.
+#'
+#' 90 percent is what cgMLST.org and SeqSphere call "good targets", so it is
+#' the figure the published complex-type distances were drawn under. It is not
+#' `LOW_COMPLETENESS`: that is the threshold the overview *flags* an isolate
+#' at, a different question, and borrowing it silently dropped whole datasets
+#' that the field considers typeable.
+#'
+#' The gate also does second duty as a correctness guard. Under `ignore_na` a
+#' pair's distance counts only loci called in both, so two isolates sharing no
+#' called locus would be at distance 0 and collapse into one node; at a gate of
+#' g percent any two eligible isolates share at least `2g - 100` percent of the
+#' scheme, which `cluster_run_caption()` states outright.
+#'
+#' Configurable, because a gate that cannot be moved is not a safe default but
+#' an invisible one: a laboratory whose assemblies sit just under it gets an
+#' empty result with nothing to act on. The value used is stored on the run and
+#' travels in the caption, so two laboratories can still see that they differ.
+#' @export
+CLUSTER_MIN_COMPLETENESS <- 90
 
 #' Characters of the profile hash an anchor carries.
 #'
@@ -150,6 +165,29 @@ CLUSTER_SCHEMA_DDL <- c(
 )
 
 .now <- function() format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+
+# The two settings that decide a cluster alongside the distance. Both are
+# validated here rather than at the control, because a stored run is read back
+# by other laboratories and the value in it has to mean what the caption says.
+.gate <- function(x) {
+  gate <- suppressWarnings(as.numeric(x))
+  stopifnot(length(gate) == 1L, !is.na(gate), gate >= 0, gate <= 100)
+  gate
+}
+
+.policy <- function(x) {
+  policy <- as.character(x)
+  stopifnot(length(policy) == 1L, policy %in% CLUSTER_NA_POLICIES)
+  policy
+}
+
+# How each policy reads in a caption. Named, not described: the caption is one
+# line and the card's hint carries what each one does to a distance.
+.NA_LABELS <- c(
+  ignore_na = "missing ignored per pair",
+  omit = "loci missing anywhere omitted",
+  category = "missing treated as an allele"
+)
 
 .usable <- function(db_path) {
   !is.null(db_path) &&
@@ -361,8 +399,14 @@ assign_cluster_labels <- function(
 #' @return List of `eligible` and `excluded` (character vectors of isolate
 #'   names), `min_called` (lowest completeness among the eligible),
 #'   `loci` and `scheme_version`.
+#' @param min_completeness Percent of the scheme an isolate must have called.
 #' @export
-cluster_scope <- function(db_path, overview = NULL) {
+cluster_scope <- function(
+  db_path,
+  overview = NULL,
+  min_completeness = CLUSTER_MIN_COMPLETENESS
+) {
+  gate <- .gate(min_completeness)
   empty <- list(
     eligible = character(0),
     excluded = character(0),
@@ -384,7 +428,7 @@ cluster_scope <- function(db_path, overview = NULL) {
   typed <- iso$typed & iso$isolate != REF_SOUCHE
   # An unknown completeness is not a pass. It means the locus count is unknown
   # or the isolate was never typed, and neither is a basis for a name.
-  ok <- typed & !is.na(iso$completeness) & iso$completeness >= CLUSTER_MIN_COMPLETENESS
+  ok <- typed & !is.na(iso$completeness) & iso$completeness >= gate
 
   list(
     eligible = iso$isolate[ok],
@@ -412,17 +456,26 @@ cluster_scope <- function(db_path, overview = NULL) {
 #'
 #' @param db_path Character path to the database.
 #' @param threshold Integer allelic distance.
+#' @param min_completeness Percent of the scheme an isolate must have called.
+#' @param na_policy One of `CLUSTER_NA_POLICIES`.
 #' @return The run row, invisibly, as a one-row data frame.
 #' @export
-save_clusters <- function(db_path, threshold) {
+save_clusters <- function(
+  db_path,
+  threshold,
+  min_completeness = CLUSTER_MIN_COMPLETENESS,
+  na_policy = CLUSTER_NA_POLICY
+) {
   stopifnot(.usable(db_path))
   thr <- as.integer(threshold)
   stopifnot(length(thr) == 1L, !is.na(thr), thr >= 0L)
+  gate <- .gate(min_completeness)
+  policy <- .policy(na_policy)
 
-  scope <- cluster_scope(db_path)
+  scope <- cluster_scope(db_path, NULL, gate)
   keys <- isolate_profile_hashes(db_path)
   dist <- if (length(scope$eligible) > 1L) {
-    compute_distance(db_path, CLUSTER_NA_POLICY, scope$eligible)
+    compute_distance(db_path, policy, scope$eligible)
   } else {
     NULL
   }
@@ -432,8 +485,8 @@ save_clusters <- function(db_path, threshold) {
 
   run <- data.frame(
     threshold = thr,
-    na_policy = CLUSTER_NA_POLICY,
-    min_completeness = as.numeric(CLUSTER_MIN_COMPLETENESS),
+    na_policy = policy,
+    min_completeness = gate,
     min_called = scope$min_called,
     scheme_version = scope$scheme_version,
     loci = as.integer(scope$loci),
@@ -706,11 +759,17 @@ save_clusters <- function(db_path, threshold) {
   for (col in c("na_policy", "scheme_version", "isolates_digest", "created")) {
     df[[col]] <- as.character(df[[col]])
   }
+  # The gate and the policy are read back out of a file another laboratory may
+  # have written, and both are fed to code that assumes they are in range: a
+  # run carrying a gate of 999 or a policy nothing implements is not a run.
   ok <- !is.na(df$threshold) &
     !is.na(df$isolates) &
     !is.na(df$excluded) &
     !is.na(df$clusters) &
-    !is.na(df$min_completeness)
+    !is.na(df$min_completeness) &
+    df$min_completeness >= 0 &
+    df$min_completeness <= 100 &
+    df$na_policy %in% CLUSTER_NA_POLICIES
   df[ok, , drop = FALSE]
 }
 
@@ -816,7 +875,10 @@ cluster_stale <- function(db_path, threshold, overview = NULL) {
   if (is.null(keys)) {
     return(NA)
   }
-  scope <- cluster_scope(db_path, overview)
+  # The run's own gate, not the current default or whatever the control says:
+  # the question is whether the isolates have moved under the assignment that
+  # was saved, and a different gate is a different assignment, not a stale one.
+  scope <- cluster_scope(db_path, overview, row$min_completeness[[1]])
   !identical(.scope_digest(scope$eligible, keys), row$isolates_digest[[1]])
 }
 
@@ -899,9 +961,13 @@ append_cluster <- function(meta, db_path) {
 #' to get the same answer, and says plainly what the label is not.
 #'
 #' @param run One row of `cluster_runs()`.
+#' @param short Return only the settings and counts, without the caveats. The
+#'   panel uses this: it has a hint of its own to carry them, and a paragraph
+#'   of prose under a button is a paragraph nobody reads. A report has no such
+#'   hint, so it takes the whole thing.
 #' @return Character of length one, or `NA_character_` for no run.
 #' @export
-cluster_run_caption <- function(run) {
+cluster_run_caption <- function(run, short = FALSE) {
   if (is.null(run) || !is.data.frame(run) || !nrow(run)) {
     return(NA_character_)
   }
@@ -911,32 +977,36 @@ cluster_run_caption <- function(run) {
   } else {
     paste("scheme version", run$scheme_version)
   }
+  policy <- .NA_LABELS[[run$na_policy]]
   # Two isolates each at the gate can still share only 2 * gate - 100 percent
   # of the scheme, and a distance counted over fewer loci reads low. Saying so
   # costs a clause and is the difference between a number and an honest number.
   shared <- max(0, 2 * run$min_completeness - 100)
 
+  head <- sprintf(
+    paste0(
+      "Single linkage at \u2264 %d alleles over %s (%s loci), gate %g%%, %s. ",
+      "%d isolate(s) in %d cluster(s); %d left out."
+    ),
+    run$threshold,
+    scheme,
+    format(run$loci, big.mark = ","),
+    run$min_completeness,
+    policy,
+    run$isolates,
+    run$clusters,
+    run$excluded
+  )
+  if (isTRUE(short)) {
+    return(head)
+  }
+
   paste0(
-    sprintf(
-      "Single linkage at \u2264 %d allelic differences over %s, %s, ",
-      run$threshold,
-      scheme,
-      sprintf("%s loci", format(run$loci, big.mark = ","))
-    ),
-    sprintf(
-      "missing data ignored per pair, isolates below %g%% of loci called left out. ",
-      run$min_completeness
-    ),
-    sprintf(
-      "%d isolate(s) clustered into %d cluster(s); %d left out as incomplete. ",
-      run$isolates,
-      run$clusters,
-      run$excluded
-    ),
+    head,
     sprintf(
       paste0(
-        "Two isolates at the gate may share as little as %g%% of the scheme, ",
-        "so a distance can read low. "
+        " Two isolates at the gate may share as little as %g%% of the ",
+        "scheme, so a distance can read low. "
       ),
       shared
     ),
