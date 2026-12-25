@@ -288,7 +288,10 @@ box::use(
     #     overlays (markers, labels, legend, choropleth polygons) are DOM/SVG
     #     and are redrawn crisply; the basemap tiles are 256px rasters and can
     #     only be upscaled, which is why the Map also offers interactive HTML.
-    #   "canvas" — the original 1:1 read, still used for cheap thumbnails.
+    #
+    # `thumbPx` asks for a second, smaller copy of the same capture: the answer
+    # is then {figure, thumb} instead of one data URI. Saving a plot stores both,
+    # the figure for reports and the thumbnail for the dashboard card.
     #
     # `targetPx` (preferred) names a physical export width in pixels rather
     # than a bare multiplier: effectiveScale() measures the widget's current
@@ -327,7 +330,7 @@ box::use(
          // Electron) then also drops chroma subsampling (4:4:4), which keeps
          // thin coloured edges and small labels clean. At 0.98 it subsampled
          // 4:2:0 and smeared colour around hairlines.
-         function encode(src,format,bg){
+         function encode(src,format,bg,quality){
            var type=(format==='jpeg')?'image/jpeg':'image/png';
            if(isClear(bg)&&type==='image/png') return src.toDataURL(type);
            var out=document.createElement('canvas');
@@ -336,9 +339,26 @@ box::use(
            ctx.fillStyle=isClear(bg)?'#ffffff':bg;
            ctx.fillRect(0,0,out.width,out.height);
            ctx.drawImage(src,0,0);
-           var url=out.toDataURL(type,type==='image/jpeg'?1:undefined);
+           var url=out.toDataURL(type,type==='image/jpeg'?(quality||1):undefined);
            out.width=out.height=0;
            return url;
+         }
+
+         // The capture as it is sent: one image, or with msg.thumbPx also a copy
+         // at most that wide.
+         function result(cv,msg){
+           var url=image(encode(cv,msg.format,msg.background,msg.quality),cv);
+           if(!msg.thumbPx) return url;
+           var k=Math.min(1,msg.thumbPx/cv.width);
+           var small=document.createElement('canvas');
+           small.width=Math.max(1,Math.round(cv.width*k));
+           small.height=Math.max(1,Math.round(cv.height*k));
+           var ctx=small.getContext('2d');
+           ctx.imageSmoothingQuality='high';
+           ctx.drawImage(cv,0,0,small.width,small.height);
+           return {figure:url,
+                   thumb:image(encode(small,msg.format,msg.background,
+                                      msg.quality),small)};
          }
 
          function visNet(root){
@@ -367,12 +387,13 @@ box::use(
            // Falls back to the widget's own clientData default (see
            // visualization_mst.R's canvas_px()) if the canvas has not laid
            // out yet — a hidden tab, most likely.
-           var current=(cv.frame&&cv.frame.canvas&&cv.frame.canvas.clientWidth)||960;
+           var shown=(cv.frame&&cv.frame.canvas&&cv.frame.canvas.clientWidth)||0;
+           var current=shown||960;
            var scale=effectiveScale(current,msg);
            try{
              cv._determinePixelRatio=function(){return scale;};
              cv.setSize(); net.redraw();
-             url=image(encode(cv.frame.canvas,msg.format,msg.background),cv.frame.canvas);
+             url=result(cv.frame.canvas,msg);
            } finally {
              // Always put the widget back at screen resolution, or the tab is
              // left holding a buffer several times larger than it needs.
@@ -443,10 +464,6 @@ box::use(
              if(msg.mode==='visnetwork'){
                var u=grabVis(root,msg);
                if(u) send(id,u); else fail(id,'the network has not been drawn yet');
-             } else if(msg.mode==='canvas'){
-               var cv=(root.tagName==='CANVAS')?root:root.querySelector('canvas');
-               if(!cv){fail(id,'the plot has no canvas yet');return;}
-               send(id,image(cv.toDataURL('image/png'),cv));
              } else if(msg.mode==='html2canvas'){
                if(typeof html2canvas!=='function'){fail(id,'html2canvas did not load');return;}
                // html2canvas holds the main thread for its DOM clone, so a wait
@@ -467,7 +484,7 @@ box::use(
                                  onclone:function(doc){flatLeafletClone(doc,boxes);}})
                  .then(function(canvas){
                    unmarkLeaflet(root);
-                   try{send(id,image(encode(canvas,msg.format,msg.background),canvas));}
+                   try{send(id,result(canvas,msg));}
                    catch(e){fail(id,e);}
                  }).catch(function(e){unmarkLeaflet(root);fail(id,e);});
                }catch(e){fail(id,e);}
@@ -1120,10 +1137,20 @@ server <- function(
       # Deferred past the modal we just dismissed: saving over an existing plot
       # raises its own confirmation, and showing a modal while the previous one
       # is still animating out strands the backdrop.
+      #
+      # On its own tab: a hidden MST or map has no size and cannot be captured.
+      shown <- isolate(input$plot_set)
+      nav_select("plot_set", selected = tid)
       shinyjs::delay(300, {
         entry$handle$save_now(function(ok) {
           if (isTRUE(ok)) {
-            close_tab(tid)
+            # A browser capture answers in the session of the closed tab.
+            shiny::withReactiveDomain(session, {
+              close_tab(tid)
+              if (!identical(shown, tid)) {
+                nav_select("plot_set", selected = shown)
+              }
+            })
           }
         })
       })

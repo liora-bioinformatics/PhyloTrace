@@ -2119,7 +2119,7 @@ server <- function(
                   "names in saved Analyses",
                   paste(
                     "Kept names record what a plot was drawn from. Removing them",
-                    "also deletes the preview pictures of the plots concerned.",
+                    "also deletes the stored pictures of the plots concerned.",
                     "Names, notes and labels you typed yourself are not changed."
                   )
                 )

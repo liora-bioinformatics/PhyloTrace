@@ -12,6 +12,7 @@ import "./navbar-menu";
 import "./note-editor";
 import "./plot-reveal";
 import "./reconnect";
+import "./report";
 import "./report-issue";
 import "./virtual-select-count-label";
 import "./virtual-select-popup-confirm";

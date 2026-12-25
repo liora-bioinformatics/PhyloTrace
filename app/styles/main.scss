@@ -2147,7 +2147,13 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     text-align: left;
 }
 
-// No scrollbar of its own: the dialog's body scrolls (.scroll-modal).
+// Renaming a note from its card (app/js/note-editor.js): the field takes the
+// title's place, the check the pencil's.
+.ad-note-box:not(.is-renaming) :is(.ad-note-rename, .ad-note-rename-toggle .fa-check),
+.ad-note-box.is-renaming :is(.ad-note-open, .ad-note-rename-toggle .fa-pencil) {
+    display: none;
+}
+
 .ad-note-preview {
     min-height: 12rem;
     padding: 0.75rem 0;
@@ -2177,17 +2183,139 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     }
 }
 
+// Only the text of a note scrolls, so its title and the Read / Write tabs stay
+// in reach: every box around it may shrink to the room the dialog has. In a
+// very low window the text keeps some lines and the dialog's body scrolls.
+.modal-body:has(>.ad-note-editor),
+.ad-note-editor,
+.ad-note-editor>.tabbable,
 .ad-note-editor .tab-content {
-    padding-top: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
 }
 
-// Read / Write stay in reach while a long note scrolls below them.
-.ad-note-editor .nav-tabs {
-    position: sticky;
-    // Over the dialog body's top padding, or the text shows above the tabs.
-    top: -1.5rem;
-    z-index: 1;
-    background-color: var(--bs-modal-bg, var(--bs-body-bg));
+.ad-note-editor,
+.ad-note-editor>.tabbable,
+.ad-note-editor>.tabbable>.tab-content,
+.ad-note-editor .tab-pane {
+    flex: 0 1 auto;
+    height: auto;
+}
+
+.ad-note-editor {
+    .shiny-input-container:has(>input),
+    .nav-tabs {
+        flex-shrink: 0;
+    }
+
+    .tab-content {
+        padding-top: 0.75rem;
+    }
+
+    .tab-pane.active {
+        display: flex;
+        gap: 1rem;
+        min-height: 8rem;
+
+        // Too narrow for the hints beside the text: below it.
+        @media (max-width: 767.98px) {
+            flex-direction: column;
+            min-height: 16rem;
+
+            >.shiny-input-container {
+                flex: 0 1 auto;
+            }
+
+            >.ad-note-hints {
+                flex: none;
+            }
+        }
+    }
+
+    .ad-note-preview {
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        overflow-y: auto;
+    }
+
+    .shiny-input-container:has(>textarea) {
+        flex: 1 1 0;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        margin-bottom: 0;
+    }
+
+    textarea {
+        min-height: 0;
+        resize: none;
+    }
+}
+
+// A long note is written with as much of the window as it is read with.
+.modal-wide .ad-note-editor textarea {
+    height: 70vh;
+}
+
+.ad-note-hints {
+    flex: 0 0 14rem;
+    overflow-y: auto;
+
+    .control-group-label {
+        margin-bottom: 0.5rem;
+    }
+}
+
+// Report dialog and the "Include in report" toggles (app/view/report.R).
+.pt-report-toggle {
+    &[aria-pressed="true"] .fa-file-circle-xmark,
+    &[aria-pressed="false"] .fa-file-circle-check {
+        display: none;
+    }
+
+    // Above the buttons' own colour in dark mode.
+    .ad-box-actions &.btn[aria-pressed="true"] {
+        color: var(--bs-success);
+    }
+}
+
+.pt-report-modal {
+    fieldset {
+        margin-bottom: 1rem;
+    }
+
+    legend {
+        margin-bottom: 0.25rem;
+        font-size: 1rem;
+        font-weight: 600;
+    }
+
+    .form-check-label {
+        overflow-wrap: anywhere;
+    }
+
+    .form-check-input {
+        margin-right: 0.5rem;
+    }
+
+    .pt-report-hint {
+        margin-left: 0.5rem;
+        font-size: 0.8rem;
+        color: var(--bs-secondary-color);
+    }
+
+    .pt-report-label {
+        margin-top: 0.5rem;
+        color: var(--bs-secondary-color);
+        overflow-wrap: anywhere;
+    }
+
+    .pt-report-result {
+        margin-left: 0.5rem;
+    }
 }
 
 .ad-add-stack {
@@ -2324,10 +2452,6 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
             max-height: 100%;
         }
     }
-}
-
-.ad-setup-title {
-    font-size: 1.25rem;
 }
 
 .ad-setup-fields {

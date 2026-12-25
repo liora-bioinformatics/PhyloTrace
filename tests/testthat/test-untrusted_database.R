@@ -432,7 +432,8 @@ named_db <- function() {
   pid <- analysis_store$upsert_plot(
     path, aid, NULL, "Tree 1", "Tree",
     as.character(toJSON(snap, auto_unbox = TRUE, null = "null")), "img",
-    analysis_data$record_data(analysis_data$read_state(path), c("A", "B"))
+    analysis_data$record_data(analysis_data$read_state(path), c("A", "B")),
+    figure_b64 = "full-size-img"
   )
   analysis_store$finalize_analysis(path, aid, "me")
   list(path = path, aid = aid, pid = pid)
@@ -472,6 +473,8 @@ test_that("a removed isolate can be taken out of the saved Analyses", {
 
   plot <- analysis_store$get_plot(fx$path, fx$pid)
   expect_true(is.na(plot$thumb_b64))
+  # The full-size picture shows the names as well.
+  expect_false("full-size-img" %in% all_text(fx$path))
   expect_identical(plot$modified, modified)
   snap <- parse_json(plot$inputs_json, simplifyVector = TRUE)
   expect_identical(snap$selection_resolved, c("(removed)", "B"))
