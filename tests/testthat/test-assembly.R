@@ -136,6 +136,39 @@ test_that("names must work as a file and be unique whatever their case", {
   expect_true(all(is.na(assembly$name_problems(c("K-1", "a.b", "a b_2", "1")))))
 })
 
+test_that("a name the database has gets the next free number", {
+  expect_identical(assembly$free_names(c("A", "b", "C"), c("a", "B")), c("A_2", "b_2", "C"))
+  # Neither the database nor the other reads may have the new name either.
+  expect_identical(assembly$free_names(c("A", "A_3"), c("A", "A_2")), c("A_4", "A_3"))
+  expect_identical(assembly$free_names(c("A", "B"), c("A", "B"), 2L), c("A", "B_2"))
+  expect_identical(assembly$free_names(character(0), "A"), character(0))
+  expect_null(view_impl$rename_note(c("A", "B"), c(NA, NA)))
+  expect_match(view_impl$rename_note(c("A_2", "B"), c("A", NA)), "^A was renamed to A_2, because the database already has")
+  expect_match(view_impl$rename_note(c("A_2", "B_2"), c("A", "B")), "^2 isolates were renamed \\(for example A to A_2\\)")
+  table <- view_impl$sets_table(
+    data.frame(kind = c("ont", "ont"), problem = NA, files = 1, bytes = 1), c("A_2", "B"), c("<A>", NA)
+  )
+  expect_match(table$Reads[1], "^Nanopore \\(renamed, was &lt;A&gt;\\)")
+  expect_identical(table$Reads[2], "Nanopore")
+})
+
+test_that("names are freed when the reads are read and when one is typed in", {
+  dir <- write_reads(local_tempdir(), c("A_R1.fastq.gz", "A_R2.fastq.gz", "B_R1.fastq.gz", "B_R2.fastq.gz"))
+  testServer(assembly_server, args = list(taken = shiny::reactive(c("A", "X"))), {
+    sets(assembly$find_read_sets(dir))
+    set_names(sets()$isolate, 1:2)
+    expect_identical(isolate_names(), c("A_2", "B"))
+    expect_identical(old_names(), c("A", NA))
+    edit <- function(row, value) session$setInputs(sets_cell_edit = list(row = row, col = 0L, value = value))
+    edit(2L, "x")
+    expect_identical(isolate_names(), c("A_2", "x_2"))
+    expect_identical(old_names(), c("A", "x"))
+    edit(1L, "New")
+    expect_identical(isolate_names(), c("New", "x_2"))
+    expect_identical(old_names(), c(NA, "x"))
+  })
+})
+
 test_that("species limits cover complexes and genera, and miss politely", {
   sa <- assembly$species_limits("Staphylococcus aureus")
   expect_true(sa$size_min < 2.8e6 && sa$size_max > 2.8e6)

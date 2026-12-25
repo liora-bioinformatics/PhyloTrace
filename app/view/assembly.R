@@ -51,6 +51,7 @@ box::use(
     logic /
     assembly[
       find_read_sets,
+      free_names,
       name_problems,
       parse_assembly_log,
       READ_PATTERN,
@@ -97,20 +98,53 @@ format_bytes <- function(x) {
 }
 
 # The rows of the dialog's table, with what is wrong with an isolate, if
-# anything, in place of its read type.
-sets_table <- function(sets, names) {
+# anything, in place of its read type. `was` holds the name an isolate had
+# before it was renamed, NA for the others.
+sets_table <- function(sets, names, was = rep(NA_character_, length(names))) {
   problem <- ifelse(is.na(sets$problem), name_problems(names), sets$problem)
   data.frame(
     Isolate = names,
     Reads = ifelse(
       is.na(problem),
-      unname(KIND_LABELS[sets$kind]),
+      paste0(
+        KIND_LABELS[sets$kind],
+        ifelse(
+          is.na(was),
+          "",
+          paste0(" (renamed, was ", htmlEscape(was), ")")
+        )
+      ),
       paste0("<span class=\"text-danger\">", htmlEscape(problem), "</span>")
     ),
     Files = sets$files,
     Size = format_bytes(sets$bytes),
     stringsAsFactors = FALSE
   )
+}
+
+# What was renamed and why, NULL when nothing was.
+rename_note <- function(names, was) {
+  i <- which(!is.na(was))
+  if (!length(i)) {
+    return(NULL)
+  }
+  if (length(i) == 1L) {
+    sprintf(
+      paste(
+        "%s was renamed to %s, because the database already has an isolate named %s.",
+        "If it is the same isolate, click its row to leave it out."
+      ),
+      was[i], names[i], was[i]
+    )
+  } else {
+    sprintf(
+      paste(
+        "%d isolates were renamed (for example %s to %s), because the database already has",
+        "isolates with their names. If they are the same isolates, click their rows to leave them out."
+      ),
+      length(i), was[i[1]], names[i[1]]
+    )
+  }
 }
 
 is_open <- function(status) status %in% c("Pending", "Running")
@@ -185,6 +219,7 @@ panel <- function(id) {
 #'
 #' @param id Character string. Module id.
 #' @param species Reactive. The loaded database's species, `NA` when unknown.
+#' @param taken Reactive. The isolate names the loaded database already has.
 #' @param busy Reactive. `TRUE` while typing runs: both would compete for the
 #'   same cores.
 #' @return List of reactives: `finished`, a list with the FASTA `files` of the
@@ -200,6 +235,7 @@ panel <- function(id) {
 server <- function(
   id,
   species = reactive(NA_character_),
+  taken = reactive(character(0)),
   busy = reactive(FALSE)
 ) {
   moduleServer(id, function(input, output, session) {
@@ -207,6 +243,8 @@ server <- function(
     Run <- reactiveValues(status = "idle", results = NULL, inputs = NULL, shown = NULL, stopped = FALSE, type = FALSE)
     sets <- reactiveVal(NULL)
     isolate_names <- reactiveVal(character(0))
+    # The names isolates had before they were renamed, NA for the others.
+    old_names <- reactiveVal(character(0))
     finished <- reactiveVal(NULL)
     log_text <- reactiveVal("")
     # Plain handle, as onSessionEnded() cannot read reactive values.
@@ -255,9 +293,26 @@ server <- function(
       # The slash tells an issue report that the last part is a folder.
       log_run("Reads found", sprintf("%d isolate(s) | %s/", nrow(found), dir))
       sets(found)
-      isolate_names(found$isolate)
+      set_names(found$isolate, which(is.na(found$problem)))
       chosen_out(file.path(dir, "assemblies"))
       show_setup()
+    })
+
+    # Takes over the isolates' names, those of `rows` changed where the
+    # database already has them: the assembly takes minutes, and could then
+    # not be typed.
+    set_names <- function(names, rows, was = rep(NA_character_, length(names))) {
+      free <- free_names(names, taken(), rows)
+      was[rows] <- ifelse(free[rows] == names[rows], NA, names[rows])
+      if (!all(is.na(was[rows]))) {
+        log_run("Renamed", sprintf("%d isolate(s) whose name is in the database", sum(!is.na(was[rows]))))
+      }
+      isolate_names(free)
+      old_names(was)
+    }
+    output$rename_note <- renderUI({
+      note <- req(rename_note(isolate_names(), old_names()))
+      div(class = "alert alert-warning small py-2 px-3 mb-2", role = "status", note)
     })
 
     # Middle of the species' usual range, 5 Mb when that is not known.
@@ -288,6 +343,7 @@ server <- function(
           actionButton(ns("none"), "None", icon = icon("xmark"), class = "btn-sm"),
           span(class = "small text-muted", textOutput(ns("selected"), inline = TRUE))
         ),
+        uiOutput(ns("rename_note")),
         div(class = "assembly-sets", DTOutput(ns("sets"))),
         div(
           class = "mt-3",
@@ -343,8 +399,9 @@ server <- function(
 
     output$sets <- renderDT({
       found <- req(sets())
+      was <- isolate(old_names())
       datatable(
-        sets_table(found, found$isolate),
+        sets_table(found, isolate(isolate_names()), was),
         rownames = FALSE,
         # Isolate names are escaped, the read column holds this module's markup.
         escape = c(1, 3, 4),
@@ -357,7 +414,7 @@ server <- function(
           ordering = FALSE,
           # What the rest of the dialog leaves of the window, so that only the
           # table scrolls.
-          scrollY = "max(10rem, calc(100vh - 43rem))",
+          scrollY = sprintf("max(10rem, calc(100vh - %drem))", if (all(is.na(was))) 43 else 47),
           scrollCollapse = TRUE
         )
       )
@@ -375,10 +432,10 @@ server <- function(
       req(edit$col == 0L)
       changed <- isolate_names()
       changed[edit$row] <- trimws(edit$value)
-      isolate_names(changed)
+      set_names(changed, edit$row, old_names())
       replaceData(
         sets_proxy,
-        sets_table(sets(), changed),
+        sets_table(sets(), isolate_names(), old_names()),
         rownames = FALSE,
         resetPaging = FALSE,
         clearSelection = "none"

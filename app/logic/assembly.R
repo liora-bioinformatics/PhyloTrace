@@ -224,6 +224,27 @@ name_problems <- function(names) {
   problem
 }
 
+#' Rename Isolates Whose Name Is Taken
+#'
+#' @description Adds `_2`, `_3`, ... to a name that is already in the database,
+#'   as pyMLST types no second isolate under one name. Case is ignored, as in
+#'   `name_problems()`.
+#' @param names Character vector.
+#' @param taken Character vector. The names in the database.
+#' @param which Integer vector. The names to look at; the others stay.
+#' @return `names`, none of those looked at being in `taken`.
+#' @export
+free_names <- function(names, taken, which = seq_along(names)) {
+  for (i in which[tolower(names[which]) %in% tolower(taken)]) {
+    k <- 2L
+    while (tolower(paste0(names[i], "_", k)) %in% tolower(c(taken, names))) {
+      k <- k + 1L
+    }
+    names[i] <- paste0(names[i], "_", k)
+  }
+  names
+}
+
 #' Launch the Assembly of Read Sets
 #'
 #' @param sets Data frame of `find_read_sets()`, only rows without a problem.

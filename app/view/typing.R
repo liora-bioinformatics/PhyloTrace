@@ -2875,6 +2875,8 @@ server <- function(
     assembly_vals <- assembly$server(
       "assembly",
       species = reactive(tryCatch(db_species(db_path()), error = function(e) NA_character_)),
+      # pyMLST keeps the name of the scheme's reference to itself.
+      taken = reactive(c("ref", tryCatch(existing(), error = function(e) NULL))),
       busy = reactive(Typing$status %in% c("checking", "running"))
     )
     # Before the observer below, which may start a typing run on the same bar.
