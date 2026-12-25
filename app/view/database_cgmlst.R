@@ -182,7 +182,6 @@ ui <- function(id) {
           overview_ui$fill_card(
             "Save an Assignment",
             shiny$div(
-              class = "cluster-save",
               shiny$numericInput(
                 ns("cluster_threshold"),
                 "Allelic distance",
@@ -806,7 +805,7 @@ clusters_server <- function(input, output, session, db_path, db_rev, overview) {
           "them up to date."
         ))
       },
-      shiny$p(class = "cluster-caption", cluster_run_caption(this))
+      shiny$p(class = "text-muted small mb-0", cluster_run_caption(this))
     )
   })
 
