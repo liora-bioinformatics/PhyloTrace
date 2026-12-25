@@ -1117,6 +1117,32 @@ server <- function(
       refresh = 0L
     )
     log_text <- reactiveVal("")
+    # Whose run the progress bar, the status line and the log show: "typing" or
+    # "assembly".
+    shown_run <- reactiveVal("typing")
+    # Every update of the bar goes through here: shinyWidgets blanks the title
+    # when none is sent, and drops the shimmer along with the old colour when a
+    # `status` is.
+    set_bar <- function(value, total, status = NULL) {
+      assembling <- isolate(shown_run()) == "assembly"
+      updateProgressBar(
+        session,
+        "progress",
+        value = value,
+        total = total,
+        title = if (assembling) "Assembly progress" else "Typing progress",
+        status = status
+      )
+      if (!is.null(status)) {
+        toggleClass("progress", "is-animating", condition = isolate(
+          if (assembling) assembly_vals$active() else Typing$status %in% c("checking", "running")
+        ))
+      }
+    }
+    show_run <- function(run) {
+      shown_run(run)
+      set_bar(0, 1, "primary")
+    }
 
     # Non-reactive scratch for the pre-run genome check. The checking observe
     # polls the background hashing process (`job`) and classifies its digests
@@ -1577,17 +1603,10 @@ server <- function(
         Typing$refresh <- 0L
         reset_persisted()
         log_text("")
-        updateProgressBar(
-          session,
-          "progress",
-          value = 0,
-          total = 1,
-          status = "primary"
-        )
-        runjs(sprintf(
-          "var el = document.getElementById('%s'); if (el) el.classList.remove('is-animating');",
-          ns("progress")
-        ))
+        # An assembly outlives a change of database.
+        if (!assembly_vals$active()) {
+          show_run("typing")
+        }
         runjs(sprintf(
           "(function(){
            var acc = document.getElementById('%s');
@@ -1653,13 +1672,7 @@ server <- function(
       Typing$excluded_strains <- character(0)
       Typing$results <- NULL
       log_text("")
-      updateProgressBar(
-        session,
-        "progress",
-        value = 0,
-        total = 1,
-        status = "primary"
-      )
+      show_run("typing")
 
       # A fresh pick from either the file or folder chooser goes through here,
       # so open "Selected Genomes" right where the new selection lands instead
@@ -2482,8 +2495,10 @@ server <- function(
 
     # Live log
     output$log <- renderText({
-      text <- log_text()
-      if (!nzchar(text)) "No typing run yet." else text
+      # The log of an assembly stays until its genomes are typed.
+      text <- if (shown_run() == "assembly") "" else log_text()
+      if (!nzchar(text)) text <- assembly_vals$log()
+      if (!nzchar(text)) "No run yet." else text
     })
 
     # Status line under the progress bar. Reports the module's whole run
@@ -2507,6 +2522,9 @@ server <- function(
     #                     the section has not been closed out yet
     #   Allele calling  - the section is open and cgMLST is still working
     output$status_line <- renderText({
+      if (shown_run() == "assembly") {
+        return(assembly_vals$progress()$text)
+      }
       results <- Typing$results
       # Pre-run hashing phase. Static text on purpose: the progress bar already
       # counts genomes as they are checked, so there is no need to re-render this
@@ -2836,10 +2854,21 @@ server <- function(
       species = reactive(tryCatch(db_species(db_path()), error = function(e) NA_character_)),
       busy = reactive(Typing$status %in% c("checking", "running"))
     )
-    observeEvent(assembly_vals$active(), {
+    # Before the observer below, which may start a typing run on the same bar.
+    observeEvent(assembly_vals$active(), priority = 1, {
       if (assembly_vals$active()) {
+        show_run("assembly")
         accordion_panel_open("typing_accordion", "Assembly")
       }
+    }, ignoreInit = TRUE)
+    observe({
+      progress <- assembly_vals$progress()
+      req(progress, shown_run() == "assembly")
+      set_bar(
+        value = progress$done,
+        total = progress$total,
+        status = if (assembly_vals$active() || progress$ok) "primary" else "warning"
+      )
     })
     observeEvent(assembly_vals$finished(), {
       run <- assembly_vals$finished()
@@ -3069,19 +3098,14 @@ server <- function(
       # it flicker to 100% and back; only drive it for larger batches.
       chk$show_bar <- chk$n >= check_progress_min
 
+      show_run("typing")
       Typing$terminated <- FALSE
       Typing$status <- "checking"
       log_typing(
         "Checking phase started",
         sprintf("hashing %d typeable genome(s) in the background", chk$n)
       )
-      runjs(sprintf(
-        "var el = document.getElementById('%s'); if (el) el.classList.add('is-animating');",
-        ns("progress")
-      ))
-      updateProgressBar(
-        session,
-        "progress",
+      set_bar(
         value = 0,
         total = if (chk$show_bar) chk$n else 1,
         # A prior terminated run may have left the bar recoloured "warning"
@@ -3193,7 +3217,7 @@ server <- function(
       # does not re-flush the module) and poll again. Skipped for small
       # selections, which stay at 0%.
       if (chk$show_bar) {
-        updateProgressBar(session, "progress", value = chk$i, total = chk$n)
+        set_bar(chk$i, chk$n)
       }
       invalidateLater(check_poll_ms, session)
     })
@@ -3203,17 +3227,7 @@ server <- function(
     # name-conflict gate's Cancel button below both need it.
     reset_to_idle <- function() {
       Typing$status <- "idle"
-      updateProgressBar(
-        session,
-        "progress",
-        value = 0,
-        total = 1,
-        status = "primary"
-      )
-      runjs(sprintf(
-        "var el = document.getElementById('%s'); if (el) el.classList.remove('is-animating');",
-        ns("progress")
-      ))
+      set_bar(0, 1, "primary")
     }
 
     # Kick off the typing run once its selection has been checked. `checked` is
@@ -3487,17 +3501,7 @@ server <- function(
         Typing$status <- "failed"
         # The bar has been animating since the checking phase - stop it and
         # empty it so a failed start does not leave a striped bar running.
-        runjs(sprintf(
-          "var el = document.getElementById('%s'); if (el) el.classList.remove('is-animating');",
-          ns("progress")
-        ))
-        updateProgressBar(
-          session,
-          "progress",
-          value = 0,
-          total = 1,
-          status = "primary"
-        )
+        set_bar(0, 1, "primary")
         showNotification(
           paste("Could not start typing:", conditionMessage(proc)),
           type = "error",
@@ -3513,13 +3517,7 @@ server <- function(
         "Typing process started",
         sprintf("pid=%s, log=%s", proc$get_pid(), Typing$log_file)
       )
-      runjs(sprintf(
-        "var el = document.getElementById('%s'); if (el) el.classList.add('is-animating');",
-        ns("progress")
-      ))
-      updateProgressBar(
-        session,
-        "progress",
+      set_bar(
         value = 0,
         total = length(Typing$queued_strains),
         status = "primary"
@@ -3628,9 +3626,7 @@ server <- function(
       done <- sum(
         results$status %in% c("Added", "Duplicate", "Incompatible", "Error")
       )
-      updateProgressBar(
-        session,
-        "progress",
+      set_bar(
         value = done,
         total = max(1L, length(Typing$queued_strains))
       )
@@ -3651,22 +3647,14 @@ server <- function(
           length(Typing$queued_strains)
         )
       )
-      runjs(sprintf(
-        "var el = document.getElementById('%s'); if (el) el.classList.remove('is-animating');",
-        ns("progress")
-      ))
       # A killed run stops short of its queue, so the bar is left part-filled.
       # Recolour it to say so - a half-full primary bar otherwise reads as a run
       # that is still going.
-      if (isTRUE(Typing$terminated)) {
-        updateProgressBar(
-          session,
-          "progress",
-          value = done,
-          total = max(1L, length(Typing$queued_strains)),
-          status = "warning"
-        )
-      }
+      set_bar(
+        value = done,
+        total = max(1L, length(Typing$queued_strains)),
+        status = if (isTRUE(Typing$terminated)) "warning" else "primary"
+      )
       Typing$refresh <- Typing$refresh + 1L
 
       # Everything the run produced has been banked isolate by isolate as it

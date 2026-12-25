@@ -274,18 +274,26 @@ test_that("the module runs a job and hands over what was assembled", {
       sets(assembly$find_read_sets(dir))
       isolate_names(c("A", "bad/name"))
       chosen_out(file.path(dir, "out"))
-      session$setInputs(size = 2.8, type_after = TRUE, sets_rows_selected = integer(0))
+      session$setInputs(size = 9, own_size = FALSE, type_after = TRUE, sets_rows_selected = integer(0))
       expect_match(setup_problem(), "at least one")
       session$setInputs(sets_rows_selected = 1:2)
       expect_match(setup_problem(), "another name")
       isolate_names(c("A", "C"))
-      session$setInputs(size = 0)
+      # The size is the species' own until another one is asked for.
+      expect_equal(genome_size(), usual_size())
+      session$setInputs(own_size = TRUE, size = 0)
       expect_match(setup_problem(), "genome size")
       session$setInputs(size = 2.8)
       expect_null(setup_problem())
 
       session$setInputs(start = 1)
       expect_true(active())
+      expect_identical(progress()$text, "Preparing the assembly ...")
+      cat("@assembly {\"isolate\":\"A\",\"event\":\"start\"}\n@assembly {\"isolate\":\"A\",\"event\":\"step\",\"step\":\"trim\"}\ntool output\n", file = log)
+      session$elapse(1100)
+      expect_identical(progress()$text, "A: Trimming Illumina reads (step 2 of 4)")
+      expect_identical(c(progress()$done, progress()$total), c(0L, 2L))
+      expect_identical(log_text(), "tool output")
       expect_identical(started$sets$isolate, c("A", "C"))
       expect_equal(started$size, 2.8e6)
       expect_equal(started$limits$size_min, 2600000)
@@ -298,6 +306,9 @@ test_that("the module runs a job and hands over what was assembled", {
       expect_match(Run$results$reason[2], "unexpectedly")
       expect_identical(finished()$files, file.path(dir, "out", "A.fasta"))
       expect_true(finished()$type)
+      expect_match(progress()$text, "finished: 1 of 2")
+      expect_identical(progress()$done, 2L)
+      expect_false(progress()$ok)
 
       # A stopped run hands over what is done, but types nothing by itself.
       alive <<- TRUE

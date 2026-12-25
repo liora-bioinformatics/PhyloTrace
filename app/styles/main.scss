@@ -6328,6 +6328,16 @@ html .shiny-bound-output[id^="app-typing-"] {
     min-height: 0;
 }
 
+// Isolates found in a folder of reads (assembly.R): the name is the one cell
+// that a double-click edits, so only it looks editable.
+.assembly-sets tbody td {
+    overflow-wrap: anywhere;
+
+    &:first-child {
+        cursor: text;
+    }
+}
+
 // Report-issue / contact dialog (issue_report.R): an .info-modal wide enough
 // for the form and the screenshot preview side by side, so it fits a laptop
 // screen without scrolling.

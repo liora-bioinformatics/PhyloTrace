@@ -6,13 +6,14 @@
 # them like any other selection (app/view/typing.R).
 
 box::use(
-  bslib[accordion_panel],
-  DT[datatable, dataTableProxy, DTOutput, renderDT, replaceData],
+  bslib[accordion_panel, tooltip],
+  DT[datatable, dataTableProxy, DTOutput, JS, renderDT, replaceData, selectRows],
   htmltools[htmlEscape],
   rlang[`%||%`],
   shiny[
     actionButton,
     checkboxInput,
+    debounce,
     div,
     HTML,
     icon,
@@ -41,9 +42,9 @@ box::use(
     tags,
     textOutput,
     uiOutput,
-    verbatimTextOutput,
+    updateNumericInput,
   ],
-  shinyjs[toggleState],
+  shinyjs[disabled, toggleState],
 )
 box::use(
   app /
@@ -73,7 +74,23 @@ STEP_LABELS <- c(
   check = "Checking the assembly"
 )
 
+# The steps of each read type in the order assemble.py takes them.
+STEPS <- list(
+  illumina = c("read", "trim", "assemble", "check"),
+  ont = c("read", "filter", "assemble", "orient", "check"),
+  hybrid = c("read", "filter", "assemble", "orient", "trim", "polish", "check")
+)
+
 LOG_TAIL <- 400L
+
+# Only names can be edited. DT opens a greyed-out editor in the other cells, so
+# their double-clicks are caught before DT sees them.
+ONLY_NAMES_EDITABLE <- JS(
+  "table.table().container().addEventListener('dblclick', function(e) {",
+  "  var cell = e.target.closest('tbody td');",
+  "  if (cell && cell.cellIndex !== 0) e.stopPropagation();",
+  "}, true);"
+)
 
 badge <- function(label, tone) {
   sprintf("<span class=\"badge text-bg-%s\">%s</span>", tone, htmlEscape(label))
@@ -100,6 +117,25 @@ sets_table <- function(sets, names) {
     Files = sets$files,
     Size = format_bytes(sets$bytes),
     stringsAsFactors = FALSE
+  )
+}
+
+# What the isolates being worked on are at: "A: Assembling (step 3 of 4)".
+progress_text <- function(results, kinds) {
+  running <- which(results$status == "Running" & !is.na(results$step))
+  if (!length(running)) {
+    return("Preparing the assembly ...")
+  }
+  steps <- STEPS[kinds[running]]
+  paste(
+    sprintf(
+      "%s: %s (step %d of %d)",
+      results$isolate[running],
+      STEP_LABELS[results$step[running]],
+      mapply(match, results$step[running], steps),
+      lengths(steps)
+    ),
+    collapse = " | "
   )
 }
 
@@ -158,8 +194,7 @@ panel <- function(id) {
         class = "typing-selection-toolbar",
         actionButton(ns("stop"), "Stop assembly", icon = icon("stop"), class = "btn-sm btn-danger")
       ),
-      DTOutput(ns("results")),
-      verbatimTextOutput(ns("log"))
+      DTOutput(ns("results"))
     )
   )
 }
@@ -172,7 +207,10 @@ panel <- function(id) {
 #'   same cores.
 #' @return List of reactives: `finished`, a list with the FASTA `files` of the
 #'   last run, whether to `type` them right away and the run's number `n`
-#'   (`NULL` before the first), and `active`, `TRUE` while a run is going.
+#'   (`NULL` before the first), `active`, `TRUE` while a run is going, `log`,
+#'   the tools' output, and `progress`, a list with the number of isolates
+#'   `done` and in `total`, the status line's `text` and whether every isolate
+#'   was assembled (`ok`); `NULL` before the first run.
 #' @export
 server <- function(
   id,
@@ -237,49 +275,84 @@ server <- function(
       show_setup()
     })
 
-    show_setup <- function() {
+    # Middle of the species' usual range, 5 Mb when that is not known.
+    usual_size <- reactive({
       limits <- species_limits(species())
-      showModal(modalDialog(
+      if (length(limits)) round((limits$size_min + limits$size_max) / 2e6, 2) else 5
+    })
+
+    show_setup <- function() {
+      known <- length(species_limits(species())) > 0
+      # In the footer, beside the buttons, so that it moves nothing when it
+      # comes and goes.
+      problem <- div(
+        class = "me-auto text-danger small",
+        `aria-live` = "polite",
+        textOutput(ns("setup_problem"), inline = TRUE)
+      )
+      showModal(div(class = "scroll-modal modal-wide", modalDialog(
         title = "Assemble raw reads",
-        size = "l",
         easyClose = FALSE,
         p(
-          "These isolates were found. Double-click a name to change it: it",
-          "becomes the isolate's name in the database. Selected rows are assembled."
+          "Selected isolates are assembled. Double-click a name to change it: it",
+          "becomes the isolate's name in the database."
         ),
-        DTOutput(ns("sets")),
         div(
-          class = "row g-3 mt-1",
+          class = "d-flex align-items-center gap-2 mb-2",
+          actionButton(ns("all"), "All", icon = icon("check-double"), class = "btn-sm"),
+          actionButton(ns("none"), "None", icon = icon("xmark"), class = "btn-sm"),
+          span(class = "small text-muted", textOutput(ns("selected"), inline = TRUE))
+        ),
+        div(class = "assembly-sets", DTOutput(ns("sets"))),
+        div(
+          class = "mt-3",
+          tags$label(class = "control-label", "Save assemblies to"),
           div(
-            class = "col-md-5",
-            numericInput(
-              ns("size"),
-              "Expected genome size (Mb)",
-              value = if (length(limits)) round((limits$size_min + limits$size_max) / 2e6, 2) else 5,
-              min = 0.1,
-              max = 20,
-              step = 0.1,
-              width = "100%"
-            )
-          ),
-          div(
-            class = "col-md-7",
-            tags$label(class = "control-label", "Save assemblies to"),
-            div(
-              class = "d-flex align-items-center gap-2",
-              file_dialog$ui(ns("out"), "Change", "folder-open", class = "btn-sm"),
-              tags$code(class = "small text-break", textOutput(ns("out_path"), inline = TRUE))
-            )
+            class = "d-flex align-items-center gap-2",
+            file_dialog$ui(ns("out"), "Change", "folder-open", class = "btn-sm text-nowrap flex-shrink-0"),
+            tags$code(class = "small text-break", textOutput(ns("out_path"), inline = TRUE))
           )
         ),
+        div(
+          class = "mt-3",
+          disabled(numericInput(
+            ns("size"),
+            span(
+              "Expected genome size (Mb)",
+              tooltip(
+                span(tabindex = "0", `aria-label` = "More information", icon("circle-info")),
+                paste(
+                  if (known) {
+                    "Set to the usual size for the species of the loaded database."
+                  } else {
+                    "No usual size is known for the species of the loaded database, so 5 Mb is assumed."
+                  },
+                  "It decides how many reads are used and which warnings you get.",
+                  "Change it only if you know that your isolates differ."
+                )
+              )
+            ),
+            value = usual_size(),
+            min = 0.1,
+            max = 20,
+            step = 0.1
+          )),
+          checkboxInput(ns("own_size"), "Use another genome size (experts)", value = FALSE)
+        ),
         checkboxInput(ns("type_after"), "Type the genomes when they are assembled", value = TRUE),
-        uiOutput(ns("setup_problem")),
         footer = tagList(
+          problem,
           modalButton("Cancel"),
           actionButton(ns("start"), "Start assembly", icon = icon("play"), class = "btn-primary")
         )
-      ))
+      )))
     }
+
+    observeEvent(input$own_size, {
+      toggleState("size", condition = input$own_size)
+      if (!input$own_size) updateNumericInput(session, "size", value = usual_size())
+    })
+    genome_size <- reactive(if (isTRUE(input$own_size)) input$size else usual_size())
 
     output$out_path <- renderText(chosen_out())
 
@@ -292,10 +365,25 @@ server <- function(
         escape = c(1, 3, 4),
         editable = list(target = "cell", disable = list(columns = 1:3)),
         selection = list(mode = "multiple", selected = which(is.na(found$problem))),
-        options = list(dom = "t", paging = FALSE, ordering = FALSE, scrollY = "40vh", scrollCollapse = TRUE)
+        callback = ONLY_NAMES_EDITABLE,
+        options = list(
+          dom = "t",
+          paging = FALSE,
+          ordering = FALSE,
+          # What the rest of the dialog leaves of the window, so that only the
+          # table scrolls.
+          scrollY = "max(10rem, calc(100vh - 43rem))",
+          scrollCollapse = TRUE
+        )
       )
     })
     sets_proxy <- dataTableProxy("sets", session = session)
+
+    observeEvent(input$all, selectRows(sets_proxy, which(is.na(sets()$problem))))
+    observeEvent(input$none, selectRows(sets_proxy, NULL))
+    output$selected <- renderText({
+      sprintf("%d of %d selected", length(input$sets_rows_selected), nrow(req(sets())))
+    })
 
     observeEvent(input$sets_cell_edit, {
       edit <- input$sets_cell_edit
@@ -324,16 +412,16 @@ server <- function(
       if (any(!is.na(name_problems(isolate_names()[rows])))) {
         return("Some selected isolates need another name.")
       }
-      if (!isTruthy(input$size) || input$size < 0.1 || input$size > 20) {
+      if (!isTruthy(genome_size()) || genome_size() < 0.1 || genome_size() > 20) {
         return("Enter an expected genome size between 0.1 and 20 Mb.")
       }
       NULL
     })
-    output$setup_problem <- renderUI({
-      problem <- setup_problem()
-      if (!is.null(problem)) p(class = "text-danger small mb-0", problem)
-    })
-    observe(toggleState("start", condition = is.null(setup_problem())))
+    # The two clicks of a double-click unselect the row and select it again,
+    # which is no problem worth showing.
+    shown_problem <- debounce(setup_problem, 400)
+    output$setup_problem <- renderText(shown_problem())
+    observe(toggleState("start", condition = is.null(shown_problem())))
 
     # --- Running ---------------------------------------------------------------
 
@@ -354,7 +442,7 @@ server <- function(
             chosen,
             chosen_out(),
             log_file,
-            genome_size = input$size * 1e6,
+            genome_size = genome_size() * 1e6,
             limits = species_limits(species())
           )
         },
@@ -373,6 +461,8 @@ server <- function(
       live$proc <- proc
       live$log_file <- log_file
       live$isolates <- chosen$isolate
+      live$kinds <- chosen$kind
+      log_text("")
       Run$stopped <- FALSE
       Run$type <- isTRUE(input$type_after)
       Run$results <- parse_assembly_log(character(0), chosen$isolate)
@@ -470,8 +560,30 @@ server <- function(
       replaceData(results_proxy, results_table(req(Run$results)), rownames = FALSE, resetPaging = FALSE)
     })
 
-    output$log <- renderText(log_text())
+    progress <- reactive({
+      results <- Run$results
+      if (is.null(results)) {
+        return(NULL)
+      }
+      total <- nrow(results)
+      assembled <- sum(!is.na(results$fasta))
+      list(
+        done = sum(!results$status %in% c("Pending", "Running", "Stopped")),
+        total = total,
+        ok = assembled == total,
+        text = if (active()) {
+          progress_text(results, live$kinds)
+        } else {
+          sprintf(
+            "Assembly %s: %d of %d genome(s) assembled.",
+            if (Run$stopped) "stopped" else "finished",
+            assembled,
+            total
+          )
+        }
+      )
+    })
 
-    list(finished = finished, active = active)
+    list(finished = finished, active = active, log = log_text, progress = progress)
   })
 }
