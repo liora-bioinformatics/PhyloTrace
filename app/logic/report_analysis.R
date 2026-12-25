@@ -9,7 +9,7 @@
 
 box::use(
   DBI[dbDisconnect, dbGetQuery, dbListTables],
-  jsonlite[fromJSON],
+  jsonlite[parse_json],
   rlang[`%||%`],
   stats[setNames],
 )
@@ -229,7 +229,7 @@ elements <- function(plots, notes, images) {
 # A saved plot's settings as a list; empty when unreadable.
 .snapshot <- function(plot) {
   snap <- tryCatch(
-    fromJSON(plot$inputs_json, simplifyVector = TRUE),
+    parse_json(plot$inputs_json, simplifyVector = TRUE),
     error = function(e) NULL
   )
   if (is.list(snap)) snap else list()

@@ -89,9 +89,13 @@ server <- function(id) {
             p(
               class = "text-muted mb-0",
               style = "font-size:0.8rem;",
-              "Logs (file names and app events, no sequence data, home folder masked) ",
+              "Logs (file names and app events; no sequence data, folders or names of typed isolates) ",
               "and the screenshot go to Liora Bioinformatics only when you click Send, ",
-              "solely to handle your request. Offline, the report is sent at next start. ",
+              "solely to handle your request. ",
+              if (is_error) {
+                "The error text above is sent with your report, including any names in it. "
+              },
+              "Offline, the report is sent at next start. ",
               "Storage, protection and your GDPR rights: see our ",
               tags$a(
                 href = PRIVACY, target = "_blank", rel = "noopener noreferrer", "Privacy Policy"

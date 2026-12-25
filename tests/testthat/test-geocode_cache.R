@@ -3,6 +3,7 @@ box::use(
   withr[local_tempdir],
 )
 box::use(
+  app / logic / analysis_store,
   app / logic / geocode_cache,
 )
 
@@ -45,6 +46,11 @@ test_that("consent to online lookups is kept per database and can be revoked", {
   build_db(db, default_local(), metadata = meta_df(c("A", "B")))
   build_db(other, default_local(), metadata = meta_df(c("A", "B")))
   expect_false(geocode_cache$read_geocode_consent(db))
+  # Without the id the app gives a database when it loads it, there is no
+  # telling it from another one: nothing is remembered.
+  expect_false(geocode_cache$write_geocode_consent(db, TRUE))
+  analysis_store$ensure_schema(db)
+  analysis_store$ensure_schema(other)
 
   expect_true(geocode_cache$write_geocode_consent(db, TRUE))
   expect_true(geocode_cache$read_geocode_consent(db))

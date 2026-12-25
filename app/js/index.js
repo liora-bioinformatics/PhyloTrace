@@ -17,6 +17,7 @@ import "./report-issue";
 import "./virtual-select-count-label";
 import "./virtual-select-popup-confirm";
 import "./virtual-select-popup-refresh";
+import "./virtual-select-text";
 import "./viz-anim";
 import "./viz-plot-zoom";
 import "./viz-scale-swatch";

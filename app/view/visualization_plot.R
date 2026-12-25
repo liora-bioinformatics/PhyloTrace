@@ -107,7 +107,7 @@ box::use(
   app / view / visualization_map,
   app / view / visualization_epi,
   app / view / visualization_amr,
-  jsonlite[toJSON, fromJSON],
+  jsonlite[toJSON],
   base64enc[base64encode],
 )
 
@@ -494,17 +494,6 @@ plot_type_meta <- stats::setNames(
     return(meta)
   }
   meta[meta$isolate %in% sel, , drop = FALSE]
-}
-
-#' Parse an Analysis's stored isolate_selection JSON into a character vector, or
-#' NULL when the Analysis doesn't restrict isolates. Exported because the
-#' coordinator resolves the same field when it opens a saved plot.
-#' @export
-parse_static <- function(raw) {
-  if (is.null(raw) || length(raw) != 1 || is.na(raw)) {
-    return(NULL)
-  }
-  as.character(fromJSON(raw))
 }
 
 # Thumbnail size (px). Small on purpose: it only backs the dashboard box
@@ -2066,7 +2055,7 @@ server <- function(
       if (is.null(row)) {
         return(NULL)
       }
-      stored <- parse_static(row$isolate_selection)
+      stored <- analysis_store$parse_selection(row$isolate_selection)
       if (is.null(stored)) {
         return(NULL)
       }
@@ -2256,6 +2245,21 @@ server <- function(
           paste(
             "This Analysis uses a fixed set of isolates.",
             "Generate the plot again before saving it."
+          ),
+          type = "warning"
+        )
+        if (is.function(on_done)) {
+          on_done(FALSE)
+        }
+        return(invisible(FALSE))
+      }
+
+      # Nor is a removed isolate written back into the database by a save.
+      if (length(plot_missing())) {
+        showNotification(
+          paste(
+            "This plot shows isolates that were removed from the database.",
+            "Generate it again before saving it."
           ),
           type = "warning"
         )

@@ -522,8 +522,7 @@ store_amr_results <- function(
     "DB",
     "amr_results/amr_summary",
     sprintf(
-      "isolate=%s | %d result(s), %d summary row(s) %s",
-      strain,
+      "%d result(s), %d summary row(s) %s",
       nrow(hits),
       nrow(summary),
       if (isTRUE(ok)) "written" else "failed (rolled back)"

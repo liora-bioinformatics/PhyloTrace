@@ -76,7 +76,7 @@ box::use(
   app / logic / field_profile[field_profiles],
   app / logic / field_types[field_types],
   app / view / visualization_plot,
-  jsonlite[fromJSON],
+  jsonlite[parse_json],
 )
 
 # Value of the permanent creator tab. Also the fallback insertion target, so
@@ -1180,7 +1180,7 @@ server <- function(
           selection = if (is.null(row)) {
             NULL
           } else {
-            visualization_plot$parse_static(row$isolate_selection)
+            analysis_store$parse_selection(row$isolate_selection)
           }
         ))
         nav_select("plot_set", selected = .NEW_TAB)
@@ -1221,10 +1221,14 @@ server <- function(
         }
 
         snap <- tryCatch(
-          fromJSON(row$inputs_json, simplifyVector = TRUE),
+          parse_json(row$inputs_json, simplifyVector = TRUE),
           error = function(e) NULL
         )
-        if (is.null(snap)) {
+        if (
+          !is.list(snap) ||
+            !isTRUE((snap$plot_type %||% "MST") %in% visualization_plot$plot_types)
+        ) {
+          showNotification("This saved plot cannot be read.", type = "error")
           return()
         }
 
@@ -1240,7 +1244,7 @@ server <- function(
         astatic <- if (is.null(arow)) {
           NULL
         } else {
-          visualization_plot$parse_static(arow$isolate_selection)
+          analysis_store$parse_selection(arow$isolate_selection)
         }
         pool <- store$isolates()
         shown <- intersect(plot_isolates(row), pool)

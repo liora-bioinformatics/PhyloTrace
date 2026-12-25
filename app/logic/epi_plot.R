@@ -57,7 +57,7 @@ box::use(
       parse_dates
     ],
   app / logic / viz_fit,
-  app / logic / viz_helpers[color_scales],
+  app / logic / viz_helpers[HEX_COLOR_RE, color_scales],
 )
 
 #' Default label for unstratified isolate series.
@@ -617,11 +617,11 @@ as_epi_annotations <- function(x) {
     color = chr("color", EPI_ANNO_COLOR_DEFAULT),
     stringsAsFactors = FALSE
   )
-  out$color[is.na(out$color) | !nzchar(out$color)] <- EPI_ANNO_COLOR_DEFAULT
+  out$color[!grepl(HEX_COLOR_RE, out$color)] <- EPI_ANNO_COLOR_DEFAULT
   out$label[is.na(out$label)] <- ""
   # Ids only have to be unique within the frame — they key the delete buttons.
-  missing_id <- is.na(out$id) | !nzchar(out$id)
-  out$id[missing_id] <- paste0("a_restored_", which(missing_id))
+  new_id <- !grepl("^[A-Za-z0-9_]+$", out$id) | duplicated(out$id)
+  out$id[new_id] <- paste0("a_restored_", which(new_id))
 
   out[!is.na(out$start), , drop = FALSE]
 }

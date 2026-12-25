@@ -236,7 +236,8 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       showModal(modalDialog(
         title = "Repair the database?",
         tags$p(
-          "The repaired copy replaces the damaged file, which is kept as ", tags$code(kept), "."
+          "The repaired copy replaces the damaged file, which is kept as ", tags$code(kept), ". ",
+          "It still holds all its data and is not deleted automatically."
         ),
         if (length(d$retype)) {
           tags$p(sprintf(

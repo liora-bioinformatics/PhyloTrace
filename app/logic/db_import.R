@@ -29,8 +29,16 @@ box::use(
   app / logic / custom_fields[CUSTOM_SCHEMA_DDL],
   app / logic / amr[AMR_RESULTS_DDL, AMR_SUMMARY_DDL],
   app / logic / database_functions[ISOLATE_KEYED_TABLES, load_db_species, sync_metadata_table],
-  app / logic / db_compat[REF_SOUCHE, attach_ro, check_import_compatibility, connect_ro],
-  app / logic / db_connect[connect],
+  app /
+    logic /
+    db_compat[
+      REF_SOUCHE,
+      attach_ro,
+      check_db_loadable,
+      check_import_compatibility,
+      connect_ro
+    ],
+  app / logic / db_connect[connect, quote_ident],
   app / logic / db_staging[staged_isolate_names],
   app / logic / db_sources[SOURCE_COL, db_uuid, register_source],
   app / logic / genome_hash[GENOME_HASHES_DDL],
@@ -42,9 +50,6 @@ box::use(
 
 # Default progress callback placeholder.
 .noop_progress <- function(frac, msg) invisible(NULL)
-
-# Escapes double quotes in SQLite identifiers for safe query construction.
-.quote_ident <- function(x) paste0('"', gsub('"', '""', x), '"')
 
 # Converts empty or NULL aggregate query results (e.g., SUM/MAX) safely to integer.
 .as_count <- function(x) {
@@ -388,7 +393,7 @@ import_preview <- function(
     add = TRUE
   )
 
-  con <- DBI$dbConnect(SQLite(), ":memory:")
+  con <- DBI$dbConnect(SQLite(), ":memory:", loadable.extensions = FALSE)
   on.exit(DBI$dbDisconnect(con), add = TRUE)
   attach_ro(con, prep_local$path, "loc")
   attach_ro(con, prep_ext$path, "ext")
@@ -479,7 +484,7 @@ import_preview <- function(
       sprintf(
         "CREATE TABLE main.metadata (%s)",
         paste(
-          paste(.quote_ident(c(METADATA_RESERVED, selected)), "TEXT"),
+          paste(quote_ident(c(METADATA_RESERVED, selected)), "TEXT"),
           collapse = ", "
         )
       )
@@ -497,7 +502,7 @@ import_preview <- function(
   for (col in c(missing_reserved, setdiff(target, local_fields))) {
     DBI$dbExecute(
       con,
-      sprintf("ALTER TABLE main.metadata ADD COLUMN %s TEXT", .quote_ident(col))
+      sprintf("ALTER TABLE main.metadata ADD COLUMN %s TEXT", quote_ident(col))
     )
   }
 
@@ -616,7 +621,7 @@ import_preview <- function(
 #' @return A list categorizing fields as `importable`, `shared`, `only_ext`, and `conflicts`.
 #' @export
 importable_custom_fields <- function(local_path, ext_path) {
-  con <- DBI$dbConnect(SQLite(), ":memory:")
+  con <- DBI$dbConnect(SQLite(), ":memory:", loadable.extensions = FALSE)
   on.exit(DBI$dbDisconnect(con), add = TRUE)
   attach_ro(con, local_path, "loc")
   attach_ro(con, ext_path, "ext")
@@ -777,14 +782,14 @@ importable_custom_fields <- function(local_path, ext_path) {
     return(0L)
   }
 
-  quoted <- vapply(cols, .quote_ident, character(1))
+  quoted <- vapply(cols, quote_ident, character(1))
   select_exprs <- vapply(
     cols,
     function(c) {
       if (identical(c, "isolate")) {
         "s.final_isolate"
       } else {
-        paste0("em.", .quote_ident(c))
+        paste0("em.", quote_ident(c))
       }
     },
     character(1)
@@ -808,6 +813,21 @@ importable_custom_fields <- function(local_path, ext_path) {
 # ---------------------------------------------------------------------------
 # Backups
 # ---------------------------------------------------------------------------
+
+#' List the Copies PhyloTrace Kept of a Database
+#'
+#' @param db_path Character path to SQLite database.
+#' @return Character vector of file names: backups, and damaged files kept by a
+#'   repair.
+#' @export
+kept_copies <- function(db_path) {
+  if (is.null(db_path) || length(db_path) != 1 || is.na(db_path)) {
+    return(character(0))
+  }
+  files <- list.files(dirname(db_path))
+  name <- basename(db_path)
+  files[startsWith(files, paste0(name, ".bak-")) | startsWith(files, paste0(name, ".corrupt-"))]
+}
 
 #' List Database Backup Files
 #'
@@ -837,6 +857,12 @@ list_backups <- function(db_path) {
 restore_backup <- function(db_path, backup_path) {
   if (!file.exists(backup_path)) {
     stop("Backup no longer exists: ", backup_path)
+  }
+  # A file is listed as a backup by its name alone, and nothing checks the
+  # database again once it is swapped in.
+  check <- check_db_loadable(backup_path)
+  if (!isTRUE(check$ok)) {
+    stop(check$reason)
   }
 
   # Stage first, so the live file is only moved once the copy is complete.
@@ -1241,7 +1267,7 @@ merge_databases <- function(
     sprintf(
       "UPDATE main.typing_provenance SET %s
         WHERE isolate IN (SELECT final_isolate FROM import_isolates)",
-      paste(paste(.quote_ident(drop), "= NULL"), collapse = ", ")
+      paste(paste(quote_ident(drop), "= NULL"), collapse = ", ")
     )
   ))
 }

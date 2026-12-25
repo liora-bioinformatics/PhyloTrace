@@ -261,7 +261,7 @@ store_provenance <- function(db_path, isolate, fields) {
       TRUE
     },
     error = function(e) {
-      log_event("DB", "typing_provenance", sprintf("%s: %s", isolate, conditionMessage(e)))
+      log_event("DB", "typing_provenance", conditionMessage(e))
       FALSE
     }
   )

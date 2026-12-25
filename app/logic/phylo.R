@@ -115,18 +115,13 @@ load_allele_profile <- function(
 
   ambiguous <- cell %in% cell[dup]
   first <- which(ambiguous & !dup)
-  sample_i <- first[seq_len(min(3L, length(first)))]
   log_event(
     "PHYLO",
     "Ambiguous loci scored missing",
     sprintf(
-      "%d locus/isolate pair(s) across %d isolate(s) | e.g. %s",
+      "%d locus/isolate pair(s) across %d isolate(s)",
       length(first),
-      length(unique(long$isolate[first])),
-      paste(
-        sprintf("%s@%s", long$gene[sample_i], long$isolate[sample_i]),
-        collapse = ", "
-      )
+      length(unique(long$isolate[first]))
     )
   )
 

@@ -292,13 +292,17 @@ server <- function(
       prep(NULL)
       selected(path)
       if (!is.null(path)) {
-        staged <- tryCatch(prepare_source(path), error = function(e) NULL)
+        reason <- "Could not read that database."
+        staged <- tryCatch(
+          prepare_source(path),
+          foreign_schema = function(e) {
+            reason <<- conditionMessage(e)
+            NULL
+          },
+          error = function(e) NULL
+        )
         if (is.null(staged)) {
-          showNotification(
-            "Could not read that database.",
-            type = "error",
-            duration = 6
-          )
+          showNotification(reason, type = "error", duration = 10)
         }
         ext_prep_handle <<- staged
         prep(staged)
@@ -1290,7 +1294,10 @@ server <- function(
           },
           tags$p(
             class = "dest-label is-empty",
-            "A backup of the current database is created first."
+            paste(
+              "A backup of the current database is created first, in the same",
+              "folder. It is not deleted automatically."
+            )
           )
         ),
         footer = tagList(
@@ -1454,7 +1461,10 @@ server <- function(
         )),
         tags$p(
           class = "dest-label is-empty",
-          "A backup of the current database is created first."
+          paste(
+              "A backup of the current database is created first, in the same",
+              "folder. It is not deleted automatically."
+            )
         ),
         footer = tagList(
           modalButton("Cancel"),
@@ -1487,6 +1497,7 @@ server <- function(
 
       ok <- tryCatch(
         {
+          stopifnot("Not a backup of this database" = input$backup_pick %in% list_backups(db_path()))
           restore_backup(db_path(), input$backup_pick)
           TRUE
         },

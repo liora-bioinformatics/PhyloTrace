@@ -94,6 +94,34 @@ read_store <- function() {
   if (is.list(dirs) && (!length(dirs) || !is.null(names(dirs)))) dirs else list()
 }
 
+#' Write a JSON File in the Config Folder
+#'
+#' @description Written next to the target and renamed over it, so an app
+#'   closed mid-write never leaves a half-written file behind.
+#'
+#' @param data List to store.
+#' @param path Character file path; its folder is created when missing.
+#'
+#' @return `TRUE` when stored, `FALSE` on any failure (read-only config folder,
+#'   full disk).
+#' @export
+write_config <- function(data, path) {
+  tryCatch(
+    {
+      dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+      tmp <- tempfile(basename(path), tmpdir = dirname(path))
+      writeLines(toJSON(data, auto_unbox = TRUE, pretty = TRUE), tmp)
+      if (!file.rename(tmp, path)) {
+        unlink(tmp)
+        stop("rename failed")
+      }
+      TRUE
+    },
+    error = function(e) FALSE,
+    warning = function(w) FALSE
+  )
+}
+
 #' Remember a Dialog's Folder
 #'
 #' @param key Character dialog key (its module id).
@@ -109,29 +137,12 @@ remember <- function(key, dir) {
   if (!ok) {
     return(invisible(FALSE))
   }
-  done <- tryCatch(
-    {
-      dirs <- read_store()
-      # The entry used last goes to the end; the oldest are dropped beyond
-      # MAX_ENTRIES, so dialogs with generated ids cannot grow the file.
-      dirs[[key]] <- NULL
-      dirs[[key]] <- list(path = dir, platform = platform())
-      dirs <- tail(dirs, MAX_ENTRIES)
-      dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
-      # Written next to the target and renamed over it, so an app closed
-      # mid-write never leaves a half-written file behind.
-      tmp <- tempfile(FILE_NAME, tmpdir = dirname(path))
-      writeLines(toJSON(list(version = 1L, dirs = dirs), auto_unbox = TRUE, pretty = TRUE), tmp)
-      if (!file.rename(tmp, path)) {
-        unlink(tmp)
-        stop("rename failed")
-      }
-      TRUE
-    },
-    error = function(e) FALSE,
-    warning = function(w) FALSE
-  )
-  invisible(done)
+  dirs <- read_store()
+  # The entry used last goes to the end; the oldest are dropped beyond
+  # MAX_ENTRIES, so dialogs with generated ids cannot grow the file.
+  dirs[[key]] <- NULL
+  dirs[[key]] <- list(path = dir, platform = platform())
+  invisible(write_config(list(version = 1L, dirs = tail(dirs, MAX_ENTRIES)), path))
 }
 
 #' The Remembered Folder of a Dialog, as Stored

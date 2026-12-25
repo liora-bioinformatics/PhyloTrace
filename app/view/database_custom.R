@@ -25,7 +25,7 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / field_labels[CUSTOM_COL_PREFIX, field_labels_for],
   app / logic / functions[table_loading],
-  app / logic / overview_ui[hint_icon],
+  app / logic / overview_ui[copies_note, hint_icon],
   app / logic / pymlst[existing_strains],
   app / logic / sheet_grid,
   app / view / database_custom_import,
@@ -406,7 +406,9 @@ server <- function(
       DT$datatable(
         df,
         rownames = FALSE,
-        colnames = field_labels_for(cols),
+        # Cells are escaped when drawn (sheet_grid$text_cells()), headers here.
+        escape = FALSE,
+        colnames = htmltools::htmlEscape(field_labels_for(cols)),
         filter = "top",
         class = "row-border hover order-column",
         editable = list(
@@ -440,7 +442,8 @@ server <- function(
             # Empty `targets` would mean "all columns" to DT, hence the guard.
             if (length(date_idx)) {
               list(list(className = "col-date", targets = date_idx))
-            }
+            },
+            list(sheet_grid$text_cells())
           ),
           initComplete = DT$JS(sprintf(
             "function(settings) {
@@ -957,6 +960,7 @@ server <- function(
           },
           " and every value stored for them? This cannot be undone."
         ),
+        copies_note(db_path()),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
           shiny$actionButton(
@@ -1001,6 +1005,7 @@ server <- function(
           "Permanently delete \"", name, "\" and every value stored for it? ",
           "This cannot be undone."
         ),
+        copies_note(db_path()),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
           shiny$actionButton(

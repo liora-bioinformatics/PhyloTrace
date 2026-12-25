@@ -2,16 +2,19 @@
 #
 # Geocoded places (place string -> coordinates) kept inside the loaded
 # database, so they travel with it through Export and a colleague opening the
-# same file maps it without looking anything up again. The database also keeps
-# whether its user agreed to have places looked up online without being asked
-# each time; that consent stays with the file it was given for and is not
-# carried into exports (app/logic/db_export.R copies named settings only).
+# same file maps it without looking anything up again. Whether the user agreed
+# to have places looked up online without being asked each time is kept outside
+# the database, per installation.
 
 box::use(
   DBI[dbDisconnect, dbExecute, dbExistsTable, dbGetQuery, dbWithTransaction],
+  jsonlite[read_json],
+  openssl[sha256],
 )
 box::use(
   app / logic / db_connect[connect],
+  app / logic / db_sources[db_uuid],
+  app / logic / dialog_memory[config_dir, write_config],
 )
 
 #' Name of the Geocode Cache Table
@@ -167,37 +170,56 @@ clear_geocodes <- function(db_path) {
   )
 }
 
-#' Settings Key of the Online Lookup Consent
+# Consent to online lookups is given by a person at a computer, not by a file:
+# it is kept in the config folder of this installation, never in the database,
+# where it would travel to the next lab.
+CONSENT_FILE <- "geocode-consent.json"
+
+.consent_path <- function() {
+  dir <- config_dir()
+  if (is.na(dir)) NA_character_ else file.path(dir, CONSENT_FILE)
+}
+
+# The databases consent was given for: a list of times, named by .consent_key().
+.read_consents <- function() {
+  path <- .consent_path()
+  if (is.na(path) || !file.exists(path)) {
+    return(list())
+  }
+  data <- tryCatch(read_json(path), error = function(e) NULL, warning = function(w) NULL)
+  got <- if (is.list(data)) data$databases
+  if (is.list(got)) got else list()
+}
+
+# One database at one place: another file saved over it, or a copy of it
+# elsewhere, is asked about again.
+.consent_key <- function(db_path) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con), add = TRUE)
+  uuid <- db_uuid(con)
+  # Two databases without one could not be told apart: ask each time.
+  if (is.na(uuid)) stop("The database has no uuid.")
+  as.character(sha256(paste(uuid, normalizePath(db_path, winslash = "/"))))
+}
+
+#' Whether This Installation Can Remember Consent
 #'
-#' @description Key in the database's `phylotrace_meta` table; its value is the time consent
-#'   was given (ISO 8601, UTC).
+#' @return `FALSE` where no per-user config folder is used (a shared server).
 #' @export
-GEOCODE_CONSENT_KEY <- "geocode_online_consent"
+can_store_consent <- function() !is.na(.consent_path())
 
 #' Whether Places May Be Looked Up Online Without Asking
 #'
 #' @param db_path Character path to the SQLite database file, or `NULL`.
-#' @return `TRUE` when the database records consent; `FALSE` when it does not, or there is no
-#'   database or it cannot be read.
+#' @return `TRUE` when consent was stored on this installation for this
+#'   database; `FALSE` otherwise, whatever the database itself says.
 #' @export
 read_geocode_consent <- function(db_path) {
   if (!.usable(db_path)) {
     return(FALSE)
   }
   tryCatch(
-    {
-      con <- connect(db_path)
-      on.exit(dbDisconnect(con), add = TRUE)
-      if (!dbExistsTable(con, "phylotrace_meta")) {
-        return(FALSE)
-      }
-      got <- dbGetQuery(
-        con,
-        "SELECT value FROM phylotrace_meta WHERE key = ?",
-        params = list(GEOCODE_CONSENT_KEY)
-      )
-      nrow(got) > 0L && !is.na(got$value[1]) && nzchar(got$value[1])
-    },
+    !is.null(.read_consents()[[.consent_key(db_path)]]),
     error = function(e) FALSE
   )
 }
@@ -206,37 +228,19 @@ read_geocode_consent <- function(db_path) {
 #'
 #' @param db_path Character path to the SQLite database file.
 #' @param consent `TRUE` to stop asking before lookups for this database, `FALSE` to ask again.
-#' @return `TRUE` when the database holds the new state, `FALSE` when it could not be written.
+#' @return `TRUE` when the new state is stored, `FALSE` when it could not be written.
 #' @export
 write_geocode_consent <- function(db_path, consent = TRUE) {
-  if (!.usable(db_path)) {
+  if (!.usable(db_path) || !can_store_consent()) {
     return(FALSE)
   }
   tryCatch(
     {
-      con <- connect(db_path)
-      on.exit(dbDisconnect(con), add = TRUE)
-      dbExecute(
-        con,
-        "CREATE TABLE IF NOT EXISTS phylotrace_meta (key TEXT PRIMARY KEY, value TEXT)"
-      )
-      if (isTRUE(consent)) {
-        dbExecute(
-          con,
-          "INSERT OR REPLACE INTO phylotrace_meta (key, value) VALUES (?, ?)",
-          params = list(
-            GEOCODE_CONSENT_KEY,
-            format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
-          )
-        )
-      } else {
-        dbExecute(
-          con,
-          "DELETE FROM phylotrace_meta WHERE key = ?",
-          params = list(GEOCODE_CONSENT_KEY)
-        )
+      given <- .read_consents()
+      given[[.consent_key(db_path)]] <- if (isTRUE(consent)) {
+        format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
       }
-      TRUE
+      write_config(list(version = 1L, databases = given), .consent_path())
     },
     error = function(e) FALSE
   )

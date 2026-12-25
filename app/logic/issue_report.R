@@ -33,10 +33,61 @@ endpoint <- function() {
 #' @export
 outbox <- function(dir = logdir) file.path(dir, "reports")
 
-# Last `n` lines of a log with the home directory masked.
-redacted_tail <- function(path, n = 2000L) {
-  lines <- tail(readLines(path, warn = FALSE), n)
-  gsub(path.expand("~"), "~", lines, fixed = TRUE)
+# A folder path, up to and including its last separator: from a drive, a
+# network share, the home folder or the root, but not inside a URL. Names may
+# hold spaces, so text between two paths on one line can go with them.
+.FOLDER_RE <- paste0(
+  "(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]+(?:[^\\\\/:*?\"<>|]+[\\\\/]+)*",
+  "|(?<![:A-Za-z0-9\\\\/])(?:~?[\\\\/]{1,4}|~)(?=[^\\s\\\\/])(?:[^\\\\/:*?\"<>|]+[\\\\/]+)+"
+)
+
+# Text without the folders it names, home folders (which carry the user's
+# name) or genome file names, and with every isolate in `isolates` numbered.
+redact <- function(x, isolates = character(0)) {
+  x <- iconv(x, "UTF-8", "UTF-8", sub = "?")
+  home <- path.expand("~")
+  for (h in c(home, chartr("/", "\\", home), chartr("\\", "/", home))) {
+    if (nchar(h) > 1L) x <- gsub(h, "~", x, fixed = TRUE)
+  }
+  x <- gsub("file://", "", x, fixed = TRUE)
+  x <- gsub(
+    "(?i)[\\\\/]+(Users|home)[\\\\/]+[^\\\\/:*?\"<>|]+(?=[\\\\/]|$)",
+    "/~", x, perl = TRUE
+  )
+  # The mark a folder leaves shows where a file name with spaces begins.
+  x <- gsub(.FOLDER_RE, "\003", x, perl = TRUE)
+  x <- gsub(
+    "(?i)(?:\003[^\003|'\"]*?|[^\\s|'\"\003]+)[.](fasta|fna|fa)\\b", "genome.\\1", x,
+    perl = TRUE
+  )
+  x <- gsub("\003", "", x, fixed = TRUE)
+  # Longest first, so that no name is cut short by one it starts with. The
+  # control characters keep a number put in from being taken for a name.
+  isolates <- isolates[order(-nchar(isolates))]
+  for (i in seq_along(isolates)) {
+    hit <- grepl(isolates[i], x, fixed = TRUE)
+    if (any(hit)) {
+      x[hit] <- gsub(
+        paste0(
+          "(?<![A-Za-z0-9\001])",
+          gsub("([[:punct:]])", "\\\\\\1", isolates[i]),
+          "(?![A-Za-z0-9])"
+        ),
+        paste0("\001", i, "\002"), x[hit],
+        perl = TRUE
+      )
+    }
+  }
+  gsub("\001([0-9]+)\002", "isolate \\1", x)
+}
+
+# Isolates named in typing logs; loop-pymlst.sh prints one such line each.
+logged_isolates <- function(lines) {
+  mark <- "^Processing Strain: "
+  lines <- iconv(lines, "UTF-8", "UTF-8", sub = "?")
+  names <- unique(trimws(sub(mark, "", lines[grepl(mark, lines)])))
+  # A bare small number names nobody, and masking it would garble every time.
+  names[nzchar(names) & !grepl("^[0-9]{1,3}$", names)]
 }
 
 # Active session log, console log and newest typing log - whichever exist.
@@ -69,10 +120,15 @@ build_report <- function(kind, message = "", comment = "", email = "",
     {
       dir.create(file.path(stage, "logs"), recursive = TRUE)
 
+      logs <- lapply(report_logs(dir), function(f) {
+        list(name = basename(f), lines = readLines(f, warn = FALSE))
+      })
+      isolates <- unique(unlist(lapply(logs, function(l) logged_isolates(l$lines))))
+
       write_json(
         list(
           kind = kind,
-          message = message,
+          message = redact(paste(message, collapse = "\n"), isolates),
           comment = comment,
           email = email,
           app_version = APP_VERSION,
@@ -93,8 +149,11 @@ build_report <- function(kind, message = "", comment = "", email = "",
       }
 
       if (include_logs) {
-        for (log in report_logs(dir)) {
-          writeLines(redacted_tail(log), file.path(stage, "logs", basename(log)))
+        for (log in logs) {
+          writeLines(
+            redact(tail(log$lines, 2000L), isolates),
+            file.path(stage, "logs", log$name)
+          )
         }
       }
 

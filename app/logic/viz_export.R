@@ -591,6 +591,9 @@ save_widget_html <- function(widget, file, background = "white") {
   page <- file.path(dir, "index.html")
   saveWidget(widget, page, selfcontained = FALSE, libdir = "lib", background = background)
   html <- paste(readLines(page, encoding = "UTF-8", warn = FALSE), collapse = "\n")
+  # "<!--" in an isolate's name would make the browser read past the end of the
+  # widget's JSON, leaving the page blank. The same character, escaped for JSON.
+  html <- gsub("<!--", "<\\u0021--", html, fixed = TRUE)
   html <- .gsub_fn('(src|href)="(lib/[^"]+)"', html, function(m, g) {
     paste0(g[2], '="', .data_uri(file.path(dir, g[3])), '"')
   })

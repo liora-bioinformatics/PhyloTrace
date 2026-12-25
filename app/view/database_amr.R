@@ -21,7 +21,6 @@ box::use(
   shiny,
   shinyWidgets[radioGroupButtons, updateVirtualSelect, virtualSelectInput],
   stats[median, setNames],
-  utils[write.csv],
 )
 
 box::use(
@@ -44,6 +43,7 @@ box::use(
   app / logic / db_guard[guard_db_read],
   app / logic / functions[render_info, stat_tile],
   app / logic / overview_ui,
+  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -601,7 +601,7 @@ elements_server <- function(input, output, session, db_path, overview, reason) {
     content = function(file) {
       el <- overview()$elements
       shiny$req(nrow(el) > 0)
-      write.csv(el, file, row.names = FALSE)
+      write_delim_table(el, file, sep = ",")
     }
   )
 }
@@ -716,7 +716,7 @@ distribution_server <- function(input, output, overview, reason) {
     content = function(file) {
       profiles <- profiles()
       shiny$req(nrow(profiles) > 0)
-      write.csv(profiles, file, row.names = FALSE)
+      write_delim_table(profiles, file, sep = ",")
     }
   )
 }
@@ -850,7 +850,7 @@ diagnostics_server <- function(input, output, overview) {
     content = function(file) {
       rows <- isolates()
       shiny$req(nrow(rows) > 0)
-      write.csv(rows, file, row.names = FALSE)
+      write_delim_table(rows, file, sep = ",")
     }
   )
 }
