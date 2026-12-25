@@ -33,6 +33,7 @@ FIELDS = ["species", "size_min", "size_max", "gc_min", "gc_max", "n50_min", "con
 ALIASES = {
     "Clostridioides difficile": "Clostridium difficile",
     "Lactobacillus salivarius": "Ligilactobacillus salivarius",
+    "Mycobacterium chimaera": "Mycobacterium intracellulare",
     "Mycobacteroides abscessus": "Mycobacterium abscessus",
     "Mycoplasma pneumoniae": "Mycoplasmoides pneumoniae",
     "Mycoplasma genitalium": "Mycoplasmoides genitalium",
@@ -77,6 +78,23 @@ def taxid(name):
     return nodes[0].get("taxonomy", {}).get("tax_id") if nodes else None
 
 
+def species_taxids(genus):
+    """Taxonomy ids of the named species of a genus."""
+    url = "https://api.ncbi.nlm.nih.gov/datasets/v2/taxonomy/taxon/" + {"Proteus": "583"}.get(genus, genus)  # name used twice
+    ids, page = [], ""
+    while page is not None:
+        query = "/dataset_report?children=true&ranks=SPECIES&page_size=1000" + (f"&page_token={urllib.parse.quote(page)}" if page else "")
+        with urllib.request.urlopen(url + query, timeout=60) as response:
+            reply = json.load(response)
+        for t in (r["taxonomy"] for r in reply.get("reports", [])):
+            name = t["current_scientific_name"]["name"]
+            if t.get("rank") == "SPECIES" and name.startswith(genus + " ") and " sp. " not in name:
+                ids.append(t["tax_id"])
+        page = reply.get("next_page_token")
+        time.sleep(0.4)
+    return ids
+
+
 def main(thresholds, sizes):
     limits = qualibact(thresholds)
     with gzip.open(sizes, "rt") as handle:
@@ -94,6 +112,14 @@ def main(thresholds, sizes):
         else:
             members = [ALIASES.get(m, m) for m in (f"{genus} {part}" for part in rest.split("/"))]
             members = [m for m in members if m in limits]
+        # One species does not speak for its genus: Bordetella is not B. pertussis.
+        # (NCBI files Ochrobactrum under Brucella, so that one stays.)
+        if rest in ("", "spp") and len(members) == 1 and genus != "Brucella":
+            range_ = [ncbi[t] for t in species_taxids(genus) if t in ncbi]
+            if range_:
+                rows.append({"species": name, "size_min": min(a for a, _ in range_),
+                             "size_max": max(b for _, b in range_), "source": "NCBI"})
+                continue
         if members:
             rows.append({"species": name, **widest([limits[m] for m in members]), "source": "QualiBact"})
             continue

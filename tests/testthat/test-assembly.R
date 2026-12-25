@@ -55,7 +55,6 @@ write_assembly <- function(dir, isolate = "A", edit = identity) {
     tools = list(flye = "2.9.7", minimap2 = "2.30"),
     qc = list(nanopore_depth = 61.5, contigs = 1, total_length = 4, n50 = 4, gc = 50),
     warnings = list("first", "second"),
-    masked = list("contig_1:2"),
     fasta = list(file = basename(fasta), sha256 = sum),
     started_at = "2026-12-24T10:00:00+0100"
   ))
@@ -89,16 +88,43 @@ test_that("Nanopore files group by barcode folder and join their Illumina pair",
   expect_identical(sets$files, c(2L, 3L))
 })
 
+test_that("isolates with similar names stay apart", {
+  dir <- local_tempdir()
+  write_reads(dir, c("farm_S1_R1.fastq", "farm_S1_R2.fastq", "farm_S2_R1.fastq", "farm_S2_R2.fastq"))
+  write_reads(dir, c("KP_1.fastq", "KP_2.fastq", "unclassified.fastq", "SQK-RBK114-24_unclassified.fastq"), 2000L)
+  # One flow cell without barcodes: a single isolate in many files.
+  write_reads(dir, sprintf("FBA1_pass_abcd1234_0f12ab34_%d.fastq", 0:11), 2000L)
+  sets <- assembly$find_read_sets(dir)
+  expect_identical(sets$isolate, c("farm_S1", "farm_S2", "FBA1_pass_abcd1234_0f12ab34", "KP_1", "KP_2"))
+  expect_identical(sets$files, c(2L, 2L, 12L, 1L, 1L))
+  expect_true(all(is.na(sets$problem)))
+})
+
+test_that("equal names in several folders are not joined silently", {
+  dir <- local_tempdir()
+  write_reads(dir, c("run1/barcode01/a.fastq", "run2/barcode01/b.fastq", "x.fastq", "x.fastq.gz"), 2000L)
+  write_reads(dir, c("raw/A_R1.fastq", "raw/A_R2.fastq", "trimmed/A_R1.fastq", "trimmed/A_R2.fastq"))
+  write_reads(dir, c("L1/B_L001_R1_001.fastq", "L1/B_L001_R2_001.fastq", "L2/B_L002_R1_001.fastq", "L2/B_L002_R2_001.fastq"))
+  sets <- assembly$find_read_sets(dir)
+  expect_identical(sets$isolate, c("A", "B", "barcode01", "x"))
+  expect_identical(grepl("several times", sets$problem), c(TRUE, FALSE, TRUE, TRUE))
+  expect_identical(sets$kind, c(NA, "illumina", NA, NA))
+})
+
 test_that("reads that cannot be assembled say why", {
   dir <- local_tempdir()
   write_reads(dir, c("lone_R1.fastq.gz", "single.fastq.gz"))
   write_reads(dir, "hifi.fastq.gz", 2000L, "@m64011_190830_220126/%d/ccs")
   writeLines("not reads", file.path(dir, "text.fastq"))
+  con <- gzfile(file.path(dir, "revio.bam"), "wb")
+  writeLines(c("BAM", "@RG\tID:1\tPL:PACBIO"), con)
+  close(con)
   sets <- assembly$find_read_sets(dir)
   problem <- stats::setNames(sets$problem, sets$isolate)
   expect_match(problem[["lone"]], "do not match up")
   expect_match(problem[["single"]], "Single-end")
   expect_match(problem[["hifi"]], "PacBio")
+  expect_match(problem[["revio"]], "PacBio")
   expect_match(problem[["text"]], "no readable reads")
   expect_true(all(is.na(sets$kind)))
   expect_identical(nrow(assembly$find_read_sets(local_tempdir())), 0L)
@@ -116,6 +142,10 @@ test_that("species limits cover complexes and genera, and miss politely", {
   expect_true(all(c("gc_min", "gc_max", "n50_min", "contigs_max") %in% names(sa)))
   expect_true(length(assembly$species_limits("Klebsiella pneumoniae/variicola/quasipneumoniae")) == 6L)
   expect_true(length(assembly$species_limits("Clostridioides difficile")) == 6L)
+  expect_identical(assembly$species_limits("Neisseria"), assembly$species_limits("Neisseria spp"))
+  # A genus is not judged by the only one of its species QualiBact covers.
+  expect_true(assembly$species_limits("Bordetella")$size_max > 5.4e6)
+  expect_true(assembly$species_limits("Mycobacterium chimaera")$size_max > 6.6e6)
   expect_identical(names(assembly$species_limits("Burkholderia pseudomallei")), c("size_min", "size_max"))
   for (unknown in list("Nosuch species", NA_character_, character(0), NULL, "")) {
     expect_identical(assembly$species_limits(unknown), list())
@@ -187,7 +217,7 @@ test_that("provenance is stored once, without names that could identify a patien
   expect_identical(row$assembler, "Flye 2.9.7")
   expect_equal(row$depth, 61.5)
   expect_identical(row$warnings, "first\nsecond")
-  expect_no_match(row$manifest, "Jane|A\\.fasta|masked")
+  expect_no_match(row$manifest, "Jane|A\\.fasta")
   expect_match(row$manifest, "ab12")
   expect_true("assembly_provenance" %in% ISOLATE_KEYED_TABLES)
 })

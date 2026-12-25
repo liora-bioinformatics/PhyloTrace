@@ -42,7 +42,7 @@ always give the same genome.
 | Reads | Assembly |
 |---|---|
 | Illumina | fastp, SPAdes |
-| Nanopore | fastplong, Flye, Dnaapler; bases the two strands disagree on are masked |
+| Nanopore | fastplong, Flye, Dnaapler |
 | Both | as Nanopore, then corrected with Polypolish and Pypolca |
 
 Nanopore reads need basecalling with a super-accuracy (SUP) model of version 5 or later for cgMLST.

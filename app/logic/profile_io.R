@@ -498,7 +498,8 @@ typing_preview <- function(db_path, isolates) {
   write_selection(con, isolates)
   counts <- dbGetQuery(
     con,
-    "SELECT COUNT(*) AS calls, COUNT(DISTINCT m.seqid) AS alleles
+    "SELECT COUNT(*) AS calls, COUNT(DISTINCT m.seqid) AS alleles,
+            COUNT(DISTINCT m.souche || char(31) || m.gene) AS called
        FROM mlst m JOIN sel ON sel.isolate = m.souche"
   )
 
@@ -509,7 +510,7 @@ typing_preview <- function(db_path, isolates) {
     n_alleles = as.integer(counts$alleles),
     n_calls = as.integer(counts$calls),
     n_cells = cells,
-    n_missing = cells - as.integer(counts$calls)
+    n_missing = cells - as.integer(counts$called)
   )
 }
 

@@ -780,8 +780,11 @@ test_that("a locus with two alleles counts once towards completeness", {
   on.exit(DBI::dbDisconnect(con))
   loci <- length(default_local()$A)
   expect_identical(unname(pymlst$strain_gene_counts(path, "A")), loci)
+  before <- cgmlst_overview$load_cgmlst_overview(path)$loci
   DBI::dbExecute(con, "INSERT INTO mlst (souche, gene, seqid) SELECT 'A', gene, 9999 FROM mlst WHERE souche = 'A' LIMIT 1")
   expect_identical(unname(pymlst$strain_gene_counts(path, "A")), loci)
-  shown <- cgmlst_overview$load_cgmlst_overview(path)$isolates
-  expect_identical(shown$loci[shown$isolate == "A"], loci)
+  after <- cgmlst_overview$load_cgmlst_overview(path)
+  expect_identical(after$isolates$loci[after$isolates$isolate == "A"], loci)
+  expect_false(is.null(before$`Isolates Called`))
+  expect_identical(after$loci$`Isolates Called`, before$`Isolates Called`)
 })

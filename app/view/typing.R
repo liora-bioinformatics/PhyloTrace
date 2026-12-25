@@ -1347,10 +1347,15 @@ server <- function(
         # Known only for genomes PhyloTrace assembled itself; every other FASTA
         # has no manifest beside it and gets no row.
         if (isTRUE(stored)) {
-          tryCatch(
-            store_assembly_provenance(db_path(), strain, file),
+          # A failure leaves the step open, so the closing sweep repeats both.
+          stored <- tryCatch(
+            {
+              store_assembly_provenance(db_path(), strain, file)
+              TRUE
+            },
             error = function(e) {
               log_typing("Assembly provenance not stored", paste(strain, conditionMessage(e)))
+              FALSE
             }
           )
         }
@@ -2825,8 +2830,7 @@ server <- function(
     assembly_vals <- assembly$server(
       "assembly",
       species = reactive(tryCatch(db_species(db_path()), error = function(e) NA_character_)),
-      busy = reactive(Typing$status %in% c("checking", "running")),
-      session_reset = session_reset
+      busy = reactive(Typing$status %in% c("checking", "running"))
     )
     observeEvent(assembly_vals$active(), {
       if (assembly_vals$active()) {

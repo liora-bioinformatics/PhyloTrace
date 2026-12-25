@@ -51,7 +51,6 @@ SETTINGS = {
     "min_quality_long": 10,
     "min_contig_length": 200,
     "min_contig_depth_short": 2.0,
-    "min_strand_reads": 5,
     "min_mixed_share": 0.1,
     "seed": 1,
     # Not taken from the machine: SPAdes promises the same contigs only for the
@@ -269,7 +268,8 @@ def gather(paths, dest):
                     pass
                 if finish(process) != 0:
                     raise AssemblyError(
-                        f"{os.path.basename(path)} is damaged or incomplete. Copy or download it again."
+                        f"{os.path.basename(path)} cannot be unpacked: it is damaged or incomplete, "
+                        "or the disk is full. See the log."
                     )
             sums.append(digest.hexdigest())
     return sums
@@ -306,13 +306,13 @@ def keep_best(path, dest, bases):
     Quality alone decides: preferring long reads would thin out small plasmids,
     and a random choice leaves several times the errors in the assembly.
     """
-    # Mean error probability, as quality scores are logarithms.
-    error = [(chr(q + 33).encode(), 10 ** (-q / 10)) for q in range(94)]
+    # Mean error probability, as quality scores are logarithms; 0 for the line feed.
+    error = [0.0 if c < 33 else 10 ** (-(c - 33) / 10) for c in range(256)].__getitem__
     ranked = []
     with open(path, "rb") as handle:
         for i, (_, sequence, _, quality) in enumerate(fastq_records(handle)):
             length = len(sequence.rstrip())
-            ranked.append((sum(quality.count(c) * e for c, e in error) / max(length, 1), i, length))
+            ranked.append((sum(map(error, quality)) / max(length, 1), i, length))
     ranked.sort()
     keep, have = set(), 0
     for _, i, length in ranked:
@@ -410,7 +410,8 @@ def assembly_stats(contigs):
 
 # Read starts (with a mapping quality), read ends, and the length of an indel.
 PILEUP_MARKS = re.compile(rb"\^.|\$|[+-](\d+)", re.DOTALL)
-STRANDS = ((b".", (b"A", b"C", b"G", b"T")), (b",", (b"a", b"c", b"g", b"t")))
+# The assembly's own base, then the others, on the forward and reverse strand.
+CALLS = ((b".", b","), (b"A", b"a"), (b"C", b"c"), (b"G", b"g"), (b"T", b"t"))
 
 
 def pileup_bases(column):
@@ -423,30 +424,20 @@ def pileup_bases(column):
     return b"".join(out)
 
 
-def judge_column(column):
-    """What the reads say about one base of the assembly: None, "conflict" or "mixed".
+def is_mixed(column):
+    """Whether the reads show a second base beside the assembly's own.
 
-    "conflict": the reads of one strand mostly show another base. Modified bases
-    are misread by Nanopore on one strand only, so the consensus can go either
-    way there and make an allele that does not exist.
-
-    "mixed": a second base in a good part of the reads of both strands, which
-    neither sequencing errors nor modified bases make: another strain.
+    Both have to appear on both strands: a wrong assembly shows one base only,
+    and bases modified by the cell are misread by Nanopore on one strand only.
     """
     # Nearly every column ends here; the markup can only make these too high.
-    if not any(column.count(b) >= 3 for _, others in STRANDS for b in others):
-        return None
+    if not any(column.count(f) >= 2 and column.count(r) >= 2 for f, r in CALLS[1:]):
+        return False
     bases = pileup_bases(column)
-    agree = [bases.count(same) for same, _ in STRANDS]
-    other = [[bases.count(b) for b in others] for _, others in STRANDS]
-    for a, o in zip(agree, other):
-        if max(o) > a and a + max(o) >= SETTINGS["min_strand_reads"]:
-            return "conflict"
-    depth = [a + sum(o) for a, o in zip(agree, other)]
-    share = SETTINGS["min_mixed_share"]
-    if any(f >= max(2, share * depth[0]) and b >= max(2, share * depth[1]) for f, b in zip(*other)):
-        return "mixed"
-    return None
+    forward, reverse = ([bases.count(call[strand]) for call in CALLS] for strand in (0, 1))
+    least = [max(2, SETTINGS["min_mixed_share"] * sum(counts)) for counts in (forward, reverse)]
+    seen = [f >= least[0] and r >= least[1] for f, r in zip(forward, reverse)]
+    return seen[0] and any(seen[1:])
 
 
 # --- Assembly ----------------------------------------------------------------
@@ -463,7 +454,6 @@ class Isolate:
         self.memory = memory() // side_by_side(len(job["isolates"]))
         self.versions = versions
         self.commands = []
-        self.masked = []
         self.work = None
 
     @property
@@ -532,7 +522,16 @@ class Isolate:
                 "or was changed since. Rename or move it."
             )
         sums = {k: [sha256_file(p) for p in v] for k, v in self.reads.items()}
-        return old if old.get("key") == self.key(sums) else None
+        if old.get("key") == self.key(sums):
+            return old
+        # Made again with other settings or more reads, but never replaced by
+        # another isolate that happens to share its name (barcode01).
+        if {r["sha256"] for r in old["reads"]}.isdisjoint(sum(sums.values(), [])):
+            raise AssemblyError(
+                f"{os.path.basename(self.fasta)} already exists and was made from other reads. "
+                "Rename the isolate or move the file."
+            )
+        return None
 
     def trim_short(self):
         self.step("trim")
@@ -552,6 +551,9 @@ class Isolate:
             after = json.load(handle)["summary"]["after_filtering"]
         self.qc["short_bases_trimmed"] = after["total_bases"]
         self.qc["short_q30"] = round(100 * after["q30_rate"], 1)
+        # fastp does not notice when the disk is full.
+        if sum(fastq_stats(path)["bases"] for path in (a, b)) != after["total_bases"]:
+            raise AssemblyError("Read trimming left incomplete files. Is the disk full?")
         depth = self.depth(after["total_bases"], "Illumina")
         if depth <= SETTINGS["max_depth_short"]:
             return [a, b], depth
@@ -584,6 +586,8 @@ class Isolate:
             ["fastplong", "-i", self.path("long.fastq"), "-o", self.path("long.trim.fastq"),
              "--length_required", str(SETTINGS["min_length_long"]),
              "--mean_qual", str(SETTINGS["min_quality_long"]),
+             # Off, or reads with 40% of their bases below Q15 went as well.
+             "--unqualified_percent_limit", "100",
              "--thread", self.threads, "--json", report, "--html", os.devnull],
             "Read filtering",
         )
@@ -608,16 +612,17 @@ class Isolate:
                     f = line.split("\t")
                     info[f[0]] = {"depth": float(f[2]), "circular": f[3] == "Y"}
         records = read_fasta(self.path("flye/assembly.fasta"))
+        # Turned first, so the Illumina reads also correct where the circle was closed.
+        records = self.reorient(records, info)
         if self.reads["r1"]:
             records = self.polish_short(records)
-        records = self.reorient(records, info)
-        records = self.compare_with_reads(records, [reads])
+        self.compare_with_reads(records, [reads])
         return [
             {"sequence": s, **info[n]} for n, s in records if len(s) >= SETTINGS["min_contig_length"]
         ]
 
     def compare_with_reads(self, records, reads):
-        """Map the reads back: how many fit nowhere, and where they disagree.
+        """Map the reads back: how many fit nowhere, and where they show two bases.
 
         Flye can drop small plasmids, resistance genes included, and a foreign
         species leaves its own sequence behind: both show as reads without a
@@ -636,38 +641,22 @@ class Isolate:
             self.tool(["samtools", "fastq", "-f", "4", bam], "Read mapping", stdout=out)
         lost = fastq_stats(self.path("lost.fastq"))["bases"]
         self.qc["unexplained_reads_percent"] = round(100 * lost / sum(fastq_stats(p)["bases"] for p in reads), 2)
-        conflicts, mixed = self.pileup(final, bam, "0" if nanopore else "20")
+        mixed = self.mixed_sites(final, bam, "0" if nanopore else "20")
         length = sum(len(sequence) for _, sequence in records)
         self.qc["mixed_sites_per_10kb"] = round(10_000 * mixed / length, 2)
-        if self.kind != "ont":
-            return records
-        # N makes typing report the gene as missing instead of as a new allele.
-        # Not needed after Illumina reads, which have settled those bases.
-        self.masked = conflicts
-        self.qc["masked_bases"] = len(conflicts)
-        sequences = {n: bytearray(s, "ascii") for n, s in records}
-        for name, position in conflicts:
-            sequences[name][position - 1] = ord("N")
-        return [(n, sequences[n].decode()) for n, _ in records]
 
-    def pileup(self, fasta, bam, min_quality):
-        """Positions where a strand disagrees with the assembly, and the number of mixed sites."""
+    def mixed_sites(self, fasta, bam, min_quality):
         # -q 1: reads that fit several places equally well say nothing about one.
         command = ["samtools", "mpileup", "-B", "-Q", min_quality, "-q", "1", "-f", fasta, bam]
         self.commands.append(" ".join(command).replace(self.work, "$WORK"))
-        conflicts, mixed = [], 0
+        mixed = 0
         process = start(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
         for line in process.stdout:
-            name, position, _, _, column = line.split(b"\t", 5)[:5]
-            verdict = judge_column(column)
-            if verdict == "conflict":
-                conflicts.append((name.decode(), int(position)))
-            elif verdict == "mixed":
-                mixed += 1
+            mixed += is_mixed(line.split(b"\t", 5)[4])
         code = finish(process)
         if code != 0:
             raise AssemblyError(f"Comparing the reads with the assembly failed with status {code}. See the log.")
-        return conflicts, mixed
+        return mixed
 
     def polish_short(self, records):
         reads, depth = self.trim_short()
@@ -778,8 +767,8 @@ class Isolate:
         for i, c in enumerate(contigs, 1):
             name = f"contig_{i} length={len(c['sequence'])} depth={c['depth']:.1f}"
             records.append((name + (" circular=true" if c.get("circular") else ""), c["sequence"]))
-        # Renamed on the same disk, FASTA first: a manifest never exists without
-        # the assembly it describes.
+        # Renamed on the same disk, FASTA last: without it the next run starts
+        # afresh, while one without its manifest would count as somebody else's.
         staged = self.fasta + ".part"
         write_fasta(staged, records)
         manifest = {
@@ -799,8 +788,6 @@ class Isolate:
             "settings": SETTINGS,
             "tools": {t: self.versions[t] for t in TOOLS[self.kind]},
             "commands": self.commands,
-            # Contigs as named by the assembler, positions from 1.
-            "masked": [f"{name}:{position}" for name, position in self.masked],
             "qc": self.qc,
             "warnings": self.warnings,
             "fasta": {"file": os.path.basename(self.fasta), "sha256": sha256_file(staged)},
@@ -812,8 +799,10 @@ class Isolate:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(staged, self.fasta)
+        if os.path.exists(self.fasta):
+            os.remove(self.fasta)
         os.replace(self.manifest + ".part", self.manifest)
+        os.replace(staged, self.fasta)
         emit(self.name, "done", fasta=self.fasta, qc=self.qc, warnings=self.warnings,
              elapsed=manifest["elapsed_seconds"])
 
@@ -842,7 +831,8 @@ class Isolate:
                 f"In many pieces ({self.qc['contigs']} contigs, N50 {self.qc['n50'] / 1000:.0f} kb): "
                 "expect missing genes; a mixed sample can look like this."
             )
-        if self.kind != "ont":
+        # Enough Illumina reads (polish_short()) make up for the basecalling.
+        if not self.reads["long"] or self.qc.get("illumina_depth", 0) >= 5:
             return
         if any("_r9" in m for m in models):
             self.warnings.append("R9 flow cell: too many base errors for cgMLST without Illumina reads.")
@@ -866,6 +856,7 @@ def main(argv):
         os.nice(10)  # the app, and whatever else is open, goes first
     with open(argv[1], encoding="utf-8") as handle:
         job = json.load(handle)
+    os.environ.setdefault("TMPDIR", "/var/tmp")  # /tmp is often a small disk in memory
     clear_leftovers()
     needed = {t for spec in job["isolates"] for t in TOOLS[Isolate(job, spec, {}).kind]}
     versions = {t: tool_version(t) for t in sorted(needed)}

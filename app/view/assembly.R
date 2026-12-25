@@ -170,7 +170,6 @@ panel <- function(id) {
 #' @param species Reactive. The loaded database's species, `NA` when unknown.
 #' @param busy Reactive. `TRUE` while typing runs: both would compete for the
 #'   same cores.
-#' @param session_reset Reactive whose change stops a run.
 #' @return List of reactives: `finished`, a list with the FASTA `files` of the
 #'   last run, whether to `type` them right away and the run's number `n`
 #'   (`NULL` before the first), and `active`, `TRUE` while a run is going.
@@ -178,8 +177,7 @@ panel <- function(id) {
 server <- function(
   id,
   species = reactive(NA_character_),
-  busy = reactive(FALSE),
-  session_reset = reactive(0L)
+  busy = reactive(FALSE)
 ) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -390,12 +388,6 @@ server <- function(
 
     stop_run <- function() stop_assembly(live$proc)
     session$onSessionEnded(stop_run)
-    observeEvent(session_reset(), ignoreInit = TRUE, {
-      stop_run()
-      Run$status <- "idle"
-      Run$results <- NULL
-      log_text("")
-    })
 
     observe({
       req(active())

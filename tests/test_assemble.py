@@ -50,6 +50,8 @@ elif tool == "fastp":
     for a, b in (("-i", "-o"), ("-I", "-O")):
         shutil.copy(after(a), after(b))
         bases += sum(len(l) - 1 for i, l in enumerate(open(after(a))) if i %% 4 == 1)
+        if os.environ.get("FAKE_CUT"):
+            lines = open(after(a)).readlines(); open(after(b), "w").writelines(lines[:400])
     json.dump({"summary": {"after_filtering": {"total_bases": bases, "q30_rate": 0.9}}}, open(after("--json"), "w"))
 elif tool == "fastplong": shutil.copy(after("-i"), after("-o"))
 elif tool == "spades.py":
@@ -124,22 +126,20 @@ class Parts(unittest.TestCase):
         self.assertEqual(asm.pileup_bases(b"^].,$+2AC.-1g,^+A*"), b".,.,A*")
         self.assertEqual(asm.pileup_bases(b".+12ACGTACGTACGT,"), b".,")
 
-    def test_columns_are_judged_by_strand(self):
+    def test_a_second_base_has_to_be_on_both_strands(self):
         for column, verdict in {
-            b"......,,,,,,": None,
-            b"......gggggg": "conflict",
-            b"TTTTTT..,,,,,,": "conflict",
-            b"TTTTTTtttttt": "conflict",
-            b"......,,,,,g": None,
-            b"......ggg": None,  # too few reads to tell
-            b"......,+6gggggg,+6gggggg,+6gggggg": None,  # inserted bases are no calls
-            b"........GGG,,,,,,,ggg": "mixed",
-            b"........GGG,,,,,,,,,,": None,  # one strand only
-            b"........GGG,,,,,,,aaa": None,  # different bases
-            b"." * 50 + b"GGG" + b"," * 50 + b"ggg": None,  # 6 %
-            b"": None,
+            b"......,,,,,,": False,
+            b"........GGG,,,,,,,ggg": True,
+            b"...GGGG,,,gggg": True,  # an even mixture, the other strain ahead
+            b"......gggggg": False,  # a modified base
+            b"TTTTTTtttttt": False,  # an error of the assembly
+            b"........GGG,,,,,,,,,,": False,  # one strand only
+            b"........GGG,,,,,,,aaa": False,  # different bases
+            b".+3GGG.+3GGG..,+3ggg,+3ggg,,": False,  # inserted bases are no calls
+            b"." * 50 + b"GGG" + b"," * 50 + b"ggg": False,  # 6 %
+            b"": False,
         }.items():
-            self.assertEqual(asm.judge_column(column), verdict, column)
+            self.assertEqual(asm.is_mixed(column), verdict, column)
 
     def test_basecalling_models_are_read_from_headers(self):
         path = fastq(self.dir / "a.fastq", 3, 50, opener=open,
@@ -172,6 +172,8 @@ class Parts(unittest.TestCase):
         name = "dna_r10.4.1_e8.2_400bps_"
         self.assertEqual(self.review("ont", {}, [name + "sup@v5.0.0"]), [])
         self.assertEqual(self.review("ont", {}, [name + "sup@v10.1.0"]), [])
+        self.assertEqual(self.review("ont", {"illumina_depth": 60}), [], "settled by Illumina reads")
+        self.assertEqual(len(self.review("ont", {"illumina_depth": 2})), 1)
         for models in ([], [name + "hac@v5.0.0"], [name + "sup@v4.3.0"], [name + "sup"], ["dna_r9.4.1_e8_sup@v3.3"]):
             self.assertEqual(len(self.review("ont", {}, models)), 1, models)
 
@@ -230,13 +232,11 @@ class Runs(unittest.TestCase):
         self.assertNotIn(str(self.dir), json.dumps(manifest), "no paths of this computer")
         self.assertEqual(sorted(os.listdir(self.out)), ["A.assembly.json", "A.fasta"])
 
-    def test_nanopore_is_turned_and_masked(self):
+    def test_nanopore_is_turned(self):
         end = self.run_job({"isolate": "A", "long": [self.long]})["A"]
         self.assertEqual(end["event"], "done", end)
-        turned = GENOME[100:] + GENOME[:100]
-        self.assertEqual(asm.read_fasta(end["fasta"])[0][1], turned[:8] + "N" + turned[9:])
-        self.assertEqual(end["qc"]["masked_bases"], 1)
-        self.assertEqual(json.loads((self.out / "A.assembly.json").read_text())["masked"], ["contig_1:9"])
+        self.assertEqual(asm.read_fasta(end["fasta"])[0][1], GENOME[100:] + GENOME[:100])
+        self.assertEqual(end["qc"]["mixed_sites_per_10kb"], 0, "misread on one strand only")
 
     def test_a_mixed_sample_is_reported(self):
         end = self.run_job(self.illumina(), FAKE_MIXED="1")["A"]
@@ -261,6 +261,15 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.run_job(self.illumina(), genome_size=31_000)["A"]["event"], "done")
         self.r1 = fastq(self.dir / "new_R1.fastq.gz", 6000, 150, quality="H")
         self.assertEqual(self.run_job(self.illumina(), genome_size=31_000)["A"]["event"], "done")
+        # Another isolate of the same name.
+        before = (self.out / "A.fasta").read_bytes()
+        self.r1 = fastq(self.dir / "b_R1.fastq.gz", 6000, 150, quality="G")
+        self.r2 = fastq(self.dir / "b_R2.fastq.gz", 6000, 150, quality="G")
+        self.assertIn("other reads", self.run_job(self.illumina())["A"]["reason"])
+        self.assertEqual((self.out / "A.fasta").read_bytes(), before)
+
+    def test_a_full_disk_during_trimming_is_noticed(self):
+        self.assertIn("disk full", self.run_job(self.illumina(), FAKE_CUT="1")["A"]["reason"])
 
     def test_foreign_and_edited_genomes_are_never_overwritten(self):
         self.out.mkdir()

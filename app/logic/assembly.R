@@ -44,14 +44,22 @@ ASSEMBLY_DDL <- "CREATE TABLE IF NOT EXISTS assembly_provenance (
 #' @export
 READ_PATTERN <- "\\.((fastq|fq)(\\.gz)?|bam)$"
 
-# Reads the instrument itself set aside, or could not assign to an isolate.
-SET_ASIDE <- "(^|/)([^/]*_fail|fail|unclassified|mixed|undetermined[^/]*)(/|$)"
+# Reads the instrument itself set aside, or could not assign to an isolate:
+# MinKNOW's and bcl2fastq's folders and files, and Dorado's files, which start
+# with the kit or the run id.
+SET_ASIDE <- paste0(
+  "(^|/)([^/]*_fail|fail|unclassified|mixed|undetermined[^/]*)(/|$)",
+  "|(^|/)(((SQK|EXP|VSK)-[^/]*|[0-9a-f-]{36})_)?unclassified\\.[^/]*$"
+)
 
 # Illumina reads end at 300 bases; Nanopore libraries average well above this.
 LONG_READ_MIN <- 600
 
 # <isolate>[_S1][_L001]_R1[_001].fastq.gz, <isolate>_1.fastq.gz, <isolate>.R1.fq
 MATE_RE <- "^(.+?)(_S[0-9]+)?(_L[0-9]{3})?[._]R?([12])(_[0-9]{3})?\\.(fastq|fq)(\\.gz)?$"
+
+# MinKNOW cuts a run into numbered files: FBA12345_pass_1a2b3c4d_5e6f7a8b_0.fastq.gz
+PART_RE <- "(_pass_.*_[0-9a-f]{8})_[0-9]+$"
 
 # Tells the long reads of a hybrid isolate from its Illumina files.
 LONG_SUFFIX_RE <- "[._-](ont|nanopore|minion|long|longreads?)$"
@@ -66,7 +74,9 @@ LONG_SUFFIX_RE <- "[._-](ont|nanopore|minion|long|longreads?)$"
 #' @export
 species_limits <- function(species) {
   table <- read.csv(box::file("data", "assembly_qc.csv"), stringsAsFactors = FALSE)
-  row <- table[tolower(table$species) %in% tolower(trimws(species)), , drop = FALSE]
+  # A genus is "Neisseria" in one place and "Neisseria spp" in another.
+  key <- function(x) sub("\\s+spp?\\.?$", "", tolower(trimws(x)))
+  row <- table[key(table$species) %in% key(species), , drop = FALSE]
   if (!nrow(row)) {
     return(list())
   }
@@ -75,10 +85,16 @@ species_limits <- function(species) {
 }
 
 # Mean length of a file's first reads, and whether they are PacBio's; NULL when
-# the file holds no readable FASTQ.
+# the file holds no readable FASTQ. A BAM, which is compressed like a gzip file,
+# comes from a long-read basecaller and names its platform in the header.
 sniff_reads <- function(path, n = 200L) {
-  con <- gzfile(path, "rt")
+  is_bam <- grepl("\\.bam$", path, ignore.case = TRUE)
+  con <- gzfile(path, if (is_bam) "rb" else "rt")
   on.exit(close(con))
+  if (is_bam) {
+    header <- tryCatch(suppressWarnings(readBin(con, "raw", 65536L)), error = function(e) raw(0))
+    return(list(mean_length = Inf, pacbio = length(grepRaw("PL:PACBIO", header, fixed = TRUE)) > 0L))
+  }
   lines <- tryCatch(
     suppressWarnings(readLines(con, n = 4L * n)),
     error = function(e) character(0)
@@ -134,11 +150,13 @@ find_read_sets <- function(dir) {
   for (i in seq_along(paths)) {
     path <- paths[i]
     m <- mate[[i]]
-    is_bam <- grepl("\\.bam$", path, ignore.case = TRUE)
     # Names alone cannot tell "isolate_1.fastq.gz" of a pair from a single
     # Nanopore file, so what the file holds decides.
-    seen <- if (is_bam) list(mean_length = Inf, pacbio = FALSE) else sniff_reads(path)
-    stem <- if (length(m)) m[2] else sub(READ_PATTERN, "", base[i], ignore.case = TRUE)
+    seen <- sniff_reads(path)
+    name <- sub(READ_PATTERN, "", base[i], ignore.case = TRUE)
+    # "_S1" is Illumina's sample number only along with a lane or "_001";
+    # otherwise it belongs to the name (farm_S1, farm_S2).
+    stem <- if (!length(m)) name else if (any(nzchar(m[c(4, 6)]))) m[2] else paste0(m[2], m[3])
     if (is.null(seen)) {
       add(stem, "long", path, sprintf("%s holds no readable reads.", base[i]))
     } else if (seen$mean_length >= LONG_READ_MIN) {
@@ -146,7 +164,7 @@ find_read_sets <- function(dir) {
       name <- if (grepl("^barcode[0-9]+$", barcode, ignore.case = TRUE)) {
         barcode
       } else {
-        sub(LONG_SUFFIX_RE, "", stem, ignore.case = TRUE)
+        sub(LONG_SUFFIX_RE, "", sub(PART_RE, "\\1", name), ignore.case = TRUE)
       }
       add(name, "long", path, if (seen$pacbio) "PacBio reads are not supported." else NA_character_)
     } else if (length(m)) {
@@ -168,6 +186,16 @@ find_read_sets <- function(dir) {
   problem <- vapply(sets, function(s) s$problem, character(1), USE.NAMES = FALSE)
   unpaired <- lengths(out$r1) != lengths(out$r2)
   problem[is.na(problem) & unpaired] <- "R1 and R2 files do not match up."
+  # The same name in several folders: other isolates (barcode01 of two runs) or
+  # the same reads twice (trimmed ones, or a BAM next to its FASTQ).
+  twice <- vapply(sets, function(s) {
+    all <- c(s$r1, s$r2, s$long)
+    length(unique(dirname(s$long))) > 1L || anyDuplicated(sub(READ_PATTERN, "", basename(all), ignore.case = TRUE)) > 0L
+  }, logical(1), USE.NAMES = FALSE)
+  problem[is.na(problem) & as.logical(twice)] <- paste(
+    "Found several times under this name. Pick the folder of one of them,",
+    "or put the files of one isolate into one folder."
+  )
   out$problem <- as.character(problem)
   out$kind <- ifelse(short & long, "hybrid", ifelse(long, "ont", "illumina"))
   out$kind[!is.na(out$problem)] <- NA_character_
@@ -380,10 +408,9 @@ read_manifest <- function(fasta) {
 
 # The manifest as the database keeps it. Databases are shared and read files are
 # often named after patients or samples, so names stay on this computer; the
-# checksums still identify every file. The list of masked positions can be long
-# and is only of use next to the FASTA.
+# checksums still identify every file.
 shareable_manifest <- function(manifest) {
-  manifest[c("isolate", "masked")] <- NULL
+  manifest["isolate"] <- NULL
   manifest$fasta$file <- NULL
   manifest$reads <- lapply(manifest$reads, function(read) read[names(read) != "file"])
   as.character(toJSON(manifest, auto_unbox = TRUE, digits = NA, null = "null"))

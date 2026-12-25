@@ -78,7 +78,7 @@ load_cgmlst_overview <- function(db_path) {
   locus_counts <- if (has_mlst) {
     dbGetQuery(
       con,
-      "SELECT gene, COUNT(DISTINCT seqid) AS alleles, COUNT(*) AS calls
+      "SELECT gene, COUNT(DISTINCT seqid) AS alleles, COUNT(DISTINCT souche) AS calls
          FROM mlst GROUP BY gene"
     )
   } else {
