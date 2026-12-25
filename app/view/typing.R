@@ -1380,7 +1380,7 @@ server <- function(
               TRUE
             },
             error = function(e) {
-              log_typing("Assembly provenance not stored", paste(strain, conditionMessage(e)))
+              log_typing("Assembly provenance not stored", conditionMessage(e))
               FALSE
             }
           )
