@@ -417,7 +417,7 @@ results_columns <- list(
   ),
   list(
     name = "Removed",
-    tip = "Loci dropped for low coverage or a failed coding-sequence test."
+    tip = "Loci dropped for low coverage, a failed coding-sequence test or unknown bases (N)."
   ),
   list(
     name = "Completeness",

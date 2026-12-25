@@ -200,7 +200,7 @@ A first version replaced a base with N where the two strands of the Nanopore rea
 | *E. coli* | 94 | 18 |
 | *M. tuberculosis* | 6 | 0 |
 
-In *K. pneumoniae* and *E. coli*, Flye was right in 451 of the 478 disputed places that could be judged, and no rule on the strand counts told the rest apart. pyMLST in addition stores a gene containing N as a new allele, so every typed gene with a masked base became a false difference.
+In *K. pneumoniae* and *E. coli*, Flye was right in 451 of the 478 disputed places that could be judged, and no rule on the strand counts told the rest apart. pyMLST in addition stores a gene containing N as a new allele, so every typed gene with a masked base became a false difference. (Typing has since been changed to leave such genes out, whatever the genome's origin. Masking would now cost genes instead of adding false differences.)
 
 ### Small plasmids
 

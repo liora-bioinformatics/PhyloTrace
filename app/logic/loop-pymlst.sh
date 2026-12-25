@@ -65,6 +65,13 @@ process_genome() {
         --coverage "$cov"
     local cg_rc=$?
 
+    # Genes with unknown bases (N) are no alleles. They go before the exit line
+    # below, so the app never sees them.
+    if (( cg_rc == 0 )); then
+        "$CONDA" run -n "$env" python -I "$(dirname "$0")/drop-unknown-bases.py" \
+            "$db" "$strain_name" || cg_rc=1
+    fi
+
     # pyMLST logs DONE before it has finished committing the strain, and a save
     # that fails after that point still leaves the DONE line behind. The exit
     # sentinel is printed only once the process is gone, so it is what tells

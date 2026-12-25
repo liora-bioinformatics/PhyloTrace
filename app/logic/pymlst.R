@@ -544,6 +544,12 @@ parse_typing_log <- function(log_lines, strains, profiles = NULL, cache = NULL) 
       elapsed = times$elapsed,
       cg_done = times$cg_done
     )
+    # pyMLST counted these as added; drop-unknown-bases.py took them out again.
+    unknown <- num(chunk, "Unknown bases: ignored ([0-9]+) gene")
+    if (!is.na(unknown)) {
+      metrics$added <- metrics$added - unknown
+      metrics$removed <- sum(metrics$removed, unknown, na.rm = TRUE)
+    }
 
     cla_st <- strval(chunk, "Classical MLST ST:[ \t]*(\\S+)")
     cla_alleles <- strval(chunk, "Classical MLST alleles:[ \t]*([^\n]+)")

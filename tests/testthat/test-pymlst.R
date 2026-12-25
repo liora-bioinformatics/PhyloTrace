@@ -270,6 +270,54 @@ test_that("a save that fails after DONE is an error, not an added isolate", {
   expect_identical(clean$status, "Added")
 })
 
+test_that("genes with unknown bases count as removed, not as added", {
+  log <- function(...) {
+    pymlst$parse_typing_log(
+      cg_log("[INFO: x] Added 100 new MLST genes to the database", ..., "cgMLST exit: 0", "Done!"),
+      "s1"
+    )
+  }
+  plain <- log()
+  res <- log("Unknown bases: ignored 3 gene(s)")
+  expect_identical(res$status, "Added")
+  expect_identical(res$added, plain$added - 3L)
+  expect_identical(res$removed, sum(plain$removed, 3L, na.rm = TRUE))
+})
+
+test_that("the script drops unknown bases before it reports a strain as saved", {
+  dir <- local_tempdir()
+  genome <- file.path(dir, "g 1.fna")
+  writeLines(c(">c1", "ACGT"), genome)
+  fake_conda <- file.path(dir, "conda")
+  outcome <- function(helper) {
+    writeLines(
+      c(
+        "#!/bin/bash",
+        "[[ \"$4\" == wgMLST ]] && echo DONE",
+        "if [[ \"$4\" == python && \"$6\" == */drop-unknown-bases.py ]]; then",
+        "  echo \"dropping from $7 for $8\"",
+        helper,
+        "fi",
+        "exit 0"
+      ),
+      fake_conda
+    )
+    Sys.chmod(fake_conda, "0755")
+    out <- run(
+      pymlst$bash_exe(),
+      c(SCRIPT, impl$typing_args("x.db", genome, 0.95, 0.9)),
+      wd = dir,
+      env = c("current", CONDA_EXE = fake_conda),
+      error_on_status = FALSE
+    )
+    lines <- strsplit(out$stdout, "\n", fixed = TRUE)[[1]]
+    lines[match("dropping from x.db for g 1", lines) + 0:1]
+  }
+  expect_identical(outcome(""), c("dropping from x.db for g 1", "cgMLST exit: 0"))
+  # Unchecked calls must not pass for good ones.
+  expect_identical(outcome("exit 1"), c("dropping from x.db for g 1", "cgMLST exit: 1"))
+})
+
 test_that("a killed run without an exit line is never called added early", {
   # Killed between DONE and the end of pyMLST's commit: the strain stays
   # "Running", so the stop handler retires it as Stopped, not Added.
