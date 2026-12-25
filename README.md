@@ -46,7 +46,9 @@ always give the same genome.
 | Both | as Nanopore, then corrected with Polypolish and Pypolca |
 
 Nanopore reads need basecalling with a super-accuracy (SUP) model of version 5 or later for cgMLST.
-Plan for at least 50x depth, 12 GB of memory and about 20 GB of free disk space.
+Plan for at least 50x depth. PhyloTrace assembles several isolates at a time where the computer allows,
+one for every 4 processor cores and 7.5 GB of memory (on Windows, of the memory WSL may use). Each needs
+up to 15 GB of free disk space while it runs.
 
 ### Core-Genome Multilocus Sequence Typing (cgMLST and MLST)
 

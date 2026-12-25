@@ -69,6 +69,10 @@ MEMORY_EACH = 6
 # Sites with a second base per 10 kb above which a sample is reported as mixed.
 MAX_MIXED = 1.0
 
+# Percent of the sequence without a place in the assembly above which it is
+# reported. Clean isolates had up to 3.7.
+MAX_UNEXPLAINED = 5
+
 DEFAULT_GENOME_SIZE = 5_000_000
 
 # Dorado / MinKNOW name the basecalling model in FASTQ headers and BAM headers.
@@ -822,6 +826,11 @@ class Isolate:
             self.warnings.append(
                 f"Mixed sample: {self.qc['mixed_sites_per_10kb']:g} sites per 10 kb show two different bases. "
                 "Do not use it for outbreak decisions."
+            )
+        if self.qc.get("unexplained_reads_percent", 0) > MAX_UNEXPLAINED:
+            self.warnings.append(
+                f"{self.qc['unexplained_reads_percent']:g}% of the sequence fits nowhere in the assembly: "
+                "a plasmid may be missing, or the sample holds foreign DNA."
             )
         # Limits taken from Illumina assemblies; a Nanopore one is far above them.
         if self.kind == "illumina" and (

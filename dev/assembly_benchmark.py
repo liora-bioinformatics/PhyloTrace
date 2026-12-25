@@ -14,7 +14,8 @@ The cgMLST schemes are not downloaded, as their providers' terms apply: put a
 PhyloTrace database without isolates at <folder>/schemes/<isolate>.db.
 
 Reads and genomes: Hall et al. 2024, doi:10.7554/eLife.98300 (PRJNA1087001,
-PRJNA1042815), genomes finished with Trycycler and both kinds of reads.
+PRJNA1042815; the Illumina reads of S. aureus are from PRJEB29881), genomes
+finished with Trycycler and both kinds of reads.
 """
 
 import hashlib

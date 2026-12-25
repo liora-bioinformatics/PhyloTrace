@@ -167,6 +167,8 @@ class Parts(unittest.TestCase):
         self.assertEqual(len(self.review("illumina", {"total_length": 6.2e6})), 1)
         self.assertEqual(len(self.review("illumina", {"total_length": 2.8e6, "gc": 32.8, "contigs": 900}, limits=limits)), 3)
         self.assertEqual(self.review("illumina", {}, limits={"size_min": 4e6, "size_max": 6e6}), [], "size only")
+        self.assertEqual(self.review("illumina", {"unexplained_reads_percent": 3.7}), [])
+        self.assertIn("plasmid", self.review("illumina", {"unexplained_reads_percent": 5.1})[0])
 
     def test_review_judges_the_basecalling_model(self):
         name = "dna_r10.4.1_e8.2_400bps_"
