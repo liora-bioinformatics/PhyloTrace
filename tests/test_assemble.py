@@ -303,10 +303,15 @@ class Runs(unittest.TestCase):
         process.communicate()
         os.kill(int(pid_file.read_text()), signal.SIGKILL)
         self.assertEqual(len(os.listdir(self.dir / "tmp")), 1)
-        (self.dir / "tmp" / f"phylotrace-asm-{os.getpid()}-x").mkdir()  # of a run still going
+        # The id of a killed run may belong to another program by now.
+        (self.dir / "tmp" / "phylotrace-asm-1-x").mkdir()
+        going = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "assemble.py"])
+        self.addCleanup(going.wait)
+        self.addCleanup(going.kill)
+        (self.dir / "tmp" / f"phylotrace-asm-{going.pid}-x").mkdir()
         process = self.start(self.illumina())
         process.communicate(timeout=60)
-        self.assertEqual(os.listdir(self.dir / "tmp"), [f"phylotrace-asm-{os.getpid()}-x"])
+        self.assertEqual(os.listdir(self.dir / "tmp"), [f"phylotrace-asm-{going.pid}-x"])
 
     def test_depth_is_refused_warned_about_or_reduced(self):
         self.assertIn("Too few", self.run_job(self.illumina(), genome_size=100_000)["A"]["reason"])

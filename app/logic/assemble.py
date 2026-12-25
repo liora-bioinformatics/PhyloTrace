@@ -185,13 +185,26 @@ def tool_version(tool):
 WORK_PREFIX = "phylotrace-asm-"
 
 
+def is_running(pid):
+    """Whether another run of this script has this process id.
+
+    WSL hands out the same few ids after every start, so the id alone may belong
+    to any program by now - or to this very run.
+    """
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            return pid != os.getpid() and os.path.basename(__file__).encode() in handle.read()
+    except OSError:
+        return False
+
+
 def clear_leftovers():
     """Remove the working files, often several GB, of runs that were killed."""
     if not os.path.isdir("/proc/self"):
         return
     for name in os.listdir(tempfile.gettempdir()):
         found = re.fullmatch(re.escape(WORK_PREFIX) + r"(\d+)-.*", name)
-        if found and not os.path.exists("/proc/" + found.group(1)):
+        if found and not is_running(int(found.group(1))):
             shutil.rmtree(os.path.join(tempfile.gettempdir(), name), ignore_errors=True)
 
 
