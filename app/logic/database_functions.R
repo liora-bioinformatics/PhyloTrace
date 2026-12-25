@@ -139,21 +139,88 @@ load_db_scheme_overview <- function(db_path) {
 #' @export
 scheme_cluster_distance <- function(scheme_overview, fallback = 10L) {
   fallback <- as.integer(fallback)
+  value <- .scheme_distance_row(scheme_overview, SCHEME_DISTANCE_KEY) %||%
+    .scheme_distance_row(scheme_overview, LOCAL_DISTANCE_KEY)
+  value %||% fallback
+}
+
+#' The `scheme_overview` key holding the provider's own cluster distance.
+#' @export
+SCHEME_DISTANCE_KEY <- "Complex Type Distance"
+
+#' The `scheme_overview` key holding a distance this laboratory set itself.
+#'
+#' Kept apart from [SCHEME_DISTANCE_KEY] rather than written over it: a number
+#' somebody here typed and a number the scheme's curators published are not the
+#' same kind of fact, and the interface says which one it is using. A scheme
+#' that has both keeps the published one.
+#' @export
+LOCAL_DISTANCE_KEY <- "Cluster Distance (local)"
+
+# One key of the key/value overview as a positive integer, or NULL.
+.scheme_distance_row <- function(scheme_overview, key) {
   if (is.null(scheme_overview) || !nrow(scheme_overview)) {
-    return(fallback)
+    return(NULL)
   }
   # Written with names c("key", "value"), but the scraped frame arrives
   # positionally named, so go by position in both cases.
-  keys <- trimws(as.character(scheme_overview[[1]]))
-  hit <- which(keys == "Complex Type Distance")
+  hit <- which(trimws(as.character(scheme_overview[[1]])) == key)
   if (!length(hit)) {
-    return(fallback)
+    return(NULL)
   }
   raw <- as.character(scheme_overview[[2]])[[hit[[1]]]]
   # "1,147"-style thousand separators do appear in this table (Locus Count), so
   # strip everything that is not a digit before parsing.
   value <- suppressWarnings(as.integer(gsub("[^0-9]", "", raw %||% "")))
-  if (is.na(value) || value < 1L) fallback else value
+  if (is.na(value) || value < 1L) NULL else value
+}
+
+#' Where a database's cluster distance comes from.
+#'
+#' @param scheme_overview Two-column key/value frame, or NULL.
+#' @return `"published"`, `"local"` or `"none"`.
+#' @export
+cluster_distance_source <- function(scheme_overview) {
+  if (!is.null(.scheme_distance_row(scheme_overview, SCHEME_DISTANCE_KEY))) {
+    return("published")
+  }
+  if (!is.null(.scheme_distance_row(scheme_overview, LOCAL_DISTANCE_KEY))) {
+    return("local")
+  }
+  "none"
+}
+
+#' Set this database's own cluster distance.
+#'
+#' For a scheme whose provider publishes none. Stored in `scheme_overview`, so
+#' every reader of [scheme_cluster_distance()] - the MST's threshold and the
+#' Clusters panel alike - picks it up with no further plumbing.
+#'
+#' @param db_path Character path to the database.
+#' @param value Positive integer allelic distance, or NULL to clear it.
+#' @return `value`, invisibly.
+#' @export
+set_local_cluster_distance <- function(db_path, value) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  if (isFALSE("scheme_overview" %in% dbListTables(con))) {
+    stop("Database does not contain 'scheme_overview' table")
+  }
+  dbExecute(
+    con,
+    "DELETE FROM scheme_overview WHERE key = ?",
+    params = list(LOCAL_DISTANCE_KEY)
+  )
+  if (!is.null(value)) {
+    distance <- as.integer(value)
+    stopifnot(length(distance) == 1L, !is.na(distance), distance >= 1L)
+    dbExecute(
+      con,
+      "INSERT INTO scheme_overview (key, value) VALUES (?, ?)",
+      params = list(LOCAL_DISTANCE_KEY, as.character(distance))
+    )
+  }
+  invisible(value)
 }
 
 #' Load Database Organism / Species

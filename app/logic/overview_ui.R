@@ -157,16 +157,22 @@ count_label <- function(n, noun = "isolate") {
 #' @param body_class Optional extra class of the card body.
 #' @param hint Optional character text shown on hovering a question mark next
 #'   to a character title.
+#' @param grow Whether the card stretches to share the column's height. FALSE
+#'   sizes it to its contents instead, for a card of fixed controls stacked
+#'   above one that has a list to show: stretching both gives the short card
+#'   an empty half and the long one a scrollbar.
 #'
-#' @return A fill item wrapping a full-screen-capable `bslib::card()`.
+#' @return A fill item wrapping a full-screen-capable `bslib::card()`, or a
+#'   plain card when `grow` is FALSE.
 #' @export
-fill_card <- function(header, ..., body_class = NULL, hint = NULL) {
-  as_fill_item(card(
-    fill = TRUE,
-    full_screen = TRUE,
+fill_card <- function(header, ..., body_class = NULL, hint = NULL, grow = TRUE) {
+  out <- card(
+    fill = grow,
+    full_screen = grow,
     if (is.character(header)) card_header(header, hint_icon(header, hint)) else header,
     card_body(class = body_class, ...)
-  ))
+  )
+  if (grow) as_fill_item(out) else out
 }
 
 #' Main/Aside Overview Layout

@@ -103,7 +103,12 @@ CLUSTER_INCOMPLETE <- "Not clustered (incomplete)"
 .LABEL_RE <- "^PT-[0-9]{4,9}$"
 .ANCHOR_RE <- "^[0-9a-f]{16}$"
 .STATUSES <- c("clustered", "unclustered", "excluded")
-.EVENTS <- c("new", "grown", "split", "merged", "retired")
+# `redefined` is the one event that is about the assignment rather than a
+# label, so its row carries the column name instead of a PT- label.
+.EVENTS <- c("new", "grown", "split", "merged", "retired", "redefined")
+.HISTORY_SUBJECT_RE <- paste0(
+  "(", .LABEL_RE, ")|(^", CLUSTER_COL_PREFIX, "t[0-9]{1,9}$)"
+)
 
 #' DDL for the cluster tables.
 #'
@@ -518,6 +523,91 @@ save_clusters <- function(
   invisible(run)
 }
 
+#' What these settings would produce, without writing anything.
+#'
+#' The answer to "what does this knob do" has to be reachable without minting a
+#' name. Every real nomenclature pins its parameters precisely because a name
+#' outlives the session that chose them (EnteroBase freezes a HierCC
+#' designation once assigned; ReporTree's own workflow is to sweep thresholds
+#' first and assign nomenclature afterwards). PhyloTrace lets the parameters
+#' move, so it owes the same separation: explore here, commit with
+#' `save_clusters()`.
+#'
+#' @param db_path Character path to the database.
+#' @param threshold Integer allelic distance.
+#' @param min_completeness Percent of the scheme an isolate must have called.
+#' @param na_policy One of `CLUSTER_NA_POLICIES`.
+#' @return List of `threshold`, `min_completeness`, `na_policy`, `clustered`,
+#'   `excluded`, `unclustered`, `clusters`, `largest`, and `redefines` - the
+#'   sentence a save would log, or NULL when a save would simply update.
+#' @export
+cluster_preview <- function(
+  db_path,
+  threshold,
+  min_completeness = CLUSTER_MIN_COMPLETENESS,
+  na_policy = CLUSTER_NA_POLICY
+) {
+  thr <- as.integer(threshold)
+  gate <- .gate(min_completeness)
+  policy <- .policy(na_policy)
+  scope <- cluster_scope(db_path, NULL, gate)
+  dist <- if (length(scope$eligible) > 1L) {
+    compute_distance(db_path, policy, scope$eligible)
+  } else {
+    NULL
+  }
+  members <- cluster_components(dist, thr)
+  sizes <- lengths(members)
+
+  runs <- cluster_runs(db_path)
+  was <- runs[runs$threshold == thr, , drop = FALSE]
+  list(
+    threshold = thr,
+    min_completeness = gate,
+    na_policy = policy,
+    clustered = sum(sizes),
+    excluded = length(scope$excluded),
+    unclustered = length(scope$eligible) - sum(sizes),
+    clusters = length(members),
+    largest = if (length(sizes)) max(sizes) else 0L,
+    redefines = .definition_change(was, list(
+      min_completeness = gate,
+      na_policy = policy
+    ))
+  )
+}
+
+# What changed between the stored definition and the one being written, as the
+# sentence the history row carries - or NULL when nothing did, which is the
+# ordinary case of re-running the same definition over changed data.
+#
+# The threshold is not compared: it is the assignment's key, so a different
+# threshold is a different column, never a redefinition of this one.
+.definition_change <- function(was, run) {
+  if (is.null(was) || !nrow(was)) {
+    return(NULL)
+  }
+  parts <- character(0)
+  if (!isTRUE(all.equal(was$min_completeness[[1]], run$min_completeness))) {
+    parts <- c(parts, sprintf(
+      "gate %g%% to %g%%",
+      was$min_completeness[[1]],
+      run$min_completeness
+    ))
+  }
+  if (!identical(was$na_policy[[1]], run$na_policy)) {
+    parts <- c(parts, sprintf(
+      "missing %s to %s",
+      was$na_policy[[1]],
+      run$na_policy
+    ))
+  }
+  if (!length(parts)) {
+    return(NULL)
+  }
+  paste(parts, collapse = ", ")
+}
+
 # The whole write, in one transaction: a half-saved assignment would hand the
 # next run a previous state that never existed.
 .write_run <- function(db_path, run, members, anchors, scope, now) {
@@ -546,7 +636,34 @@ save_clusters <- function(
         "SELECT label, serial FROM phylotrace_clusters WHERE threshold = ?",
         params = list(thr)
       ))
+
+      # A different gate or missing-value policy is a different question, not
+      # new data: the partition it produces is not an evolution of the stored
+      # one, so inheriting labels across it would quietly make PT-0001 mean
+      # something else in a report that already cites it. Read the definition
+      # inside the transaction for the same reason the labels are.
+      was <- .clean_runs(dbGetQuery(
+        con,
+        "SELECT * FROM phylotrace_cluster_runs WHERE threshold = ?",
+        params = list(thr)
+      ))
+      change <- .definition_change(was, run)
+      if (!is.null(change)) {
+        previous <- character(0)
+      }
+
+      # Serials carry over even then, so a retired label is never handed to a
+      # second, different cluster.
       named <- assign_cluster_labels(members, anchors, previous, serials)
+      if (!is.null(change)) {
+        named$retired <- unique(unname(setNames(stored$label, NULL)))
+        named$retired <- named$retired[!is.na(named$retired)]
+        # One line, not one per label: the labels did not each do something,
+        # the assignment was replaced.
+        named$events <- .events_frame(list(
+          c("redefined", cluster_column(thr), change)
+        ))
+      }
 
       dbExecute(
         con,
@@ -817,9 +934,12 @@ cluster_table <- function(db_path, threshold, include_retired = FALSE) {
   df$event <- as.character(df$event)
   df$detail <- as.character(df$detail)
   df$at <- as.character(df$at)
-  ok <- grepl(.LABEL_RE, df$label) &
+  # The whitelist stays deliberately narrow - no angle brackets, no entities -
+  # because `key_value_table()` renders with escape = FALSE. `%` and `_` are
+  # here for the redefinition detail ("gate 90% to 85%, missing ignore_na ...").
+  ok <- grepl(.HISTORY_SUBJECT_RE, df$label) &
     df$event %in% .EVENTS &
-    (is.na(df$detail) | grepl("^[A-Za-z0-9 ,.-]{0,200}$", df$detail))
+    (is.na(df$detail) | grepl("^[A-Za-z0-9 ,.%_-]{0,200}$", df$detail))
   df[ok, , drop = FALSE]
 }
 

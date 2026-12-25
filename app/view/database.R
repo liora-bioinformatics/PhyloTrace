@@ -137,6 +137,9 @@ server <- function(
         # type needs), so both need to know when their markup was rebuilt.
         import = list(ui_mounted = ui_mounted, typing_active = typing_active),
         export = list(ui_mounted = ui_mounted, store = store),
+        # The Clusters panel seeds its distance control from the scheme when a
+        # database opens, which is before these panels are in the page.
+        cgmlst_overview = list(ui_mounted = ui_mounted),
         mlst_overview = list(show_setup = show_scheme_setup),
         list()
       )

@@ -7387,6 +7387,38 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
+// Clusters panel (database_cgmlst.R).
+//
+// The summary card sits in the wide main column, not the 400px aside the
+// other stat grids live in, so its tiles flow across the width instead of
+// stacking two-up.
+.cluster-summary .overview-stats {
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    margin-bottom: 0.9rem;
+}
+
+.cluster-note {
+    line-height: 1.35;
+}
+
+// The note under a control explains that control, so it sits against it
+// rather than a field's width away from it.
+.cluster-settings .cluster-note {
+    margin-top: -0.5rem;
+    margin-bottom: 0.9rem;
+}
+
+.cluster-settings .shiny-input-container {
+    margin-bottom: 0.9rem;
+    width: 100%;
+}
+
+.cluster-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
 .overview-section {
     margin-bottom: 0.9rem;
 

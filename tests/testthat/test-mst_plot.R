@@ -413,6 +413,25 @@ test_that("a scheme that does not publish a distance keeps the fallback", {
   )
 })
 
+test_that("a locally set distance fills in where the scheme publishes none", {
+  local <- data.frame(
+    key = c("Name", "Cluster Distance (local)"),
+    value = c("L. pneumophila cgMLST", "7"),
+    stringsAsFactors = FALSE
+  )
+  expect_identical(database_functions$scheme_cluster_distance(local), 7L)
+  expect_identical(database_functions$cluster_distance_source(local), "local")
+
+  # The provider's own number wins: a value somebody here typed must never
+  # quietly displace the one the scheme's curators published.
+  both <- rbind(local, data.frame(
+    key = "Complex Type Distance", value = "12", stringsAsFactors = FALSE
+  ))
+  expect_identical(database_functions$scheme_cluster_distance(both), 12L)
+  expect_identical(database_functions$cluster_distance_source(both), "published")
+  expect_identical(database_functions$cluster_distance_source(NULL), "none")
+})
+
 test_that("clusters are the single-linkage components at the threshold", {
   ids <- c("a", "b", "c", "d", "e")
   from <- c("a", "b", "c", "d")

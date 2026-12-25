@@ -171,7 +171,12 @@ threshold belong next to every name.
 - `app/logic/clusters.R` — the whole feature: components, anchors, label
   inheritance, the four tables, the appender and the caption.
 - Database > cgMLST Overview > **Clusters** writes an assignment; it is the
-  only place that does.
+  only place that does. **Preview** there answers "what would these settings
+  give" without writing; **Save clusters** commits.
+- The distance defaults to the scheme's published Complex Type Distance. A
+  scheme that publishes none (most *Legionella* schemes, for one) can be given
+  one in that panel; it is stored in `scheme_overview` under its own key, so
+  the published value is never written over, and the MST picks it up too.
 - The result is an ordinary variable, `cluster_t10` and friends, grouped under
   *Clustering*: it colours a tree, a map or an epi curve, groups a dashboard,
   shows read-only in Browse Entries and reaches a report, through the same
@@ -195,14 +200,62 @@ threshold belong next to every name.
   labels of its own, which is the honest outcome — a label is local by
   definition.
 
+## Exploring is not naming
+
+A parameter is something you try. A name is something you publish. The first
+version of this panel conflated them: the only way to see what a gate or a
+missing-value policy did was to save, and saving minted, split, merged and
+retired labels. Flipping the policy on a 299-isolate *Legionella* set to see
+what happened produced twenty-seven history entries, of which exactly zero
+described anything that happened to the data.
+
+Every established nomenclature draws the line in the same place:
+
+- **EnteroBase HierCC** freezes a designation once assigned; it changes only
+  for "a major modification of the HierCC algorithm". New genomes attach to a
+  pre-computed tree without disturbing existing assignments.
+- **Ridom SeqSphere** fixes a Complex Type's founder once, and the scheme's
+  own distance and 90 % good-target rule come from the task template, not from
+  the person looking at the data.
+- **ReporTree**'s documented workflow is to sweep thresholds first, find the
+  *stability regions* where cluster composition stops moving, and assign
+  nomenclature only inside one. Its nomenclature output then logs composition
+  changes between runs — changes in the data, with the parameters held still.
+
+So PhyloTrace separates the two. The panel **previews** at any settings and
+writes nothing; **Save** commits. And because the threshold, the gate and the
+missing-value policy together *are* the cluster definition, changing any of
+them is a redefinition, not an evolution:
+
+- Labels are not inherited across it. `PT-0001` under `ignore_na` and
+  `PT-0001` under `category` would be two different clusters wearing one name,
+  and a report citing the first has no way to know.
+- Serials are never reused. The old labels are retired and kept — a label in
+  last month's report still resolves — and the new clusters are numbered on
+  from the highest ever issued at that distance.
+- It is logged as **one** `redefined` row naming what changed
+  (`gate 90% to 80%`), not as a storm of splits and merges, because nothing
+  split and nothing merged.
+- Because it retires labels that may already be cited, it is the one action in
+  the panel that asks before it proceeds.
+
+Re-running the *same* definition over changed isolates is the ordinary case
+and behaves as before: labels inherit, and the history records what the data
+actually did.
+
 ## Sources
 
+- Complex Type Distance: a CT is the set of profiles within the scheme's
+  published allelic distance of a static CT founder, and SeqSphere's own
+  single-linkage clustering defaults to that same per-scheme number —
+  ridom.de/seqsphere/ug/v75/Local_Single_Linkage_Clustering_IDs.html
 - Single linkage / cut equivalence; PulseNet International on why hierarchical
   nomenclature is inherently unstable — doi:10.2807/1560-7917.ES.2017.22.23.30544
 - LIN codes — doi:10.1093/molbev/msac135, doi:10.1371/journal.pbio.3003781
 - HierCC / pHierCC — doi:10.1093/bioinformatics/btab234, doi:10.1101/gr.251678.119
 - chewieSnake, hashed alleles without a nomenclature server —
   doi:10.3389/fmicb.2021.649517
-- ReporTree, nomenclature carried across runs — doi:10.1186/s13073-023-01196-1
+- ReporTree, nomenclature carried across runs, and stability regions chosen
+  before a nomenclature is assigned — doi:10.1186/s13073-023-01196-1
 - PHAC Genomic Address Service — github.com/phac-nml/genomic_address_service
 - Cross-pipeline cluster agreement (BeONE) — doi:10.1038/s41467-025-59246-8

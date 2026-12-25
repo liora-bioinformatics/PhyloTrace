@@ -34,6 +34,7 @@ box::use(
       cluster_column,
       cluster_components,
       cluster_history,
+      cluster_preview,
       cluster_run_caption,
       cluster_runs,
       cluster_scope,
@@ -468,4 +469,78 @@ test_that("staleness is judged against the gate the run was saved under", {
   # be in scope - not the default, which would drop E and read as a change.
   save_clusters(db, 5, min_completeness = 80)
   expect_false(cluster_stale(db, 5))
+})
+
+test_that("changing the policy redefines rather than evolving the labels", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+  first <- cluster_table(db, 5)$label
+  expect_identical(first, "PT-0001")
+
+  # Same threshold, different definition. The old label must not carry over,
+  # must not be reused, and must leave one line in the history - not a split
+  # or a merge, which would claim the data moved.
+  save_clusters(db, 5, na_policy = "category")
+  log <- cluster_history(db, 5)
+  redefined <- log[log$event == "redefined", , drop = FALSE]
+
+  expect_equal(nrow(redefined), 1L)
+  expect_identical(redefined$label, cluster_column(5))
+  expect_true(grepl("missing ignore_na to category", redefined$detail))
+  expect_false(any(log$event %in% c("split", "merged")))
+
+  live <- cluster_table(db, 5)
+  expect_false(any(live$label %in% first))
+  serial <- function(x) as.integer(sub("^PT-", "", x))
+  expect_true(all(serial(live$label) > max(serial(first))))
+
+  # Retired, not deleted: a report citing PT-0001 still resolves.
+  all_labels <- cluster_table(db, 5, include_retired = TRUE)
+  expect_true("PT-0001" %in% all_labels$label)
+  expect_false(is.na(all_labels$retired[all_labels$label == "PT-0001"]))
+})
+
+test_that("re-running the same definition still inherits labels", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+  save_clusters(db, 5)
+  log <- cluster_history(db, 5)
+
+  expect_false(any(log$event == "redefined"))
+  expect_identical(cluster_table(db, 5)$label, "PT-0001")
+})
+
+test_that("a gate change redefines and names the gate in the one history line", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+  save_clusters(db, 5, min_completeness = 80)
+  redefined <- cluster_history(db, 5)
+  redefined <- redefined[redefined$event == "redefined", , drop = FALSE]
+
+  expect_equal(nrow(redefined), 1L)
+  expect_true(grepl("gate 90% to 80%", redefined$detail, fixed = TRUE))
+})
+
+test_that("a preview reports the assignment and writes nothing", {
+  db <- fixture_db()
+  seen <- cluster_preview(db, 5)
+
+  expect_equal(seen$clusters, 1L)
+  expect_equal(seen$clustered, 3L)
+  expect_equal(seen$unclustered, 1L)
+  expect_equal(seen$excluded, 1L)
+  expect_equal(seen$largest, 3L)
+  expect_null(seen$redefines)
+  # The point of the whole thing: no run, no label, no history.
+  expect_equal(nrow(cluster_runs(db)), 0L)
+  expect_equal(nrow(cluster_history(db, 5)), 0L)
+
+  save_clusters(db, 5)
+  expect_null(cluster_preview(db, 5)$redefines)
+  expect_true(grepl(
+    "missing ignore_na to omit",
+    cluster_preview(db, 5, na_policy = "omit")$redefines
+  ))
+  # Still nothing written by asking.
+  expect_equal(nrow(cluster_history(db, 5)), 1L)
 })
