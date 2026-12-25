@@ -7,7 +7,7 @@
 
 box::use(
   DBI[dbDisconnect, dbExecute],
-  jsonlite[fromJSON, toJSON],
+  jsonlite[fromJSON, parse_json, toJSON],
   openssl[sha256],
   processx[process],
   utils[read.csv],
@@ -346,7 +346,7 @@ parse_assembly_log <- function(lines, isolates) {
   events <- substring(lines[startsWith(lines, marker)], nchar(marker) + 1L)
   for (event in events) {
     # The last line can be half written while the run is going.
-    e <- tryCatch(fromJSON(event), error = function(err) NULL)
+    e <- tryCatch(parse_json(event, simplifyVector = TRUE), error = function(err) NULL)
     i <- match(e$isolate, isolates)
     if (is.null(e) || !length(i) || is.na(i)) {
       next
@@ -462,6 +462,6 @@ store_assembly_provenance <- function(db_path, isolate, fasta) {
     ),
     params = unname(row)
   )
-  log_event("DB", "assembly_provenance", sprintf("isolate=%s | stored", isolate))
+  log_event("DB", "assembly_provenance", "stored")
   invisible(TRUE)
 }

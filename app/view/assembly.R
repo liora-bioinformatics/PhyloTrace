@@ -222,14 +222,15 @@ server <- function(
       }
       found <- tryCatch(find_read_sets(dir), error = function(e) e)
       if (inherits(found, "error") || !nrow(found)) {
-        log_run("No reads found", dir)
+        log_run("No reads found", paste0(dir, "/"))
         showNotification(
           "No sequencing reads (.fastq, .fastq.gz or .bam) were found in this folder.",
           type = "warning"
         )
         return()
       }
-      log_run("Reads found", sprintf("%d isolate(s) | %s", nrow(found), dir))
+      # The slash tells an issue report that the last part is a folder.
+      log_run("Reads found", sprintf("%d isolate(s) | %s/", nrow(found), dir))
       sets(found)
       isolate_names(found$isolate)
       chosen_out(file.path(dir, "assemblies"))
