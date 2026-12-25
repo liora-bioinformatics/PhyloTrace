@@ -30,7 +30,8 @@ FIXED_FIELD_TYPES <- c(
 #' @export
 PREFIX_FIELD_TYPES <- c(
   mlst_ = "category",
-  amr_ = "category"
+  amr_ = "category",
+  cluster_ = "category"
 )
 
 #' Human-readable labels for variable type slugs.

@@ -1,0 +1,388 @@
+# Stored cgMLST clusters.
+#
+# The load-bearing claims: the partition is exact single linkage and nests with
+# the threshold; the anchor is a function of the members and nothing else; a
+# label survives growth and a merge; the completeness gate is part of the
+# cluster definition, not a display filter; and a database written elsewhere
+# cannot put anything into a column.
+
+box::use(
+  testthat[
+    expect_equal,
+    expect_false,
+    expect_identical,
+    expect_length,
+    expect_named,
+    expect_null,
+    expect_setequal,
+    expect_true,
+    test_that,
+  ],
+  withr[local_tempdir],
+)
+box::use(
+  app /
+    logic /
+    clusters[
+      CLUSTER_INCOMPLETE,
+      CLUSTER_MIN_COMPLETENESS,
+      CLUSTER_UNCLUSTERED,
+      append_cluster,
+      assign_cluster_labels,
+      cluster_anchor,
+      cluster_column,
+      cluster_components,
+      cluster_history,
+      cluster_run_caption,
+      cluster_runs,
+      cluster_scope,
+      cluster_stale,
+      cluster_table,
+      load_clusters,
+      save_clusters,
+    ],
+  app / logic / mst_plot[mst_clusters],
+  app / logic / phylo[compute_distance, mst_from_distance],
+)
+
+LOCI <- sprintf("g%02d", 1:20)
+
+# A 20-locus scheme. A-B-C is a chain one allele at a time; D sits ten alleles
+# away; E is deliberately both a bridge between them and too incomplete to be
+# allowed to act as one.
+fixture_alleles <- function() {
+  base <- setNames(vapply(LOCI, function(g) seqv(paste0("R", g)), character(1)), LOCI)
+  a <- base
+  a[["g01"]] <- seqv("A1")
+  b <- a
+  b[["g02"]] <- seqv("B2")
+  cc <- b
+  cc[["g03"]] <- seqv("C3")
+  d <- base
+  for (g in sprintf("g%02d", 10:19)) {
+    d[[g]] <- seqv(paste0("D", g))
+  }
+  e <- a
+  for (g in sprintf("g%02d", 10:14)) {
+    e[[g]] <- d[[g]]
+  }
+  e <- e[setdiff(LOCI, c("g18", "g19", "g20"))]
+
+  list(ref = base, A = a, B = b, C = cc, D = d, E = e)
+}
+
+fixture_db <- function(env = parent.frame()) {
+  db <- file.path(local_tempdir(.local_envir = env), "clusters.db")
+  alleles <- fixture_alleles()
+  build_db(db, alleles, metadata = meta_df(c("A", "B", "C", "D", "E")))
+  db
+}
+
+test_that("components are exact single linkage and drop singletons", {
+  db <- fixture_db()
+  dist <- compute_distance(db, "ignore_na", c("A", "B", "C", "D"))
+
+  # A-B = 1, B-C = 1, A-C = 2: a chain joins at 1 even though its ends are 2
+  # apart. That is the whole point of single linkage.
+  expect_equal(dist["A", "B"], 1L)
+  expect_equal(dist["A", "C"], 2L)
+
+  at1 <- cluster_components(dist, 1)
+  expect_length(at1, 1L)
+  expect_setequal(at1[[1]], c("A", "B", "C"))
+
+  # D never joins anything, so it is no cluster at all rather than a cluster
+  # of one.
+  expect_false("D" %in% unlist(cluster_components(dist, 2)))
+  expect_length(cluster_components(dist, 0), 0L)
+})
+
+test_that("the partition nests as the threshold grows", {
+  db <- fixture_db()
+  dist <- compute_distance(db, "ignore_na", c("A", "B", "C", "D"))
+
+  for (t in 0:12) {
+    fine <- cluster_components(dist, t)
+    coarse <- cluster_components(dist, t + 1)
+    for (cl in fine) {
+      # Every finer cluster lies inside exactly one coarser one. Single linkage
+      # guarantees it; the test is here to catch a later swap to another
+      # linkage, which would not.
+      inside <- vapply(coarse, function(k) all(cl %in% k), logical(1))
+      expect_equal(sum(inside), 1L)
+    }
+  }
+})
+
+test_that("components agree with the MST tab's own clustering", {
+  db <- fixture_db()
+  dist <- compute_distance(db, "ignore_na", c("A", "B", "C", "D"))
+  graph <- mst_from_distance(dist)
+  ids <- igraph::V(graph)$name
+  edges <- igraph::as_edgelist(graph)
+
+  for (t in c(1, 2, 5, 11)) {
+    mine <- lapply(cluster_components(dist, t), sort)
+    theirs <- mst_clusters(
+      ids,
+      edges[, 1],
+      edges[, 2],
+      igraph::E(graph)$weight,
+      t
+    )
+    by_cluster <- split(ids, theirs$node)
+    # The MST collapses identical profiles into one node whose id joins the
+    # names with a newline, so compare the isolate sets, not the node sets.
+    theirs <- lapply(unname(by_cluster), function(ids) {
+      sort(unlist(strsplit(ids, "\n", fixed = TRUE)))
+    })
+    expect_setequal(
+      vapply(mine, paste, character(1), collapse = "|"),
+      vapply(theirs, paste, character(1), collapse = "|")
+    )
+  }
+})
+
+test_that("the anchor is the smallest member hash and nothing else", {
+  keys <- c(
+    A = paste(rep("b", 64), collapse = ""),
+    B = paste(rep("a", 64), collapse = ""),
+    C = paste(rep("c", 64), collapse = "")
+  )
+  expect_identical(cluster_anchor(c("A", "B", "C"), keys), strrep("a", 16))
+  # Order of the member vector cannot matter, or two laboratories listing the
+  # same isolates differently would print different anchors.
+  expect_identical(
+    cluster_anchor(c("C", "A", "B"), keys),
+    cluster_anchor(c("A", "B", "C"), keys)
+  )
+  expect_identical(cluster_anchor(c("X", "Y"), keys), NA_character_)
+})
+
+test_that("a cluster that only grows keeps its label", {
+  previous <- c(A = "PT-0001", B = "PT-0001")
+  out <- assign_cluster_labels(
+    list(c("A", "B", "Z")),
+    "aaaaaaaaaaaaaaaa",
+    previous,
+    c("PT-0001" = 1L)
+  )
+  expect_identical(out$labels, "PT-0001")
+  expect_equal(nrow(out$events), 0L)
+  expect_length(out$retired, 0L)
+})
+
+test_that("a merge keeps the oldest label and retires the rest", {
+  previous <- c(A = "PT-0001", B = "PT-0001", X = "PT-0004", Y = "PT-0004")
+  out <- assign_cluster_labels(
+    list(c("A", "B", "X", "Y")),
+    "aaaaaaaaaaaaaaaa",
+    previous,
+    c("PT-0001" = 1L, "PT-0004" = 4L)
+  )
+  expect_identical(out$labels, "PT-0001")
+  expect_identical(out$retired, "PT-0004")
+  # The absorbing cluster records the merge; the absorbed label records that it
+  # stopped being used, so neither half of the story is only implied.
+  expect_identical(out$events$event, c("merged", "retired"))
+  expect_true(grepl("PT-0004", out$events$detail[[1]]))
+})
+
+test_that("a split keeps the label on the larger part and mints the other", {
+  previous <- c(A = "PT-0002", B = "PT-0002", C = "PT-0002", D = "PT-0002")
+  out <- assign_cluster_labels(
+    list(c("A", "B", "C"), c("D", "E")),
+    c("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"),
+    previous,
+    c("PT-0002" = 2L)
+  )
+  expect_identical(out$labels[[1]], "PT-0002")
+  # The serial continues past every label ever issued here, so a number is
+  # never handed to a second, different cluster.
+  expect_identical(out$labels[[2]], "PT-0003")
+  expect_identical(out$events$event, "split")
+})
+
+test_that("a first run numbers from one and reports every cluster as new", {
+  out <- assign_cluster_labels(
+    list(c("A", "B"), c("C", "D")),
+    c("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
+  )
+  expect_identical(out$labels, c("PT-0001", "PT-0002"))
+  expect_identical(out$events$event, c("new", "new"))
+})
+
+test_that("an isolate below the gate is left out and cannot bridge clusters", {
+  db <- fixture_db()
+  scope <- cluster_scope(db)
+
+  # E has 17 of 20 loci: 85 percent, under the gate.
+  expect_true(CLUSTER_MIN_COMPLETENESS > 85)
+  expect_setequal(scope$eligible, c("A", "B", "C", "D"))
+  expect_identical(scope$excluded, "E")
+
+  # With E in, everything is one cluster at 5; the gate is what keeps D apart.
+  with_e <- compute_distance(db, "ignore_na", c("A", "B", "C", "D", "E"))
+  expect_true(with_e["A", "E"] <= 5 && with_e["D", "E"] <= 5)
+  expect_length(cluster_components(with_e, 5), 1L)
+
+  save_clusters(db, 5)
+  wide <- load_clusters(db)
+  col <- cluster_column(5)
+  expect_identical(wide[[col]][wide$isolate == "E"], CLUSTER_INCOMPLETE)
+  expect_identical(wide[[col]][wide$isolate == "D"], CLUSTER_UNCLUSTERED)
+  expect_identical(
+    unique(wide[[col]][wide$isolate %in% c("A", "B", "C")]),
+    "PT-0001"
+  )
+})
+
+test_that("the column tells apart no cluster, too incomplete and not seen", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+  meta <- data.frame(
+    isolate = c("A", "D", "E", "NEVER"),
+    stringsAsFactors = FALSE
+  )
+  out <- append_cluster(meta, db)
+  col <- cluster_column(5)
+
+  expect_identical(attr(out, "cluster_cols"), col)
+  expect_identical(
+    out[[col]],
+    c("PT-0001", CLUSTER_UNCLUSTERED, CLUSTER_INCOMPLETE, NA_character_)
+  )
+})
+
+test_that("a saved run records its provenance and the caption states it", {
+  db <- fixture_db()
+  run <- save_clusters(db, 5)
+  stored <- cluster_runs(db)
+
+  expect_equal(nrow(stored), 1L)
+  expect_identical(stored$na_policy, "ignore_na")
+  expect_equal(stored$min_completeness, as.numeric(CLUSTER_MIN_COMPLETENESS))
+  expect_equal(stored$isolates, 4L)
+  expect_equal(stored$excluded, 1L)
+  expect_equal(stored$clusters, 1L)
+
+  caption <- cluster_run_caption(stored)
+  expect_true(grepl("Single linkage", caption))
+  expect_true(grepl("triage trigger", caption))
+  # The disavowal is the part a reader most needs and the part most easily
+  # dropped in an edit.
+  expect_true(grepl("not a cgMLST.org complex type", caption, fixed = TRUE))
+
+  tbl <- cluster_table(db, 5)
+  expect_equal(nrow(tbl), 1L)
+  expect_identical(tbl$label, "PT-0001")
+  expect_true(grepl("^[0-9a-f]{16}$", tbl$anchor))
+})
+
+test_that("re-saving after a merge keeps the older label and logs it", {
+  db <- fixture_db()
+  # At 1 allele A-B-C is one cluster and D is alone; at 11 they are together.
+  save_clusters(db, 11)
+  first <- load_clusters(db)[[cluster_column(11)]]
+  expect_true(all(c("PT-0001") %in% first))
+
+  save_clusters(db, 11)
+  again <- load_clusters(db)[[cluster_column(11)]]
+  expect_identical(first, again)
+  # A second identical run must not invent anything to write.
+  expect_equal(nrow(cluster_history(db, 11)), 1L)
+})
+
+test_that("staleness is reported, never repaired behind the user", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+  expect_false(cluster_stale(db, 5))
+  expect_true(is.na(cluster_stale(db, 7)))
+})
+
+test_that("a database with nothing stored yields no columns", {
+  db <- fixture_db()
+  expect_null(load_clusters(db))
+  meta <- data.frame(isolate = c("A", "B"), stringsAsFactors = FALSE)
+  out <- append_cluster(meta, db)
+  expect_named(out, "isolate")
+  expect_identical(attr(out, "cluster_cols"), character(0))
+})
+
+test_that("rows another laboratory's file could carry are dropped on read", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(
+    con,
+    "INSERT INTO phylotrace_cluster_members (threshold, isolate, label, status)
+     VALUES (5, 'EVIL', '<img src=x onerror=alert(1)>', 'clustered'),
+            (5, 'ODD', 'PT-0001', 'something else')"
+  )
+  DBI::dbDisconnect(con)
+
+  wide <- load_clusters(db)
+  expect_false("EVIL" %in% wide$isolate)
+  expect_false("ODD" %in% wide$isolate)
+})
+
+test_that("the next serial clears every label ever issued, not just the live ones", {
+  # A run whose serial index has been lost (an older database, a hand-edited
+  # file) still must not hand PT-0007's number to a second, different cluster.
+  out <- assign_cluster_labels(
+    list(c("A", "B"), c("C", "D")),
+    c("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"),
+    c(A = "PT-0007", B = "PT-0007")
+  )
+  expect_identical(out$labels, c("PT-0007", "PT-0008"))
+})
+
+test_that("a run that leaves nothing clustered still retires the old labels", {
+  out <- assign_cluster_labels(
+    list(),
+    character(0),
+    c(A = "PT-0001", B = "PT-0001"),
+    c("PT-0001" = 1L)
+  )
+  expect_length(out$labels, 0L)
+  expect_identical(out$retired, "PT-0001")
+  expect_identical(out$events$event, "retired")
+})
+
+test_that("a cluster that loses a label contest falls back to its next-oldest", {
+  # Both halves descend from PT-0001; the half that keeps most of its members
+  # keeps the name, and the other falls back to the older of the labels it
+  # still carries rather than being minted a new one.
+  previous <- c(
+    A = "PT-0001", B = "PT-0001", C = "PT-0001",
+    X = "PT-0001", Y = "PT-0005", Z = "PT-0005"
+  )
+  out <- assign_cluster_labels(
+    list(c("A", "B", "C"), c("X", "Y", "Z")),
+    c("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"),
+    previous,
+    c("PT-0001" = 1L, "PT-0005" = 5L)
+  )
+  expect_identical(out$labels, c("PT-0001", "PT-0005"))
+  expect_length(out$retired, 0L)
+})
+
+test_that("a history row another laboratory's file could carry is dropped on read", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(
+    con,
+    "INSERT INTO phylotrace_cluster_history (threshold, at, event, label, detail)
+     VALUES (5, '2026-01-01', 'new', 'PT-0001',
+             '<img src=x onerror=alert(1)>'),
+            (5, '2026-01-01', '<b>bad</b>', 'PT-0001', 'absorbed PT-0002')"
+  )
+  DBI::dbDisconnect(con)
+
+  log <- cluster_history(db, 5)
+  expect_false(any(grepl("<", log$detail, fixed = TRUE)))
+  expect_false(any(grepl("<", log$event, fixed = TRUE)))
+})

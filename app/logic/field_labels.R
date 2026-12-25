@@ -39,6 +39,12 @@ AMR_COL_PREFIX <- "amr_"
 #' @export
 CUSTOM_COL_PREFIX <- "custom_"
 
+#' Prefix for the stored cgMLST cluster columns (`cluster_t10`).
+#'
+#' One column per saved threshold; see app/logic/clusters.R.
+#' @export
+CLUSTER_COL_PREFIX <- "cluster_"
+
 #' Convert Underscore Field Names to Title Case
 #'
 #' @param x Character string representing a raw column name.
@@ -78,6 +84,14 @@ field_label <- function(f) {
     return(substring(f, nchar(AMR_COL_PREFIX) + 1L))
   }
   # Format custom user variables via standard prettify logic
+  # `cluster_t10` -> "Cluster <= 10": the threshold is the whole name, and the
+  # label has to carry it, because two thresholds are two different questions.
+  if (startsWith(f, CLUSTER_COL_PREFIX)) {
+    return(paste0(
+      "Cluster \u2264 ",
+      sub("^t", "", substring(f, nchar(CLUSTER_COL_PREFIX) + 1L))
+    ))
+  }
   if (startsWith(f, CUSTOM_COL_PREFIX)) {
     return(prettify_field(substring(f, nchar(CUSTOM_COL_PREFIX) + 1L)))
   }
@@ -113,7 +127,8 @@ GROUP_ORDER <- c(
   "Sample metadata",
   "Classical MLST",
   "AMR screening",
-  "Custom variables"
+  "Custom variables",
+  "Clustering"
 )
 
 #' Prefix marking a gene-level AMR column (`amr_g1`, `amr_g2`, ...).
@@ -285,6 +300,10 @@ group_of <- function(
   out[member(mlst_cols, MLST_COL_PREFIX)] <- GROUP_ORDER[[2]]
   out[member(amr_cols, AMR_COL_PREFIX)] <- GROUP_ORDER[[3]]
   out[member(custom_cols, CUSTOM_COL_PREFIX)] <- GROUP_ORDER[[4]]
+  # Stored clusters are never passed as an explicit set: the prefix is theirs
+  # alone, and `validate_custom_name()` keeps a custom variable off it.
+  out[startsWith(fields, CLUSTER_COL_PREFIX) & !(fields %in% claimed)] <-
+    GROUP_ORDER[[5]]
   out
 }
 
@@ -329,8 +348,9 @@ grouped_field_choices <- function(
   mlst_cols <- in_group(GROUP_ORDER[[2]])
   amr_cols <- in_group(GROUP_ORDER[[3]])
   custom_cols <- in_group(GROUP_ORDER[[4]])
+  cluster_cols <- in_group(GROUP_ORDER[[5]])
   base_cols <- in_group(GROUP_ORDER[[1]])
-  grouped <- c(mlst_cols, amr_cols, custom_cols)
+  grouped <- c(mlst_cols, amr_cols, custom_cols, cluster_cols)
   base_choices <- stats::setNames(base_cols, field_labels_for(base_cols))
 
   # Return flat named vector when no special grouped columns are present
@@ -356,6 +376,12 @@ grouped_field_choices <- function(
     out[[GROUP_ORDER[[4]]]] <- stats::setNames(
       custom_cols,
       field_labels_for(custom_cols)
+    )
+  }
+  if (length(cluster_cols)) {
+    out[[GROUP_ORDER[[5]]]] <- stats::setNames(
+      cluster_cols,
+      field_labels_for(cluster_cols)
     )
   }
   out

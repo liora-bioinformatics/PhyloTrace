@@ -27,6 +27,9 @@ box::use(
 #'   \item{analyses}{Saved Analyses and plots.}
 #'   \item{schema}{Scheme-level tables - `scheme_overview`, `targets`,
 #'     `mlst_type`, `sequences`. Only a merge, a restore or typing moves these.}
+#'   \item{clusters}{Stored cgMLST cluster assignments and their labels. Its
+#'     own domain because a saved run changes a displayed variable without
+#'     touching the isolate pool or any metadata value.}
 #' }
 #'
 #' @export
@@ -37,7 +40,8 @@ DOMAINS <- c(
   "amr",
   "staged",
   "analyses",
-  "schema"
+  "schema",
+  "clusters"
 )
 
 # Rejects a domain that is not in DOMAINS. A mistyped domain would otherwise

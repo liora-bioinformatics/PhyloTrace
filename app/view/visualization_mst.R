@@ -48,7 +48,9 @@ box::use(
   rlang[`%||%`],
 )
 box::use(
-  app / logic / database_functions[load_db_scheme_overview],
+  app /
+    logic /
+    database_functions[load_db_scheme_overview, scheme_cluster_distance],
   app / logic / date_bins[bin_date_values],
   app / logic / db_events,
   app / logic / dist_cache[new_dist_cache],
@@ -82,7 +84,6 @@ box::use(
       build_mst_visnetwork,
       mst_fit_drawing,
       mst_frames,
-      mst_threshold_default,
       save_mst_html,
     ],
   app / logic / phylo[distance_summary, mst_from_distance],
@@ -155,7 +156,7 @@ FITTED_DEFAULTS <- list(
 )
 
 # The placeholder threshold, used only until a database says otherwise
-# (mst_plot$mst_threshold_default reads the scheme's own complex-type distance).
+# (database_functions$scheme_cluster_distance reads the scheme's own distance).
 THRESHOLD_PLACEHOLDER <- 10L
 
 # Everything the render reads through a mirror: the fitted controls above, the
@@ -726,7 +727,12 @@ server <- function(
       row <- prof[1, , drop = FALSE]
       row[] <- lapply(row, function(x) x[NA_integer_])
       row$field <- MST_CLUSTER_FIELD
-      row$label <- "Cluster"
+      # Named for what it is. The stored clusters are a variable of their own
+      # ("Cluster <= 10", group "Clustering"), computed over the whole database
+      # and carrying a label that survives a recompute; this one follows the
+      # slider over whatever the plot is showing. Two different answers must
+      # not wear one name in the same picker.
+      row$label <- "Cluster (this plot)"
       row$group <- "Clustering"
       row$subgroup <- ""
       row$role <- ""
@@ -735,7 +741,10 @@ server <- function(
       # Its own sub-text: how many clusters there turn out to be is not known
       # until the frames are built, so the usual "N values" would be a guess.
       row$description <- sprintf(
-        "At \u2264 %s alleles \u00b7 unclustered nodes in grey",
+        paste(
+          "At \u2264 %s alleles \u00b7 unclustered nodes in grey \u00b7",
+          "numbered by size, not stored"
+        ),
         threshold %||% "?"
       )
       # The only thing this number decides is a qualitative palette rather than
@@ -860,7 +869,7 @@ server <- function(
       if (is.null(overview) || !nrow(overview)) {
         return(NULL)
       }
-      value <- mst_threshold_default(overview, fallback = NA_integer_)
+      value <- scheme_cluster_distance(overview, fallback = NA_integer_)
       if (is.na(value)) NULL else value
     })
 

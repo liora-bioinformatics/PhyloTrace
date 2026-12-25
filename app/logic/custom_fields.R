@@ -23,7 +23,13 @@ box::use(
   app / logic / database_functions[metadata_columns],
   app /
     logic /
-    field_labels[AMR_COL_PREFIX, CUSTOM_COL_PREFIX, field_labels_for, MLST_COL_PREFIX],
+    field_labels[
+      AMR_COL_PREFIX,
+      CLUSTER_COL_PREFIX,
+      CUSTOM_COL_PREFIX,
+      field_labels_for,
+      MLST_COL_PREFIX
+    ],
   app / logic / geo[coerce_coordinates, coerce_country],
   app / logic / logging[log_event],
 )
@@ -288,7 +294,12 @@ validate_custom_name <- function(db_path, name, id = NULL) {
       "This keeps the name safe to query and to export as a column."
     ))
   }
-  for (prefix in c(MLST_COL_PREFIX, AMR_COL_PREFIX, CUSTOM_COL_PREFIX)) {
+  for (prefix in c(
+    MLST_COL_PREFIX,
+    AMR_COL_PREFIX,
+    CUSTOM_COL_PREFIX,
+    CLUSTER_COL_PREFIX
+  )) {
     if (startsWith(tolower(name), prefix)) {
       return(sprintf(
         "'%s' is reserved for derived columns — choose a name that does not start with it.",

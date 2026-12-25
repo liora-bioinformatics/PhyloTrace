@@ -101,6 +101,30 @@ CUSTOM_TABLES <- c("phylotrace_custom_fields", "phylotrace_custom_values")
 
 #' Ensure Complete Sequence Hash Coverage
 #'
+#' Profile Hashes, Only If They Are Already There
+#'
+#' The same per-isolate digests as `isolate_profile_hashes()`, but it never
+#' stages or re-hashes anything: a database whose `hashes` table is incomplete
+#' returns NULL instead. For callers that must stay cheap and may run on every
+#' render - `clusters$cluster_stale()` is the one - where re-hashing a whole
+#' database behind a status line would be the wrong trade.
+#'
+#' @param db_path Character path to SQLite database file.
+#' @return Named character vector of profile hashes, or NULL when the database
+#'   cannot answer without being re-hashed.
+#' @export
+ready_profile_hashes <- function(db_path) {
+  con <- tryCatch(connect_ro(db_path), error = function(e) NULL)
+  if (is.null(con)) {
+    return(NULL)
+  }
+  on.exit(DBI$dbDisconnect(con))
+  if (!isTRUE(tryCatch(.hashes_complete(con), error = function(e) FALSE))) {
+    return(NULL)
+  }
+  tryCatch(.profiles(con, "main"), error = function(e) NULL)
+}
+
 #' Verifies sequence hash coverage in the source database, generating missing hashes
 #' in a temporary file if necessary without modifying the original source.
 #'

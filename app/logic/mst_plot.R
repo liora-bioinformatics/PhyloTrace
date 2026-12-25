@@ -1656,38 +1656,10 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
 
 # --- 4. Clustering -----------------------------------------------------------
 
-#' Default cluster threshold for a database.
-#'
-#' The scheme's own published cluster distance, where it has one: cgMLST.org
-#' ships a "Complex Type Distance" per scheme (1 for *F. tularensis*, 12 for
-#' *P. aeruginosa*), the allelic distance at which that scheme's curators
-#' single-link isolates into one complex type. Using it makes the app's default
-#' clustering the scheme's own definition rather than a round number — and the
-#' round number, 10, was wrong for both of the schemes to hand.
-#'
-#' @param scheme_overview Two-column key/value frame from the `scheme_overview`
-#'   table, or NULL.
-#' @param fallback Numeric default for when the scheme does not say.
-#' @return Integer threshold.
-#' @export
-mst_threshold_default <- function(scheme_overview, fallback = 10L) {
-  fallback <- as.integer(fallback)
-  if (is.null(scheme_overview) || !nrow(scheme_overview)) {
-    return(fallback)
-  }
-  # Written with names c("key", "value"), but the scraped frame arrives
-  # positionally named, so go by position in both cases.
-  keys <- trimws(as.character(scheme_overview[[1]]))
-  hit <- which(keys == "Complex Type Distance")
-  if (!length(hit)) {
-    return(fallback)
-  }
-  raw <- as.character(scheme_overview[[2]])[[hit[[1]]]]
-  # "1,147"-style thousand separators do appear in this table (Locus Count), so
-  # strip everything that is not a digit before parsing.
-  value <- suppressWarnings(as.integer(gsub("[^0-9]", "", raw %||% "")))
-  if (is.na(value) || value < 1L) fallback else value
-}
+# `scheme_cluster_distance()` (once `mst_threshold_default()`) used to live here. It reads a database's scheme,
+# not a drawing, so it sits next to `load_db_scheme_overview()` in
+# app/logic/database_functions.R, where the stored-cluster panel can reach it
+# without importing the plotting module.
 
 #' The cluster assignment offered as a variable to map, rather than only as a
 #' shaded region.

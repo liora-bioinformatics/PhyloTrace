@@ -63,6 +63,7 @@ box::use(
       append_amr_matrix
     ],
   app / logic / analysis_store[analyses_naming],
+  app / logic / clusters[append_cluster],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_store,
@@ -474,12 +475,19 @@ server <- function(
       df <- guard_db_read("Loading custom variables", append_custom(df, path))
       appended_custom <- attr(df, "custom_cols", exact = TRUE)
 
+      # After the NA replacement for the same reason as the two above: an
+      # isolate the stored run never saw is NA, and "" would make that look
+      # like an answer - one the grid's level dropdown would then offer.
+      df <- guard_db_read("Loading clusters", append_cluster(df, path))
+      appended_cluster <- attr(df, "cluster_cols", exact = TRUE)
+
       # Re-set last so they survive the NA replacement above.
       attr(df, "mlst_cols") <- appended_mlst
       attr(df, "amr_cols") <- appended_amr
       attr(df, "amr_gene_groups") <- appended_amr_groups
       attr(df, "amr_gene_labels") <- appended_amr_labels
       attr(df, "custom_cols") <- appended_custom
+      attr(df, "cluster_cols") <- appended_cluster
       # Tells the grid's render a fresh read from one it has already drawn
       # (see output$metadata_table): a re-read can return a frame equal to the
       # last one, so its contents cannot tell the two apart.
@@ -640,6 +648,18 @@ server <- function(
       if (is.null(cols)) character(0) else cols
     })
 
+    # Names of the appended cluster columns, one per stored threshold. Never
+    # editable: they are computed from the allele profiles, and the Clusters
+    # panel of the cgMLST Overview is the one place that writes them.
+    cluster_cols <- reactive({
+      df <- metadata_base()
+      if (is.null(df)) {
+        return(character(0))
+      }
+      cols <- attr(df, "cluster_cols", exact = TRUE)
+      if (is.null(cols)) character(0) else cols
+    })
+
     # The category every column sits under in the two-row header, named by
     # column and in column order. The same four categories the field picker
     # groups by, so header and picker read as one scheme - except that AMR is
@@ -658,13 +678,15 @@ server <- function(
       genes <- amr_gene_groups()
       mlst <- mlst_cols()
       custom <- custom_cols()
-      base <- setdiff(cols, c("isolate", names(genes), mlst, custom))
+      clusters <- cluster_cols()
+      base <- setdiff(cols, c("isolate", names(genes), mlst, custom, clusters))
 
       groups <- c(
         stats::setNames(rep("Sample metadata", length(base)), base),
         stats::setNames(rep("Classical MLST", length(mlst)), mlst),
         genes,
-        stats::setNames(rep("Custom variables", length(custom)), custom)
+        stats::setNames(rep("Custom variables", length(custom)), custom),
+        stats::setNames(rep("Clustering", length(clusters)), clusters)
       )
       # Column order, so the sketch's contiguous-run detection sees the runs
       # the frame actually has.
@@ -905,6 +927,7 @@ server <- function(
             "Sample metadata",
             "Classical MLST",
             "AMR screening",
+            "Clustering",
             "Custom variables"
           ),
           names(choices)
@@ -930,7 +953,7 @@ server <- function(
         # choices that stopped existing (see prev_selected above).
         selected = {
           all_values <- unlist(choices, use.names = FALSE)
-          default_visible <- setdiff(cols, c(mlst, amr))
+          default_visible <- setdiff(cols, c(mlst, amr, cluster_cols()))
           sel <- if (is.null(prev_selected)) {
             default_visible
           } else {
@@ -992,7 +1015,13 @@ server <- function(
     # discard or explicit "Reload Database"; main.R's reload notification warns
     # about the pending edits before offering that button.
     observeEvent(
-      db_events$revision(db_rev, "custom_fields", "isolates", "metadata"),
+      db_events$revision(
+        db_rev,
+        "custom_fields",
+        "isolates",
+        "metadata",
+        "clusters"
+      ),
       {
         if (!isTRUE(State$pending)) {
           reload_token(reload_token() + 1L)
@@ -1071,7 +1100,7 @@ server <- function(
       # ones additionally start hidden, until the user opts into their category;
       # once the picker has reported, the grid shows what it holds instead, so
       # a re-render never undoes the user's column choices.
-      derived <- c(mlst_cols(), amr_cols())
+      derived <- c(mlst_cols(), amr_cols(), cluster_cols())
       readonly_idx <- .dt_idx(cols, c(READONLY_COLS, derived))
       hidden_idx <- .dt_idx(
         cols,
@@ -1756,7 +1785,8 @@ server <- function(
       # The client never offers read-only cells, but the payload is not what
       # decides that.
       locked <- is.na(edits$column) |
-        edits$column %in% c(READONLY_COLS, mlst_cols(), amr_cols())
+        edits$column %in%
+          c(READONLY_COLS, mlst_cols(), amr_cols(), cluster_cols())
       defs <- custom_defs()
       dates <- date_cols()
       numeric_cols <- setdiff(names(df)[vapply(df, is.numeric, logical(1))], defs$column)
@@ -1971,7 +2001,7 @@ server <- function(
       # pending; report it the same way a reconciled write used to require,
       # even though the write itself no longer needs the reconciled table -
       # .reconcile_metadata() is reused here purely to compute that delta.
-      strip <- c(mlst_cols(), amr_cols(), custom_cols())
+      strip <- c(mlst_cols(), amr_cols(), custom_cols(), cluster_cols())
       edited <- State$data[, setdiff(names(State$data), strip), drop = FALSE]
       to_save <- .reconcile_metadata(edited, current)
       dropped <- setdiff(edited$isolate, to_save$isolate)

@@ -29,7 +29,8 @@ ISOLATE_TABLES <- c(
   amr_results = "isolate",
   amr_summary = "isolate",
   classical_mlst = "isolate",
-  phylotrace_custom_values = "isolate"
+  phylotrace_custom_values = "isolate",
+  phylotrace_cluster_members = "isolate"
 )
 
 #' Largest file the routine check runs `PRAGMA quick_check` on, in bytes.

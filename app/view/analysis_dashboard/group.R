@@ -55,6 +55,7 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_export[export_analysis],
   app / logic / database_functions[AMR_ABSENT, append_amr, append_classical_mlst],
+  app / logic / clusters[append_cluster],
   app / logic / custom_fields[append_custom],
   app / logic / db_store,
   app / logic / field_labels[grouped_field_choices],
@@ -401,11 +402,14 @@ server <- function(
     # Every variable the isolate table of a report can show.
     report_metadata <- function() {
       path <- db_path()
-      append_custom(
-        append_amr(
-          append_classical_mlst(store$metadata(), path),
-          path,
-          absent = AMR_ABSENT
+      append_cluster(
+        append_custom(
+          append_amr(
+            append_classical_mlst(store$metadata(), path),
+            path,
+            absent = AMR_ABSENT
+          ),
+          path
         ),
         path
       )

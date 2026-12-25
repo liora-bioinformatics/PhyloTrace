@@ -17,8 +17,9 @@ box::use(
   app / logic / analysis_data[parse_record, plot_isolates],
   app / logic / analysis_store,
   app / logic / app_meta[app_version_label],
+  app / logic / clusters[cluster_run_caption, cluster_runs],
   app / logic / db_connect[connect],
-  app / logic / field_labels[field_labels_for],
+  app / logic / field_labels[CLUSTER_COL_PREFIX, field_labels_for],
   app / logic / note_markdown[note_html],
   app / logic / overview_common[tally],
   app / logic / overview_ui[count_label],
@@ -311,6 +312,42 @@ elements <- function(plots, notes, images) {
   })))
 }
 
+# The stored cluster columns a figure maps, by field name. A label like
+# PT-0007 means nothing on its own page: the threshold, the scheme and the
+# gate it was issued under have to travel with it, and a report is exactly
+# where a reader has no app to look them up in.
+.mapped_cluster_fields <- function(layers) {
+  if (is.data.frame(layers)) {
+    layers <- lapply(
+      seq_len(nrow(layers)),
+      function(i) as.list(layers[i, , drop = FALSE])
+    )
+  }
+  fields <- unlist(lapply(layers, function(l) if (is.list(l)) .one(l$field)))
+  unique(fields[startsWith(fields %||% character(0), CLUSTER_COL_PREFIX)])
+}
+
+# One caption per stored threshold the figure maps, keyed by the variable's
+# own label so a figure mapping two thresholds explains both.
+.cluster_facts <- function(db_path, layers) {
+  fields <- .mapped_cluster_fields(layers)
+  if (!length(fields)) {
+    return(list())
+  }
+  runs <- cluster_runs(db_path)
+  out <- list()
+  for (field in fields) {
+    thr <- suppressWarnings(as.integer(sub(
+      "^t", "", substring(field, nchar(CLUSTER_COL_PREFIX) + 1L)
+    )))
+    row <- runs[!is.na(thr) & runs$threshold == thr, , drop = FALSE]
+    if (nrow(row)) {
+      out[[unname(field_labels_for(field))]] <- cluster_run_caption(row)
+    }
+  }
+  out
+}
+
 # The settings that decide what a figure says, by the names the app gives them.
 .plot_settings <- function(plot) {
   snap <- .snapshot(plot)
@@ -390,7 +427,10 @@ elements <- function(plots, notes, images) {
     if (image$preview) {
       remark_html("Low resolution: only a preview was stored with this plot.")
     },
-    facts_html(.plot_settings(plot))
+    facts_html(c(
+      .plot_settings(plot),
+      .cluster_facts(ctx$db_path, .engine(.snapshot(plot))$.layers)
+    ))
   )
 }
 

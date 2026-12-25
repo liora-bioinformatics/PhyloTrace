@@ -59,6 +59,7 @@ box::use(
 box::use(
   app / logic / analysis_data[plot_changes, plot_isolates],
   app / logic / analysis_store,
+  app / logic / clusters[append_cluster],
   app / logic / custom_fields[append_custom],
   app /
     logic /
@@ -552,7 +553,7 @@ server <- function(
       # reactively (below) already carries that dependency transitively - the
       # store invalidates on those two domains, and anything that reads it
       # reactively invalidates right along with it.
-      db_events$depend(db_rev, "custom_fields", "amr")
+      db_events$depend(db_rev, "custom_fields", "amr", "clusters")
       req(db_path())
       # Surface the classical-MLST columns (ST + per-locus alleles), the
       # AMR-screening columns and the user-defined custom variables as ordinary
@@ -574,18 +575,26 @@ server <- function(
       # `AMR_ABSENT` because a plot legend is where the difference between "the
       # screen found nothing" and "there was no screen" becomes visible: both
       # arrive as NA and only the first is an answer.
+      #
+      # The stored cgMLST clusters come last, under "cluster_cols". They carry
+      # the same distinction for their own reason: an isolate in no cluster and
+      # one the completeness gate left out are different answers, so
+      # `append_cluster()` writes both in words rather than leaving a blank.
       meta <- store$metadata()
       guard_db_read(
         "Loading isolate metadata",
-        append_custom(
-          append_amr_matrix(
-            append_amr(
-              append_classical_mlst(meta, db_path()),
+        append_cluster(
+          append_custom(
+            append_amr_matrix(
+              append_amr(
+                append_classical_mlst(meta, db_path()),
+                db_path(),
+                absent = AMR_ABSENT
+              ),
               db_path(),
               absent = AMR_ABSENT
             ),
-            db_path(),
-            absent = AMR_ABSENT
+            db_path()
           ),
           db_path()
         )

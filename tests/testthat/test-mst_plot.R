@@ -17,6 +17,7 @@ box::use(
   ],
 )
 box::use(
+  app / logic / database_functions,
   app / logic / mst_plot,
 )
 
@@ -391,20 +392,20 @@ test_that("the threshold defaults to the scheme's own complex-type distance", {
     value = c("P. aeruginosa cgMLST", "3,867", "12"),
     stringsAsFactors = FALSE
   )
-  expect_identical(mst_plot$mst_threshold_default(overview), 12L)
+  expect_identical(database_functions$scheme_cluster_distance(overview), 12L)
 })
 
 test_that("a scheme that does not publish a distance keeps the fallback", {
-  expect_identical(mst_plot$mst_threshold_default(NULL), 10L)
+  expect_identical(database_functions$scheme_cluster_distance(NULL), 10L)
   expect_identical(
-    mst_plot$mst_threshold_default(
+    database_functions$scheme_cluster_distance(
       data.frame(key = "Name", value = "x", stringsAsFactors = FALSE)
     ),
     10L
   )
   # Present but unusable is the same case as absent.
   expect_identical(
-    mst_plot$mst_threshold_default(
+    database_functions$scheme_cluster_distance(
       data.frame(key = "Complex Type Distance", value = "n/a",
                  stringsAsFactors = FALSE)
     ),

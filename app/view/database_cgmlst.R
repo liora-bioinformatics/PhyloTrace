@@ -7,6 +7,7 @@
 box::use(
   DT[DTOutput, renderDT],
   bslib[nav_panel, navset_card_tab],
+  htmltools[htmlEscape],
   shiny,
   shinyjs[toggleState],
   shinyWidgets[show_toast, updateVirtualSelect],
@@ -20,7 +21,26 @@ box::use(
     cgmlst_overview[LOW_COMPLETENESS, load_cgmlst_overview],
   app /
     logic /
-    database_functions[load_allele, load_locus_alleles, locus_fasta],
+    clusters[
+      CLUSTER_MIN_COMPLETENESS,
+      cluster_column,
+      cluster_history,
+      cluster_run_caption,
+      cluster_runs,
+      cluster_scope,
+      cluster_stale,
+      cluster_table,
+      save_clusters
+    ],
+  app /
+    logic /
+    database_functions[
+      load_allele,
+      load_db_scheme_overview,
+      load_locus_alleles,
+      locus_fasta,
+      scheme_cluster_distance
+    ],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
@@ -29,7 +49,7 @@ box::use(
 )
 
 # DataTables shown with a loading overlay until their first draw.
-TABLE_IDS <- c("cg_loci", "cg_isolates")
+TABLE_IDS <- c("cg_loci", "cg_isolates", "cg_clusters")
 
 # Bars shown before the remainder is folded into one "other" row.
 TOP_ALLELES <- 6L
@@ -135,6 +155,67 @@ ui <- function(id) {
               "Isolates grouped by the scheme version, allele-calling thresholds and",
               "tool versions they were typed with. One group means comparable allele",
               "distances; Current marks the scheme version the database carries now."
+            )
+          )
+        )
+      )
+    ),
+    nav_panel(
+      "Clusters",
+      overview_ui$split_layout(
+        overview_ui$table_card(
+          ns,
+          "cg_clusters",
+          "Stored Clusters",
+          "export_clusters",
+          "Loading clusters ...",
+          hint = paste(
+            "The clusters saved at this distance. The label is issued once per",
+            "distance and kept as the cluster grows or absorbs another, so it",
+            "does not change meaning between reports. The anchor is the smallest",
+            "allele-profile hash in the cluster: another laboratory holding the",
+            "same isolates computes the same anchor, which is what makes a",
+            "cluster citable outside this database."
+          )
+        ),
+        list(
+          overview_ui$fill_card(
+            "Save an Assignment",
+            shiny$div(
+              class = "cluster-save",
+              shiny$numericInput(
+                ns("cluster_threshold"),
+                "Allelic distance",
+                # scheme_cluster_distance()'s default, so the control and the
+                # per-database offer below cannot drift apart.
+                value = scheme_cluster_distance(NULL),
+                min = 0,
+                max = 10000,
+                step = 1
+              ),
+              shiny$actionButton(
+                ns("save_clusters"),
+                "Save clusters",
+                class = "btn-primary btn-sm",
+                icon = shiny$icon("object-group")
+              ),
+              shiny$uiOutput(ns("cluster_status"))
+            ),
+            hint = paste(
+              "Single linkage over every typed isolate in the database, never a",
+              "selection. The distance defaults to the scheme's own published",
+              "complex-type distance where it has one. Isolates below",
+              "the completeness gate are left out rather than allowed to bridge",
+              "two clusters."
+            )
+          ),
+          overview_ui$fill_card(
+            "Label History",
+            shiny$uiOutput(ns("cluster_log")),
+            hint = paste(
+              "Every time a label was issued, absorbed another, was split by a",
+              "removal or stopped being used. A label quoted in an older report",
+              "can be traced here."
             )
           )
         )
@@ -592,6 +673,169 @@ diagnostics_server <- function(input, output, overview) {
   )
 }
 
+# Stored cluster assignments: the one place in the app that writes them.
+#
+# It lives here rather than beside the MST's threshold slider because this is
+# a database write, and because this tab already owns completeness - which is
+# half of what decides a cluster. The MST keeps its own live, per-drawing
+# clustering; the two are deliberately named apart.
+clusters_server <- function(input, output, session, db_path, db_rev, overview) {
+  ns <- session$ns
+
+  # The gate needs per-isolate completeness, which is the heaviest read this
+  # tab does and which `overview()` has already done. The threshold control
+  # fires on every keystroke, so re-reading it here would make typing a
+  # number re-read the database once per digit.
+  scope <- shiny$reactive({
+    shiny$req(db_path())
+    cluster_scope(db_path(), overview())
+  })
+
+  # Debounced: cluster_stale() digests the whole profile table, so a distance
+  # typed digit by digit must not start a hash per keystroke.
+  threshold <- shiny$debounce(
+    shiny$reactive({
+      value <- suppressWarnings(as.integer(input$cluster_threshold))
+      shiny$req(length(value) == 1L, !is.na(value), value >= 0L)
+      value
+    }),
+    400
+  )
+
+  # The scheme's own complex-type distance, offered once per database. Opening
+  # another database always re-offers it: carrying one scheme's distance over
+  # into the next would read as a considered choice when nothing chose it.
+  # A scheme we have no published distance for falls back to
+  # scheme_cluster_distance()'s own default, which is also what the control
+  # starts on.
+  shiny$observeEvent(db_path(), {
+    overview <- guard_db_read(
+      "Reading the scheme's cluster distance",
+      load_db_scheme_overview(db_path())
+    )
+    shiny$updateNumericInput(
+      session,
+      "cluster_threshold",
+      value = scheme_cluster_distance(overview)
+    )
+  })
+
+  stored <- shiny$reactive({
+    shiny$req(db_path())
+    db_events$depend(db_rev, "clusters")
+    cluster_table(db_path(), threshold())
+  })
+
+  run <- shiny$reactive({
+    shiny$req(db_path())
+    db_events$depend(db_rev, "clusters")
+    runs <- cluster_runs(db_path())
+    runs[runs$threshold == threshold(), , drop = FALSE]
+  })
+
+  shiny$observeEvent(input$save_clusters, {
+    shiny$req(db_path())
+    now <- scope()
+    if (length(now$eligible) < 2L) {
+      show_toast(
+        type = "warning",
+        title = "Nothing to cluster",
+        text = sprintf(
+          "At least two isolates with %g%% of the scheme called are needed.",
+          CLUSTER_MIN_COMPLETENESS
+        )
+      )
+      return()
+    }
+    ok <- guard_db(
+      "Saving the cluster assignment",
+      save_clusters(db_path(), threshold())
+    )
+    if (db_failed(ok)) {
+      return()
+    }
+    db_events$bump(db_rev, "clusters")
+    show_toast(
+      type = "success",
+      title = "Clusters saved",
+      text = sprintf(
+        "%d cluster(s) at \u2264 %d alleles, now available as the variable %s.",
+        ok$clusters,
+        ok$threshold,
+        cluster_column(ok$threshold)
+      )
+    )
+  })
+
+  output$cg_clusters <- renderDT({
+    render_info("output$cg_clusters")
+    rows <- stored()
+    if (is.null(rows) || !nrow(rows)) {
+      return(overview_ui$message_table(
+        "No assignment saved at this distance yet."
+      ))
+    }
+    overview_ui$data_table(data.frame(
+      Label = rows$label,
+      Anchor = rows$anchor,
+      Isolates = rows$isolates,
+      stringsAsFactors = FALSE
+    ))
+  })
+
+  output$cluster_status <- shiny$renderUI({
+    render_info("output$cluster_status")
+    this <- run()
+    if (!nrow(this)) {
+      now <- scope()
+      return(overview_ui$empty_hint(sprintf(
+        paste(
+          "Nothing saved at this distance. %d isolate(s) would be clustered;",
+          "%d would be left out as incomplete."
+        ),
+        length(now$eligible),
+        length(now$excluded)
+      )))
+    }
+    stale <- cluster_stale(db_path(), threshold(), overview())
+    shiny$tagList(
+      if (isTRUE(stale)) {
+        overview_ui$empty_hint(paste(
+          "The isolates have changed since this was saved. The labels below",
+          "still describe the run that produced them; save again to bring",
+          "them up to date."
+        ))
+      },
+      shiny$p(class = "cluster-caption", cluster_run_caption(this))
+    )
+  })
+
+  output$cluster_log <- shiny$renderUI({
+    render_info("output$cluster_log")
+    shiny$req(db_path())
+    db_events$depend(db_rev, "clusters")
+    log <- cluster_history(db_path(), threshold())
+    if (!nrow(log)) {
+      return(overview_ui$empty_hint("No label has changed yet."))
+    }
+    overview_ui$key_value_table(
+      paste(log$at, log$label),
+      htmlEscape(
+        ifelse(is.na(log$detail) | !nzchar(log$detail), log$event, log$detail)
+      )
+    )
+  })
+
+  output$export_clusters <- shiny$downloadHandler(
+    filename = function() sprintf("cgmlst_clusters_t%d.csv", threshold()),
+    content = function(file) {
+      rows <- stored()
+      shiny$req(nrow(rows) > 0)
+      write_delim_table(rows, file, sep = ",")
+    }
+  )
+}
+
 #' @export
 server <- function(
   id,
@@ -622,5 +866,6 @@ server <- function(
     loci_info_server(input, output, session, db_path, overview)
     distribution_server(input, output, overview)
     diagnostics_server(input, output, overview)
+    clusters_server(input, output, session, db_path, db_rev, overview)
   })
 }
