@@ -38,6 +38,7 @@ box::use(
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / note_markdown[note_html],
+  app / logic / overview_ui[copies_note],
   app / logic / sheet_grid[key_hints],
 )
 
@@ -362,6 +363,7 @@ server <- function(
       showModal(modalDialog(
         title = "Delete Note",
         paste0("Permanently delete ", what, "? This cannot be undone."),
+        copies_note(db_path()),
         footer = tagList(
           cancel,
           actionButton(ns("confirm_delete"), "Delete Note", class = "btn-danger")

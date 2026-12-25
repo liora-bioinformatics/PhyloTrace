@@ -23,8 +23,33 @@ box::use(
   utils[head],
 )
 box::use(
+  app / logic / db_import[kept_copies],
   app / logic / functions[color_sequence, table_loading],
 )
+
+#' Name the Copies of a Database That May Still Hold What Is Deleted
+#'
+#' For dialogs that delete something for good: a backup next to the database
+#' may keep it.
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @return A paragraph, or `NULL` when there is no copy.
+#' @export
+copies_note <- function(db_path) {
+  files <- kept_copies(db_path)
+  if (!length(files)) {
+    return(NULL)
+  }
+  shiny$p(
+    class = "dest-label is-empty mt-2 mb-0",
+    sprintf(
+      "%s next to the database may still hold it: %s. PhyloTrace does not delete %s.",
+      if (length(files) == 1L) "An older copy" else sprintf("%d older copies", length(files)),
+      paste(c(head(files, 3L), if (length(files) > 3L) "\u2026"), collapse = ", "),
+      if (length(files) == 1L) "it" else "them"
+    )
+  )
+}
 
 # Clears a table's loading overlay once DataTables has drawn it.
 DRAW_SIGNAL <- JS(

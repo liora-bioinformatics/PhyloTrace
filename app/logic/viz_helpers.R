@@ -19,6 +19,7 @@ box::use(
     virtualSelectInput
   ],
   viridisLite[viridis],
+  jsonlite[toJSON],
   rlang[`%||%`],
   shinyjs[runjs],
   waiter[spin_flower],
@@ -33,11 +34,19 @@ box::use(
       date_precision,
       mapped_granularity,
     ],
+  app / logic / analysis_store[MAP_EVENT_RE],
   app / logic / field_profile[profile_description],
   app /
     logic /
     viz_fit[TEXT_SIZE_DEFAULT, TEXT_SIZE_MAX, TEXT_SIZE_MIN, TEXT_SIZE_STEP],
 )
+
+#' A Colour as the Colour Pickers Write It
+#'
+#' Colours read back from a saved plot go into style attributes, so anything
+#' else is not used.
+#' @export
+HEX_COLOR_RE <- "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"
 
 # --- Control Reset Handling Reference ----------------------------------------
 #
@@ -619,9 +628,10 @@ layer_action_btn <- function(ns, input_id, record_id, icon_name, title) {
     title = title,
     `aria-label` = title,
     onclick = sprintf(
-      "Shiny.setInputValue('%s', '%s', {priority: 'event'})",
+      "Shiny.setInputValue('%s', %s, {priority: 'event'})",
       ns(input_id),
-      record_id
+      # A quoted JS string: ids are read back from saved plots.
+      toJSON(as.character(record_id), auto_unbox = TRUE)
     ),
     shiny$icon(icon_name)
   )
@@ -1089,7 +1099,9 @@ on_confirmed_reset <- function(input, session, reset_fn, extra = NULL) {
 #' @export
 collect_input_snapshot <- function(input, prefix) {
   vals <- shiny$reactiveValuesToList(input)
-  vals[startsWith(names(vals), prefix)]
+  # A leaflet map reports hovers and clicks as inputs under the map's own id.
+  # They are no settings, and hold the name and place of the isolate pointed at.
+  vals[startsWith(names(vals), prefix) & !grepl(MAP_EVENT_RE, names(vals))]
 }
 
 #' Apply Saved Input Snapshot to Restore UI State

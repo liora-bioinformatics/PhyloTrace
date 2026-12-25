@@ -82,7 +82,13 @@ normalize_layers <- function(x, defaults, medium) {
     }
     l
   })
-  Filter(function(l) !is.na(l$field %||% NA), out)
+  out <- Filter(function(l) !is.na(l$field %||% NA), out)
+  # Fresh ids rather than the saved ones: the card buttons address a layer by id,
+  # and the engines go on counting from the number of layers.
+  for (i in seq_along(out)) {
+    out[[i]]$id <- paste0("L", i)
+  }
+  out
 }
 
 # The one-line summary under a layer's title: the channel it draws on, how many

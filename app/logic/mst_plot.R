@@ -41,6 +41,7 @@
 #    until every node is clear (.relax_collisions).
 
 box::use(
+  htmltools[htmlEscape],
   htmlwidgets[JS, sizingPolicy],
   stats[median, quantile, setNames],
   utils[head],
@@ -2218,12 +2219,12 @@ mst_node_titles <- function(
       m <- members[[i]]
       rows <- match(m, metadata$isolate)
       lead <- if (length(m) == 1L) {
-        sprintf("<b>%s</b>", m)
+        sprintf("<b>%s</b>", htmlEscape(m))
       } else {
         sprintf(
           "<b>%d isolates</b><br>%s%s",
           length(m),
-          paste(head(m, 8L), collapse = "<br>"),
+          paste(htmlEscape(head(m, 8L)), collapse = "<br>"),
           if (length(m) > 8L) sprintf("<br>+ %d more", length(m) - 8L) else ""
         )
       }
@@ -2235,7 +2236,7 @@ mst_node_titles <- function(
           if (!length(vals)) {
             return("")
           }
-          sprintf("%s: %s", f, paste(head(vals, 4L), collapse = ", "))
+          htmlEscape(sprintf("%s: %s", f, paste(head(vals, 4L), collapse = ", ")))
         },
         character(1),
         USE.NAMES = FALSE

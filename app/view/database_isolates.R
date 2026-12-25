@@ -18,7 +18,6 @@ box::use(
   shiny,
   shinyWidgets[show_toast],
   stats[median],
-  utils[write.csv],
 )
 
 box::use(
@@ -29,6 +28,7 @@ box::use(
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / isolate_overview,
   app / logic / overview_ui,
+  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -611,7 +611,7 @@ isolates_server <- function(input, output, session, overview) {
     content = function(file) {
       r <- rows()
       shiny$req(nrow(r) > 0)
-      write.csv(r, file, row.names = FALSE)
+      write_delim_table(r, file, sep = ",")
     }
   )
 }
@@ -785,7 +785,7 @@ diagnostics_server <- function(input, output, overview) {
     content = function(file) {
       runs <- overview()$runs
       shiny$req(nrow(runs) > 0)
-      write.csv(runs, file, row.names = FALSE)
+      write_delim_table(runs, file, sep = ",")
     }
   )
 }

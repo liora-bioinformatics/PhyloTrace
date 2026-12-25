@@ -7,7 +7,8 @@
 # after an edit.
 
 box::use(
-  htmltools[htmlEscape, tagList, tags],
+  DT[JS],
+  htmltools[tagList, tags],
   jsonlite[toJSON],
   stringi[stri_replace_all_regex, stri_trans_nfc, stri_trim_both],
 )
@@ -519,11 +520,23 @@ window_options <- function() {
   )
 }
 
-# Values as a client-side DT grid holds them: datatable() HTML-escapes text
-# and factor columns before sending them (its `escape = TRUE` default), so
-# a value pushed later is escaped the same way to read, sort and edit alike.
+#' Column Definition That Shows Every Value as Text
+#'
+#' The editable grids hold their values as stored (`escape = FALSE`): the cell
+#' editor, copy and paste and the row lookup by isolate all read them from the
+#' grid. This renderer escapes them where they are drawn instead, those written
+#' into the grid later included. Goes last in `columnDefs`, as the first
+#' definition naming a renderer wins.
+#'
+#' @return One `columnDefs` entry.
+#' @export
+text_cells <- function() {
+  list(targets = "_all", render = JS("$.fn.dataTable.render.text()"))
+}
+
+# Values as a client-side DT grid holds them: a factor as its labels.
 .client_values <- function(x) {
-  if (is.character(x) || is.factor(x)) htmlEscape(as.character(x)) else x
+  if (is.factor(x)) as.character(x) else x
 }
 
 #' Push Cell Values to a Client-Side Grid

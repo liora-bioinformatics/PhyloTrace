@@ -10,11 +10,12 @@
 
 box::use(
   DBI[dbDisconnect, dbGetQuery, dbListFields, dbListTables],
-  jsonlite[fromJSON, toJSON],
+  jsonlite[parse_json, toJSON],
   openssl[md5],
   rlang[`%||%`],
 )
 box::use(
+  app / logic / analysis_store[REMOVED],
   app / logic / app_meta[APP_VERSION],
   app / logic / custom_fields[load_custom_values],
   app / logic / db_compat[REF_SOUCHE],
@@ -160,7 +161,7 @@ parse_record <- function(json) {
   if (!is.character(json) || length(json) != 1 || is.na(json)) {
     return(NULL)
   }
-  rec <- tryCatch(fromJSON(json, simplifyVector = TRUE), error = function(e) NULL)
+  rec <- tryCatch(parse_json(json, simplifyVector = TRUE), error = function(e) NULL)
   if (!is.list(rec) || !identical(as.integer(rec$version), 1L)) {
     return(NULL)
   }
@@ -269,7 +270,7 @@ plot_isolates <- function(plot) {
   if (!is.character(json) || length(json) != 1 || is.na(json)) {
     return(NULL)
   }
-  snap <- tryCatch(fromJSON(json), error = function(e) NULL)
+  snap <- tryCatch(parse_json(json, simplifyVector = TRUE), error = function(e) NULL)
   if (!is.list(snap)) {
     return(NULL)
   }
@@ -294,7 +295,7 @@ plot_changes <- function(plot, current, state = function() NULL) {
   rec <- parse_record(plot$data_json)
   changes <- if (!is.null(rec)) data_changes(rec, state())
   added <- setdiff(current, shown)
-  dropped <- setdiff(shown, c(current, changes$removed))
+  dropped <- setdiff(shown, c(current, changes$removed, REMOVED))
   c(
     if (length(added)) paste(.count(added), "added"),
     if (length(dropped)) paste(.count(dropped), "no longer selected"),

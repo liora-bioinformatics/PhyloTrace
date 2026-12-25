@@ -13,6 +13,7 @@ box::use(
     dbListFields,
     dbWithTransaction,
   ],
+  jsonlite[parse_json, toJSON],
   openssl[rand_bytes, sha256],
   rlang[`%||%`],
 )
@@ -51,13 +52,37 @@ NAME_MAX_CHARS <- 60L
 #' @export
 limit_name <- function(x) substr(x, 1L, NAME_MAX_CHARS)
 
-# Text columns as valid UTF-8 strings. SQLite checks neither type nor encoding,
-# and one broken value from another tool must not end the session.
+# Text columns as valid UTF-8 strings and ids as integers. SQLite checks neither
+# type nor encoding, and one broken value from another tool must not end the
+# session. A row whose id is no integer is dropped: ids end up in page scripts.
 .clean <- function(df) {
+  for (col in intersect(c("id", "analysis_id"), names(df))) {
+    df[[col]] <- suppressWarnings(as.integer(as.character(df[[col]])))
+    df <- df[!is.na(df[[col]]), , drop = FALSE]
+  }
   for (col in setdiff(names(df), c("id", "analysis_id"))) {
     df[[col]] <- iconv(as.character(df[[col]]), "UTF-8", "UTF-8", sub = "?")
   }
   df
+}
+
+#' Read a Stored List of Isolates
+#'
+#' `parse_json()`, not `fromJSON()`: given text that is no JSON, `fromJSON()`
+#' takes it for a URL or file name and opens that.
+#'
+#' @param raw JSON array from `isolate_selection` or `isolate_universe`.
+#' @return Character vector, or `NULL` when nothing is stored, i.e. all
+#'   isolates. Unreadable text gives no isolates rather than all of them.
+#' @export
+parse_selection <- function(raw) {
+  if (is.null(raw) || length(raw) != 1 || is.na(raw)) {
+    return(NULL)
+  }
+  tryCatch(
+    as.character(unlist(parse_json(raw, simplifyVector = TRUE), use.names = FALSE)),
+    error = function(e) character(0)
+  )
 }
 
 # Helper: validates that a database path argument is non-empty and exists.
@@ -357,10 +382,11 @@ get_analysis <- function(db_path, id) {
     params = list(as.integer(id))
   )
 
+  res <- .clean(res)
   if (!nrow(res)) {
     return(NULL)
   }
-  as.list(.clean(res)[1, ])
+  as.list(res[1, ])
 }
 
 #' Insert a New Analysis Container
@@ -408,7 +434,7 @@ add_analysis <- function(
     .record(con, new_id, "Created")
     new_id
   })
-  log_event("DB", "analysis", sprintf("created '%s' (id=%s)", name, new_id))
+  log_event("DB", "analysis", sprintf("id=%s created", new_id))
   new_id
 }
 
@@ -564,10 +590,11 @@ get_plot <- function(db_path, id) {
     params = list(as.integer(id))
   )
 
+  res <- .clean(res)
   if (!nrow(res)) {
     return(NULL)
   }
-  as.list(.clean(res)[1, ])
+  as.list(res[1, ])
 }
 
 #' Is This the Base64 of a PNG or JPEG?
@@ -869,7 +896,7 @@ rename_plot <- function(db_path, id, name) {
     )
     .record(con, analysis_id, sprintf("Plot '%s' renamed to '%s'", old, name))
   })
-  log_event("DB", "plot", sprintf("id=%s renamed to '%s'", id, name))
+  log_event("DB", "plot", sprintf("id=%s renamed", id))
   invisible(NULL)
 }
 
@@ -1239,6 +1266,193 @@ seal_intact <- function(db_path, id) {
     params = list(as.integer(id))
   )$seal
   identical(stored, .seal(con, id))
+}
+
+#' Inputs a Leaflet Map Reports Hovers and Clicks As
+#'
+#' Older saved maps hold them, with the name of the isolate pointed at.
+#' @export
+MAP_EVENT_RE <- "_(marker|shape|geojson|topojson)_(click|mouseover|mouseout|dragend)$"
+
+#' What Stands for a Removed Isolate in a Saved Plot
+#'
+#' For every isolate whose name was taken out ([forget_isolates()]).
+#' @export
+REMOVED <- "(removed)"
+
+# A stored list of isolates without `isolates`. NULL (all isolates) stays NULL,
+# and a list that runs empty stays an empty list: the two mean the opposite.
+.forget_in_list <- function(raw, isolates) {
+  names <- parse_selection(raw)
+  if (any(names %in% isolates)) as.character(toJSON(setdiff(names, isolates))) else raw
+}
+
+# The changed columns of a saved plot (a one-row list) once `isolates` are
+# taken out of it, an empty list when it does not hold them.
+.forget_in_plot <- function(plot, isolates) {
+  read <- function(json) {
+    x <- tryCatch(parse_json(json), error = function(e) NULL)
+    if (is.list(x)) x
+  }
+  write <- function(x) {
+    as.character(toJSON(x, auto_unbox = TRUE, null = "null", na = "null", digits = NA))
+  }
+  gone_in <- function(x) {
+    vapply(x, function(v) is.character(v) && length(v) == 1L && v %in% isolates, logical(1))
+  }
+  data <- read(plot$data_json)
+  snap <- read(plot$inputs_json)
+  out <- list()
+
+  gone <- unlist(gone_in(data$isolates))
+  if (any(gone)) {
+    # Each result and variable holds one checksum per isolate, end to end.
+    n <- length(gone)
+    blank <- function(x) {
+      width <- if (is.character(x) && length(x) == 1L) nchar(x) / n else 0
+      if (width < 1 || width != round(width)) {
+        return("")
+      }
+      from <- (seq_len(n) - 1L) * width + 1L
+      each <- substring(x, from, from + width - 1L)
+      each[gone] <- strrep("0", width)
+      paste(each, collapse = "")
+    }
+    data$isolates[gone] <- REMOVED
+    data$results <- lapply(data$results, blank)
+    data$fields <- lapply(data$fields, blank)
+    out$data_json <- write(data)
+  }
+
+  held <- FALSE
+  for (key in intersect(c("selection", "selection_resolved"), names(snap))) {
+    hit <- unlist(gone_in(snap[[key]]))
+    if (any(hit)) {
+      snap[[key]] <- as.list(snap[[key]])
+      snap[[key]][hit] <- REMOVED
+      held <- TRUE
+    }
+  }
+  if (is.list(snap$engine)) {
+    if (any(unlist(snap$engine$nj_root_isolate) %in% isolates)) {
+      snap$engine$nj_root_isolate <- "Automatic"
+      held <- TRUE
+    }
+    events <- grepl(MAP_EVENT_RE, names(snap$engine))
+    if (any(unlist(snap$engine[events]) %in% isolates)) {
+      snap$engine <- snap$engine[!events]
+      held <- TRUE
+    }
+  }
+  if (held) {
+    out$inputs_json <- write(snap)
+  }
+
+  # The pictures show names too. Where nothing says which isolates are in them,
+  # they may show these.
+  unknown <- is.null(data$isolates) && is.null(snap$selection_resolved)
+  pictures <- !is.na(plot$thumb_b64 %||% NA) || !is.na(plot$figure_b64 %||% NA)
+  if (pictures && (length(out) || unknown)) {
+    out$thumb_b64 <- NA_character_
+    out$figure_thumb <- NA_character_
+    out$figure_b64 <- NA_character_
+  }
+  out
+}
+
+#' Take Isolates out of the Saved Analyses
+#'
+#' Removes their names from the isolate selections, and from saved plots their
+#' names, the checksums of their data and the pictures. Names, notes and
+#' labels someone typed stay as they are. A finalized Analysis is changed too
+#' and stays finalized; its checksum is renewed only if it was intact before,
+#' so that a change made outside PhyloTrace still shows.
+#'
+#' @param con Active DBI connection, in a transaction of the caller's.
+#' @param isolates Character vector of isolate names.
+#' @param apply `FALSE` only finds the Analyses that would change.
+#' @return Data frame of the Analyses concerned (`id`, `finalized`, a logical).
+#' @export
+forget_isolates <- function(con, isolates, apply = TRUE) {
+  none <- data.frame(id = integer(0), finalized = logical(0))
+  if (!all(c("phylotrace_analyses", "phylotrace_plots") %in% dbListTables(con))) {
+    return(none)
+  }
+  if (apply) {
+    .ensure_tables(con)
+  }
+  analyses <- dbGetQuery(con, "SELECT * FROM phylotrace_analyses")
+  concerned <- vapply(
+    seq_len(nrow(analyses)),
+    function(i) {
+      row <- as.list(analyses[i, ])
+      id <- row$id
+      lists <- lapply(
+        c(isolate_selection = "isolate_selection", isolate_universe = "isolate_universe"),
+        function(col) .forget_in_list(row[[col]] %||% NA_character_, isolates)
+      )
+      lists <- lists[!vapply(names(lists), function(col) {
+        identical(lists[[col]], row[[col]] %||% NA_character_)
+      }, logical(1))]
+
+      ids <- dbGetQuery(
+        con,
+        "SELECT id FROM phylotrace_plots WHERE analysis_id = ?",
+        params = list(id)
+      )$id
+      intact <- apply && !is.na(row$finalized %||% NA) && identical(row$seal, .seal(con, id))
+      changed <- length(lists) > 0L
+      # One plot at a time: pictures make them large.
+      for (plot_id in ids) {
+        plot <- as.list(dbGetQuery(
+          con,
+          "SELECT * FROM phylotrace_plots WHERE id = ?",
+          params = list(plot_id)
+        ))
+        new <- .forget_in_plot(plot, isolates)
+        if (length(new)) {
+          changed <- TRUE
+          if (!apply) break
+          .set_columns(con, "phylotrace_plots", plot_id, new)
+        }
+      }
+      if (apply && changed) {
+        if (length(lists)) .set_columns(con, "phylotrace_analyses", id, lists)
+        .record(con, id, "Removed isolates taken out of the saved Analysis")
+        if (intact) .set_columns(con, "phylotrace_analyses", id, list(seal = .seal(con, id)))
+      }
+      changed
+    },
+    logical(1)
+  )
+  data.frame(
+    id = analyses$id,
+    finalized = !is.na(analyses$finalized %||% rep(NA, nrow(analyses)))
+  )[concerned, ]
+}
+
+# Writes the named list `values` to the columns of one row.
+.set_columns <- function(con, table, id, values) {
+  dbExecute(
+    con,
+    sprintf(
+      "UPDATE %s SET %s WHERE id = ?",
+      table, paste(names(values), "= ?", collapse = ", ")
+    ),
+    params = c(unname(values), list(id))
+  )
+}
+
+#' Find the Saved Analyses That Name Isolates
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param isolates Character vector of isolate names.
+#' @return As [forget_isolates()].
+#' @export
+analyses_naming <- function(db_path, isolates) {
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  forget_isolates(con, isolates, apply = FALSE)
 }
 
 #' Read the History of an Analysis

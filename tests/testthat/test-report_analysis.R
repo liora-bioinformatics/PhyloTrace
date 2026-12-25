@@ -7,6 +7,7 @@ box::use(
 box::use(
   app / logic / analysis_store,
   app / logic / assembly[ASSEMBLY_DDL],
+  app / logic / database_functions[remove_isolates],
   app / logic / db_events,
   app / logic / db_store,
   app / logic / provenance[store_provenance],
@@ -109,6 +110,41 @@ test_that("a figure is described as its settings have it", {
   # A gene is named by the layer's title, its field is only a position.
   gene <- described("MST", '{".layers":[{"field":"amr_g17","title":"blaOXA-23"},{"field":"__cluster__","title":"Clusters"}]}')
   expect_match(gene, "Mapped variables</th><td>blaOXA-23<", fixed = TRUE)
+})
+
+test_that("plot settings are never read from a file they name", {
+  dir <- local_tempdir()
+  fx <- fixture(dir)
+  file <- file.path(dir, "other.json")
+  writeLines('{"algo":"FROM-FILE"}', file)
+  id <- analysis_store$upsert_plot(
+    fx$path, fx$id, NULL, "P", "Tree", normalizePath(file, "/"), PNG,
+    figure_b64 = PNG
+  )
+  html <- run_all(report_analysis$analysis_report(
+    context(fx), report_analysis$plot_element(id)
+  ))[2]
+  expect_match(html, "<figure", fixed = TRUE)
+  expect_false(grepl("FROM-FILE", html, fixed = TRUE))
+})
+
+test_that("an isolate taken out of the plots is not listed as missing", {
+  fx <- fixture(local_tempdir())
+  bus <- db_events$new_bus()
+  remove_isolates(fx$path, "A", forget = TRUE)
+  testServer(
+    group$server,
+    args = list(
+      analysis_id = fx$id,
+      db_path = reactive(fx$path),
+      db_rev = bus,
+      store = db_store$new_store(db_path = reactive(fx$path), db_rev = bus)
+    ),
+    {
+      session$flushReact()
+      expect_identical(covered_isolates(full_plots())$missing, "GONE")
+    }
+  )
 })
 
 test_that("an isolate table of many columns is split, names first", {

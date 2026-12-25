@@ -58,13 +58,13 @@ box::use(
   app / logic / custom_fields[append_custom],
   app / logic / db_store,
   app / logic / field_labels[grouped_field_choices],
+  app / logic / overview_ui[copies_note],
   app / logic / report_analysis[
     analysis_report,
     elements,
     note_element,
     plot_element,
   ],
-  jsonlite[fromJSON],
   rlang[`%||%`],
   shinyWidgets[pickerInput, pickerOptions],
 )
@@ -77,14 +77,6 @@ REPORT_FIELDS <- c(
   "source",
   "mlst_st"
 )
-
-# A stored isolate JSON array as a character vector, or NULL when unset.
-.parse_selection <- function(raw) {
-  if (is.null(raw) || length(raw) != 1 || is.na(raw)) {
-    return(NULL)
-  }
-  as.character(fromJSON(raw))
-}
 
 #' @export
 ui <- function(id) {
@@ -153,7 +145,7 @@ server <- function(
       restriction <- if (is.null(row)) {
         NULL
       } else {
-        .parse_selection(row$isolate_selection)
+        analysis_store$parse_selection(row$isolate_selection)
       }
       if (is.null(restriction)) {
         store$isolates()
@@ -174,7 +166,7 @@ server <- function(
       recorded <- if (is.null(row)) {
         NULL
       } else {
-        .parse_selection(row$isolate_universe)
+        analysis_store$parse_selection(row$isolate_universe)
       }
       if (is.null(recorded)) {
         return(NULL)
@@ -239,6 +231,7 @@ server <- function(
           if (is.null(row)) "this analysis" else row$name,
           "' and all its saved plots and notes? This cannot be undone."
         ),
+        copies_note(db_path()),
         footer = list(
           actionButton(
             ns("confirm_delete_group"),
@@ -389,7 +382,8 @@ server <- function(
 
     # What the Analysis is about: the isolates of the given plots, plus its own
     # set where a plot does not say which it shows, or there is no plot to go by.
-    # `here` are those still in the database, `missing` the others.
+    # `here` are those still in the database, `missing` the others. Isolates whose
+    # names were taken out of the plots are neither.
     covered_isolates <- function(saved) {
       shown <- lapply(saved, plot_isolates)
       fixed <- !is.na(analysis_row()$isolate_selection %||% NA)
@@ -400,7 +394,7 @@ server <- function(
         }
       ))
       here <- intersect(wanted, store$isolates())
-      list(here = here, missing = setdiff(wanted, here))
+      list(here = here, missing = setdiff(wanted, c(here, analysis_store$REMOVED)))
     }
 
     # ------------------------------------------------------------ report ---
@@ -562,9 +556,10 @@ server <- function(
       left_out <- c(
         if (out$missing > 0L) {
           sprintf(
-            "%d isolate%s no longer in the database",
+            "%d isolate%s no longer in the database (the exported Analysis still names %s)",
             out$missing,
-            if (out$missing == 1L) "" else "s"
+            if (out$missing == 1L) "" else "s",
+            if (out$missing == 1L) "it" else "them"
           )
         },
         if (out$staged) "imported typing results"
@@ -618,7 +613,7 @@ server <- function(
               {
                 raw <- row$isolate_selection
                 if (!is.null(raw) && length(raw) == 1 && !is.na(raw)) {
-                  n <- length(fromJSON(raw))
+                  n <- length(analysis_store$parse_selection(raw))
                   span(
                     class = "ad-static-badge",
                     icon("lock"),

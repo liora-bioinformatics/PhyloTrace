@@ -269,6 +269,32 @@ log_typing <- function(event, detail = NULL) {
 }
 
 
+# Classical MLST cell: the registered ST number when known, otherwise a
+# badge flagging a novel profile (complete but unregistered), a partial one
+# (some loci uncalled) or an ambiguous one (several STs fit the call). Only
+# a "known" call has a single ST, so no other state ever prints a number.
+# While the strain is still running it shows the step's own state; "—" when
+# no classical scheme was used or the search returned nothing usable.
+st_cell <- function(status, st, state) {
+  if (is.na(status)) {
+    return(if (nzchar(state)) status_badge(state) else "—")
+  }
+  switch(
+    status,
+    known = htmlEscape(st),
+    # Same ST, reached through the scheme's profile table because a locus
+    # the scheme itself records as absent was not called.
+    inferred = sprintf(
+      '<span title="Locus absent - ST read from the scheme profile">%s*</span>',
+      htmlEscape(st)
+    ),
+    novel = '<span class="badge text-bg-warning">Novel</span>',
+    partial = '<span class="badge text-bg-secondary">Partial</span>',
+    ambiguous = '<span class="badge text-bg-secondary">Ambiguous</span>',
+    "—"
+  )
+}
+
 # Bootstrap badge class per typing outcome. Bootstrap 5 (shipped with bslib)
 # provides these `text-bg-*` utilities, so no custom CSS is needed.
 status_badge <- function(status) {
@@ -1596,12 +1622,15 @@ server <- function(
     # typing script plus the ordered list of assemblies / strain names it will
     # produce (strain name = file name without extension, as in loop-pymlst.sh).
     set_selection <- function(path) {
+      # Several files at once come from the assembly panel.
+      is_dir <- length(path) == 1L && dir.exists(path)
+      # The slash tells an issue report that the last part is a folder.
+      logged <- if (is_dir) paste0(path, "/") else path[1]
       if (identical(Typing$status, "running")) {
-        log_typing("Selection ignored: run in progress", path)
+        log_typing("Selection ignored: run in progress", logged)
         return(invisible())
       }
 
-      is_dir <- length(path) == 1L && dir.exists(path)
       files <- if (is_dir) {
         list.files(
           path,
@@ -1615,7 +1644,7 @@ server <- function(
 
       log_typing(
         if (is_dir) "Folder selected" else "File selected",
-        sprintf("%d genome(s) | %s", length(files), path[1])
+        sprintf("%d genome(s) | %s", length(files), logged)
       )
 
       Typing$genome_input <- path
@@ -2334,7 +2363,7 @@ server <- function(
       # trigger "row names contain missing values", so drop the names - the table
       # is rendered with rownames = FALSE regardless.
       data.frame(
-        File = basename(files),
+        File = htmlEscape(basename(files)),
         Status = unname(vapply(statuses, status_badge, character(1))),
         check.names = FALSE,
         stringsAsFactors = FALSE
@@ -2586,31 +2615,6 @@ server <- function(
         rep("", nrow(results))
       }
 
-      # Classical MLST cell: the registered ST number when known, otherwise a
-      # badge flagging a novel profile (complete but unregistered), a partial one
-      # (some loci uncalled) or an ambiguous one (several STs fit the call). Only
-      # a "known" call has a single ST, so no other state ever prints a number.
-      # While the strain is still running it shows the step's own state; "—" when
-      # no classical scheme was used or the search returned nothing usable.
-      st_cell <- function(status, st, state) {
-        if (is.na(status)) {
-          return(if (nzchar(state)) status_badge(state) else "—")
-        }
-        switch(
-          status,
-          known = as.character(st),
-          # Same ST, reached through the scheme's profile table because a locus
-          # the scheme itself records as absent was not called.
-          inferred = sprintf(
-            '<span title="Locus absent - ST read from the scheme profile">%s*</span>',
-            as.character(st)
-          ),
-          novel = '<span class="badge text-bg-warning">Novel</span>',
-          partial = '<span class="badge text-bg-secondary">Partial</span>',
-          ambiguous = '<span class="badge text-bg-secondary">Ambiguous</span>',
-          "—"
-        )
-      }
       st_column <- if ("cla_status" %in% names(results)) {
         vapply(
           seq_len(nrow(results)),
@@ -2620,7 +2624,7 @@ server <- function(
           character(1)
         )
       } else {
-        dash(results$st)
+        htmlEscape(dash(results$st))
       }
 
       # AMR screening cell: a hit count once done, a live "screening …" badge
@@ -3708,7 +3712,7 @@ server <- function(
         Typing$results <- results
         log_typing(
           "Allele calls missing",
-          paste(results$strain[lost], collapse = ", ")
+          sprintf("%d strain(s)", sum(lost))
         )
       }
 

@@ -219,6 +219,14 @@ materialize_mlst_scheme <- function(db_path, dir) {
   con <- connect(db_path, synchronous = NULL)
   on.exit(dbDisconnect(con))
   profiles <- dbGetQuery(con, "SELECT st, locus, allele FROM cla_scheme_profiles")
+  # The numbers the import accepts. Anything else, a tab above all, would change
+  # the file written below.
+  number_re <- "^[0-9]{1,9}$"
+  profiles <- profiles[
+    grepl(number_re, profiles$st) & grepl(number_re, profiles$allele),
+    ,
+    drop = FALSE
+  ]
   alleles <- dbGetQuery(
     con,
     "SELECT locus, allele, sequence FROM cla_scheme_alleles ORDER BY locus, allele"

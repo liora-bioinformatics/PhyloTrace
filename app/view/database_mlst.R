@@ -13,7 +13,6 @@ box::use(
   shinyjs[toggleState],
   shinyWidgets[show_toast, updateVirtualSelect],
   stats[setNames],
-  utils[write.csv],
 )
 
 box::use(
@@ -35,6 +34,7 @@ box::use(
     ],
   app / logic / mlst_scheme[mlst_scheme_info, store_mlst_scheme],
   app / logic / overview_ui,
+  app / logic / profile_io[write_delim_table],
   app / logic / setup_ui[setup_card, setup_note, stat_row],
   app / view / mlst_import,
 )
@@ -505,7 +505,7 @@ loci_info_server <- function(
     content = function(file) {
       li <- overview()$loci
       shiny$req(nrow(li) > 0)
-      write.csv(display_cols(li), file, row.names = FALSE)
+      write_delim_table(display_cols(li), file, sep = ",")
     }
   )
 
@@ -577,7 +577,7 @@ distribution_server <- function(input, output, overview, reason) {
     content = function(file) {
       sts <- overview()$sts
       shiny$req(nrow(sts) > 0)
-      write.csv(sts, file, row.names = FALSE)
+      write_delim_table(sts, file, sep = ",")
     }
   )
 }
@@ -698,7 +698,7 @@ diagnostics_server <- function(input, output, overview) {
     content = function(file) {
       rows <- isolates()
       shiny$req(nrow(rows) > 0)
-      write.csv(rows, file, row.names = FALSE)
+      write_delim_table(rows, file, sep = ",")
     }
   )
 }

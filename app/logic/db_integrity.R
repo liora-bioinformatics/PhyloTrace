@@ -11,10 +11,12 @@
 
 box::use(
   DBI[dbAppendTable, dbClearResult, dbConnect, dbDisconnect, dbExecute, dbFetch, dbGetQuery, dbListTables, dbSendQuery],
-  RSQLite[SQLite, SQLITE_RO],
+  RSQLite[SQLite],
   utils[capture.output, head],
 )
 box::use(
+  app / logic / db_compat[connect_ro],
+  app / logic / db_connect[quote_ident],
   app / logic / logging[log_event, logdir, session_log_file],
 )
 
@@ -56,9 +58,7 @@ is_corruption <- function(msg) {
 }
 
 open_ro <- function(path) {
-  con <- dbConnect(SQLite(), path, flags = SQLITE_RO, synchronous = NULL)
-  dbExecute(con, sprintf("PRAGMA busy_timeout = %d", getOption("phylotrace.integrity_busy_ms", 5000L)))
-  con
+  connect_ro(path, getOption("phylotrace.integrity_busy_ms", 5000L))
 }
 
 # An error that says the file could not be checked rather than that it is
@@ -185,14 +185,15 @@ orphans_of <- function(sets) {
 # fails is halved until the unreadable rows are isolated, so one bad page costs
 # its own rows rather than everything after it.
 copy_rows <- function(src, dst, table, indexes = character(0)) {
-  q <- sprintf('SELECT * FROM "%s" WHERE rowid BETWEEN ? AND ?', table)
-  q_one <- sprintf('SELECT * FROM "%s" WHERE rowid = ?', table)
+  from <- quote_ident(table)
+  q <- sprintf("SELECT * FROM %s WHERE rowid BETWEEN ? AND ?", from)
+  q_one <- sprintf("SELECT * FROM %s WHERE rowid = ?", from)
   # The table's own edges first; when a damaged edge page hides them, any of
   # its indexes knows the rowids too.
   bounds <- NULL
-  for (by in c("", sprintf(' INDEXED BY "%s"', indexes))) {
+  for (by in c("", sprintf(" INDEXED BY %s", quote_ident(indexes)))) {
     bounds <- tryCatch(
-      dbGetQuery(src, sprintf('SELECT min(rowid) AS lo, max(rowid) AS hi FROM "%s"%s', table, by)),
+      dbGetQuery(src, sprintf("SELECT min(rowid) AS lo, max(rowid) AS hi FROM %s%s", from, by)),
       error = function(e) NULL
     )
     if (!is.null(bounds)) break
@@ -201,7 +202,7 @@ copy_rows <- function(src, dst, table, indexes = character(0)) {
   if (is.null(bounds)) {
     # The b-tree's edges are unreadable: keep what a plain scan returns before
     # it hits the damage.
-    res <- dbSendQuery(src, sprintf('SELECT * FROM "%s"', table))
+    res <- dbSendQuery(src, sprintf("SELECT * FROM %s", from))
     on.exit(tryCatch(dbClearResult(res), error = function(e) NULL))
     repeat {
       chunk <- tryCatch(dbFetch(res, n = 10000), error = function(e) NULL)
@@ -242,7 +243,7 @@ indexed_counts <- function(con, master) {
   idx <- master$name[master$type == "index" & master$tbl_name == "mlst" & grepl("souche", master$sql)]
   for (i in idx) {
     n <- tryCatch(
-      dbGetQuery(con, sprintf('SELECT souche, count(*) AS n FROM mlst INDEXED BY "%s" GROUP BY souche', i)),
+      dbGetQuery(con, sprintf("SELECT souche, count(*) AS n FROM mlst INDEXED BY %s GROUP BY souche", quote_ident(i))),
       error = function(e) NULL
     )
     if (!is.null(n)) return(n)
@@ -252,7 +253,7 @@ indexed_counts <- function(con, master) {
 
 # A new database from every row of `src` that reads cleanly, schema included.
 rebuild <- function(src, dst_path, master) {
-  dst <- dbConnect(SQLite(), dst_path, synchronous = "off")
+  dst <- dbConnect(SQLite(), dst_path, synchronous = "off", loadable.extensions = FALSE)
   on.exit(dbDisconnect(dst))
   dbExecute(dst, sprintf("PRAGMA user_version = %d", dbGetQuery(src, "PRAGMA user_version")[[1]]))
   user <- master[!grepl("^sqlite_", master$name) & !is.na(master$sql), ]
@@ -269,9 +270,10 @@ rebuild <- function(src, dst_path, master) {
     if (!is.null(seq) && nrow(seq)) dbAppendTable(dst, "sqlite_sequence", seq)
   }
   dbExecute(dst, "COMMIT")
-  for (sql in user$sql[user$type != "table"]) {
+  # Indexes only: a trigger or view is never the app's own.
+  for (sql in user$sql[user$type == "index"]) {
     tryCatch(dbExecute(dst, sql), error = function(e) {
-      log_event("DB", "Repair: could not recreate", paste(sql, "-", conditionMessage(e)))
+      log_event("DB", "Repair: could not recreate an index", conditionMessage(e))
     })
   }
   lost
@@ -301,7 +303,7 @@ build_candidate <- function(con, master, d) {
   } else if (!file.copy(d$path, cand, overwrite = TRUE)) {
     stop("could not copy the database to ", cand)
   }
-  cc <- dbConnect(SQLite(), cand)
+  cc <- dbConnect(SQLite(), cand, loadable.extensions = FALSE)
   on.exit(dbDisconnect(cc))
   if (d$kind == "index") dbExecute(cc, "REINDEX")
   if (d$kind == "table") {
@@ -566,8 +568,8 @@ apply_repair <- function(d) {
     stop("The repaired file could not be moved into place; nothing was changed.", call. = FALSE)
   }
   log_event("DB", "Database repaired", sprintf(
-    "damaged file kept as %s; %d isolate(s) to retype: %s",
-    kept, length(d$retype), paste(d$retype, collapse = ", ")
+    "damaged file kept as %s; %d isolate(s) to retype",
+    kept, length(d$retype)
   ))
   kept
 }

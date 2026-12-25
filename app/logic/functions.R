@@ -11,6 +11,7 @@ box::use(
     value_box,
     value_box_theme
   ],
+  htmltools[htmlEscape],
   jsonlite[toJSON],
   shiny[div, icon, p, tagList],
   shinyjs[runjs],
@@ -120,6 +121,8 @@ table_loading <- function(label) {
 #' @return Character scalar of HTML markup.
 #' @export
 color_sequence <- function(sequence) {
+  # Text from the database. The entities hold no capital A, T, G or C.
+  sequence <- htmlEscape(sequence)
   sequence <- gsub("(A+)", "<span class='base-a'>\\1</span>", sequence, perl = TRUE)
   sequence <- gsub("(T+)", "<span class='base-t'>\\1</span>", sequence, perl = TRUE)
   sequence <- gsub("(G+)", "<span class='base-g'>\\1</span>", sequence, perl = TRUE)

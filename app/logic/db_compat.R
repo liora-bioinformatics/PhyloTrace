@@ -33,6 +33,9 @@ box::use(
   ],
   openssl[sha256],
 )
+box::use(
+  app / logic / db_connect[FOREIGN_SCHEMA_REASON, refuse_foreign_schema],
+)
 
 # Tables without which a file is not a PhyloTrace/pyMLST database at all.
 #' @export
@@ -67,15 +70,18 @@ AMR_KEY <- "amr_organism"
 #' Establishes a read-only SQLite connection. Callers must handle `dbDisconnect()`.
 #'
 #' @param db_path Character path to the target database.
-#' @return DBI connection object.
+#' @param busy_ms Milliseconds a statement waits for another writer's lock.
+#' @return DBI connection object. Raises for a database with triggers, views or
+#'   virtual tables, see [refuse_foreign_schema()].
 #' @export
-connect_ro <- function(db_path) {
+connect_ro <- function(db_path, busy_ms = 5000L) {
   # synchronous = NULL skips default PRAGMA, matching app pattern and failing silently for non-DBs
   con <- dbConnect(
     SQLite(),
     db_path,
     flags = SQLITE_RO,
-    synchronous = NULL
+    synchronous = NULL,
+    loadable.extensions = FALSE
   )
   # As a PRAGMA, not a dbConnect() argument: RSQLite accepts and silently drops
   # an unknown `busy_timeout =` argument, leaving the timeout at 0. Typing runs
@@ -83,7 +89,8 @@ connect_ro <- function(db_path) {
   # while that process holds the write lock must wait rather than fail outright.
   # Safe on a file that is not a database - the PRAGMA succeeds and the first
   # real query still raises "file is not a database", as callers expect.
-  dbExecute(con, "PRAGMA busy_timeout = 5000")
+  dbExecute(con, sprintf("PRAGMA busy_timeout = %d", as.integer(busy_ms)))
+  refuse_foreign_schema(con)
   con
 }
 
@@ -119,7 +126,14 @@ check_db_loadable <- function(db_path) {
     ))
   }
 
-  con <- tryCatch(.connect_ro(db_path), error = function(e) NULL)
+  con <- tryCatch(
+    .connect_ro(db_path),
+    foreign_schema = function(e) e,
+    error = function(e) NULL
+  )
+  if (inherits(con, "foreign_schema")) {
+    return(list(ok = FALSE, reason = FOREIGN_SCHEMA_REASON))
+  }
   if (is.null(con)) {
     return(list(
       ok = FALSE,
@@ -234,6 +248,7 @@ attach_ro <- function(con, path, alias) {
     sprintf("ATTACH DATABASE ? AS %s", alias),
     params = list(paste0(.db_uri(path), "?mode=ro"))
   )
+  refuse_foreign_schema(con, alias)
 }
 
 # Extracts the first non-null/non-empty scalar value from a vector.

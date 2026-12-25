@@ -36,7 +36,7 @@ box::use(
   rlang[`%||%`],
   stats[setNames],
   tools[file_ext, file_path_sans_ext],
-  utils[read.table],
+  utils[head, read.table],
   zip[zip],
 )
 
@@ -368,15 +368,16 @@ format_profile <- function(profile, preset = "phylotrace") {
 }
 
 # A cell a spreadsheet would run as a formula (CSV injection), unless it is
-# plainly a number such as "-12.5".
-.FORMULA_RE <- "^[=+@\t\r-]"
-.NUMBER_RE <- "^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$"
+# plainly a number such as "-12.5" or a lone sign (a strand, an empty value).
+.FORMULA_RE <- "^[=+@\t\r\n-]"
+.NUMBER_RE <- "^([+-]|[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?)$"
 
 #' Make Cells Safe to Open in a Spreadsheet
 #'
 #' Prefixes a single quote to every cell starting with `=`, `+`, `-`, `@`, a
-#' tab or a carriage return that is not a plain number, so a spreadsheet shows
-#' it as text instead of running it as a formula. `unguard_cells()` undoes it.
+#' tab or a line break that is not a plain number or a lone sign, so a
+#' spreadsheet shows it as text instead of running it as a formula.
+#' `unguard_cells()` undoes it.
 #'
 #' @param x Character vector.
 #' @return `x`, guarded.
@@ -396,7 +397,7 @@ guard_cells <- function(x) {
 #' @return `x` without the guard quote.
 #' @export
 unguard_cells <- function(x) {
-  hit <- !is.na(x) & grepl("^'[=+@\t\r-]", x)
+  hit <- !is.na(x) & grepl("^'[=+@\t\r\n-]", x)
   x[hit] <- substring(x[hit], 2L)
   x
 }
@@ -666,6 +667,17 @@ export_typing_results <- function(
   } else if (identical(sequences, "per_locus")) {
     progress(0.7, "Writing per-locus sequences …")
     per <- allele_fasta_per_locus(db_path, isolates)
+    # Loci become file names, and their names come out of the database.
+    bad <- !nzchar(names(per)) |
+      grepl('[/\\\\:*?"<>|[:cntrl:]]|^[.]', names(per)) |
+      duplicated(tolower(names(per)))
+    if (any(bad)) {
+      stop(
+        "This database has locus names that cannot be used as file names (",
+        paste0("'", head(names(per)[bad], 5L), "'", collapse = ", "),
+        "). Export the sequences as one FASTA file instead."
+      )
+    }
     dir.create(file.path(stage, "alleles"))
     for (locus in names(per)) {
       writeLines(

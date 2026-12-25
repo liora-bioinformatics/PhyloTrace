@@ -5,7 +5,7 @@ box::use(
   DBI[dbConnect, dbDisconnect, dbExecute, dbGetQuery],
   RSQLite[SQLite],
   testthat[
-    expect_error, expect_false, expect_identical, expect_silent, expect_true,
+    expect_error, expect_false, expect_identical, expect_no_warning, expect_true,
     test_that
   ],
   withr[local_options, local_tempdir],
@@ -80,6 +80,8 @@ test_that("connecting while another writer holds the lock does not warn (PB-68)"
 
   # RSQLite used to warn "Couldn't set synchronous mode: database is locked"
   # here, once per connection, for the length of a typing run.
-  expect_silent(con <- db_connect$connect(path))
-  dbDisconnect(con)
+  # The schema could not be checked, so no connection is handed out either.
+  expect_no_warning(
+    expect_error(db_connect$connect(path), "locked")
+  )
 })

@@ -11,7 +11,7 @@ box::use(
   shinyjs[toggleState],
   shinyWidgets[show_toast, updateVirtualSelect],
   stats[median, setNames],
-  utils[head, write.csv],
+  utils[head],
 )
 
 box::use(
@@ -25,6 +25,7 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / overview_ui,
+  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -387,7 +388,7 @@ loci_info_server <- function(input, output, session, db_path, overview) {
     content = function(file) {
       li <- overview()$loci
       shiny$req(nrow(li) > 0)
-      write.csv(display_cols(li), file, row.names = FALSE)
+      write_delim_table(display_cols(li), file, sep = ",")
     }
   )
 
@@ -586,7 +587,7 @@ diagnostics_server <- function(input, output, overview) {
     content = function(file) {
       rows <- isolates()
       shiny$req(nrow(rows) > 0)
-      write.csv(rows, file, row.names = FALSE)
+      write_delim_table(rows, file, sep = ",")
     }
   )
 }

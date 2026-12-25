@@ -21,7 +21,7 @@ box::use(
 box::use(
   app / logic / amr[AMR_ORGANISM_KEY],
   app / logic / db_compat[REF_SOUCHE, attach_ro, connect_ro],
-  app / logic / db_connect[connect],
+  app / logic / db_connect[connect, quote_ident],
   app / logic / geocode_cache[build_place_strings, GEOCODE_TABLE],
   app / logic / logging[log_event],
   app / logic / mlst_scheme[MLST_SCHEME_TABLES],
@@ -151,9 +151,6 @@ exportable_custom_fields <- function(db_path) {
 #' @export
 METADATA_FIXED_COLS <- c("isolate", "organism")
 
-# Escapes double quotes in SQLite identifiers for safe query construction.
-.quote_ident <- function(x) paste0('"', gsub('"', '""', x), '"')
-
 # Default progress callback placeholder.
 .noop_progress <- function(frac, msg) invisible(NULL)
 
@@ -266,7 +263,7 @@ export_preview <- function(
     con,
     sprintf(
       "UPDATE main.typing_provenance SET %s",
-      paste(paste(.quote_ident(drop), "= NULL"), collapse = ", ")
+      paste(paste(quote_ident(drop), "= NULL"), collapse = ", ")
     )
   ))
 }
@@ -448,7 +445,7 @@ export_database <- function(
       con,
       sprintf(
         "CREATE TABLE metadata (%s)",
-        paste(paste(.quote_ident(meta_cols), "TEXT"), collapse = ", ")
+        paste(paste(quote_ident(meta_cols), "TEXT"), collapse = ", ")
       )
     )
   }
@@ -505,7 +502,7 @@ export_database <- function(
 
       if (write_meta) {
         progress(0.8, "Copying metadata …")
-        cols <- paste(.quote_ident(meta_cols), collapse = ", ")
+        cols <- paste(quote_ident(meta_cols), collapse = ", ")
         DBI$dbExecute(
           con,
           sprintf(

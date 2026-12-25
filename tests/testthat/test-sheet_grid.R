@@ -309,8 +309,8 @@ test_that("patch_cells() sends each cell's stored value at 0-based grid position
   expect_identical(sent$message$id, "grid")
   expect_identical(unlist(sent$message$rows), c(1L, 0L, 1L))
   expect_identical(unlist(sent$message$cols), c(1L, 2L, 2L))
-  # Escaped as datatable() escapes the text it sends; numbers stay numbers.
-  expect_identical(sent$message$values[[1]], "a&lt;b &amp; c")
+  # As stored: the grid escapes text where it draws it (text_cells()).
+  expect_identical(sent$message$values[[1]], "a<b & c")
   expect_identical(sent$message$values[[2]], 1.5)
   expect_true(is.na(sent$message$values[[3]]))
 })

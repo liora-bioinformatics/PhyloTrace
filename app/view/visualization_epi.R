@@ -39,6 +39,7 @@ box::use(
     pickerOptions,
     updateVirtualSelect
   ],
+  jsonlite[toJSON],
   rlang[`%||%`],
   utils[modifyList],
 )
@@ -1501,9 +1502,9 @@ server <- function(
               title = "Remove annotation",
               `aria-label` = paste("Remove annotation", anno$label),
               onclick = sprintf(
-                "Shiny.setInputValue('%s', '%s', {priority: 'event'})",
+                "Shiny.setInputValue('%s', %s, {priority: 'event'})",
                 ns("anno_delete"),
-                anno$id
+                toJSON(anno$id, auto_unbox = TRUE)
               ),
               shiny$icon("xmark")
             )
@@ -2448,6 +2449,8 @@ server <- function(
       # before the mapping rewrite carries no .layers at all, so its flat keys
       # are rebuilt into one.
       layers <- normalize_layers(vals$.layers, LAYER_DEFAULTS, MEDIUM)
+      # Counted before any is dropped, so the next id is one no layer has.
+      n_saved <- length(layers)
       if (!is.null(layers)) {
         # A saved layer on a column this database no longer has — or on the
         # plotted date, which nothing should be split by — is dropped rather
@@ -2460,7 +2463,7 @@ server <- function(
       }
       if (!is.null(layers)) {
         epi_layers(layers)
-        epi_layer_seq(length(layers))
+        epi_layer_seq(max(n_saved, length(layers)))
       }
 
       # Through as_epi_annotations() rather than straight in: the snapshot came
