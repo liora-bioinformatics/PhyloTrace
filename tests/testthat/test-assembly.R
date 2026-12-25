@@ -190,13 +190,15 @@ test_that("the log gives each isolate its state, a half-written line included", 
     ),
     event(isolate = "B", event = "failed", reason = "Too few"),
     event(isolate = "C", event = "start"),
-    event(isolate = "C", event = "step", step = "trim"),
+    event(isolate = "C", event = "step", step = "assemble", at = 0.05),
+    event(isolate = "C", event = "progress", at = 0.27),
     event(isolate = "other", event = "failed", reason = "?"),
     "@assembly {\"isolate\": \"D\", \"eve"
   )
   got <- assembly$parse_assembly_log(lines, c("A", "B", "C", "D"))
   expect_identical(got$status, c("Assembled", "Failed", "Running", "Pending"))
-  expect_identical(got$step[3], "trim")
+  expect_identical(got$step[3], "assemble")
+  expect_equal(got$at, c(0, 0, 0.27, 0))
   expect_equal(got$depth[1], 60)
   expect_identical(got$warnings[1], "w1\nw2")
   expect_identical(got$reason[2], "Too few")
@@ -289,9 +291,11 @@ test_that("the module runs a job and hands over what was assembled", {
       session$setInputs(start = 1)
       expect_true(active())
       expect_identical(progress()$text, "Preparing the assembly ...")
-      cat("@assembly {\"isolate\":\"A\",\"event\":\"start\"}\n@assembly {\"isolate\":\"A\",\"event\":\"step\",\"step\":\"trim\"}\ntool output\n", file = log)
+      cat("@assembly {\"isolate\":\"A\",\"event\":\"start\"}\n@assembly {\"isolate\":\"A\",\"event\":\"step\",\"step\":\"trim\",\"at\":0.02}\ntool output\n", file = log)
       session$elapse(1100)
-      expect_identical(progress()$text, "A: Trimming Illumina reads (step 2 of 4)")
+      expect_identical(progress()$text, "A (1 of 2): Trimming Illumina reads")
+      expect_equal(progress()$percent, 2)
+      expect_identical(queue()$input, c("Illumina", "Illumina"))
       expect_identical(c(progress()$done, progress()$total), c(0L, 2L))
       expect_identical(log_text(), "tool output")
       expect_identical(started$sets$isolate, c("A", "C"))
@@ -300,6 +304,9 @@ test_that("the module runs a job and hands over what was assembled", {
 
       cat("@assembly {\"isolate\":\"A\",\"event\":\"done\",\"fasta\":\"/mnt/c/A.fasta\",\"qc\":{},\"warnings\":[]}\n", file = log)
       alive <<- FALSE
+      session$elapse(1000)
+      expect_true(active())
+      expect_identical(c(progress()$percent, progress()$done), c(100, 1))
       session$elapse(1500)
       expect_false(active())
       expect_identical(Run$results$status, c("Assembled", "Failed"))
@@ -308,19 +315,31 @@ test_that("the module runs a job and hands over what was assembled", {
       expect_true(finished()$type)
       expect_match(progress()$text, "finished: 1 of 2")
       expect_identical(progress()$done, 2L)
-      expect_false(progress()$ok)
+      expect_true(progress()$warn)
 
       # A stopped run hands over what is done, but types nothing by itself.
       alive <<- TRUE
       session$setInputs(start = 2)
       cat("@assembly {\"isolate\":\"A\",\"event\":\"reused\",\"fasta\":\"/mnt/c/A.fasta\",\"qc\":{},\"warnings\":[]}\n", file = log)
-      session$setInputs(stop = 1)
+      session$returned$terminate()
       session$elapse(1500)
       expect_identical(Run$results$status, c("Reused", "Stopped"))
       expect_false(finished()$type)
       expect_identical(finished()$n, 2L)
     }
   )
+})
+
+test_that("the progress bar follows one isolate until it was shown finished", {
+  look <- function(...) data.frame(status = c(...))
+  next_shown <- view_impl$next_shown
+  expect_null(next_shown(look("Pending", "Pending"), NULL, NULL))
+  before <- look("Running", "Running", "Pending")
+  expect_identical(next_shown(before, NULL, look("Pending", "Pending", "Pending")), 1L)
+  now <- look("Assembled", "Running", "Running")
+  expect_identical(next_shown(now, 1L, before), 1L)
+  expect_identical(next_shown(now, 1L, now), 2L)
+  expect_identical(next_shown(look("Assembled", "Failed", "Assembled"), 2L, now), 2L)
 })
 
 test_that("the record of an assembly follows its isolate", {
@@ -380,6 +399,36 @@ test_that("typing records how an assembled genome was made, and nothing for othe
     on.exit(DBI::dbDisconnect(con))
     expect_identical(DBI::dbReadTable(con, "assembly_provenance")$isolate, "A")
   })
+})
+
+test_that("one queue shows reads, genomes and typed isolates", {
+  impl <- environment(typing$server)
+  what <- function(q) with(impl$queue_summary(q), paste(n, what))
+  # FASTA files alone; one name is taken.
+  q <- impl$genome_queue(c("/x/A.fasta", "/x/B.fa"), c("A", "B"), NULL, NULL, "B", character(0))
+  expect_identical(q$label, c("A.fasta", "B.fa"))
+  expect_identical(q$typing, c("Will be typed", "Name in database"))
+  expect_identical(what(q), c("1 to type", "1 skipped"))
+  # Reads being assembled: nothing has a file yet.
+  asm <- data.frame(
+    isolate = c("A", "B", "C", "D"), status = c("Reused", "Running", "Failed", "Pending"),
+    at = c(1, 0.4, 0.1, 0), input = "Illumina"
+  )
+  q <- impl$genome_queue(character(0), character(0), asm, NULL, character(0), "D")
+  expect_identical(q$assembly, c("Assembled", "Running", "Failed", "Waiting"))
+  expect_identical(q$typing, c("Will be typed", "Will be typed", "", "Excluded"))
+  expect_identical(what(q), c("2 to assemble", "2 to type", "1 not assembled", "1 excluded"))
+  # Typed: in the database by this run, not skipped because of it.
+  results <- data.frame(strain = "A", status = "Added")
+  q <- impl$genome_queue("/x/A.fasta", "A", asm[1, ], results, "A", character(0))
+  expect_identical(q$typing, "Added")
+  expect_identical(what(q), "1 typed")
+  # Start would type a failed one again, but not one left out since.
+  results <- data.frame(strain = c("A", "B"), status = c("Error", "Stopped"))
+  q <- impl$genome_queue(c("/x/A.fa", "/x/B.fa"), c("A", "B"), NULL, results, character(0), "B")
+  expect_identical(q$typing, c("Error", "Excluded"))
+  expect_identical(what(q), c("1 not typed", "1 excluded"))
+  expect_identical(nrow(impl$genome_queue(character(0), character(0), NULL, NULL, NULL, character(0))), 0L)
 })
 
 test_that("finished assemblies become the genomes to type", {

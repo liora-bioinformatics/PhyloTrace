@@ -23,6 +23,7 @@ Progress goes to stdout as "@assembly {json}" lines between the tools' own
 output. Standard library only; the tools are looked up on PATH.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -65,6 +66,19 @@ GOOD_DEPTH = 50
 # What one isolate gets of the machine; see side_by_side().
 CORES_EACH = 4
 MEMORY_EACH = 6
+
+# How far an isolate is when each step starts, as a share of its whole time.
+# Only the app's progress bar uses it, so a rough measure will do.
+STARTS = {
+    "illumina": {"read": 0, "trim": 0.02, "assemble": 0.05, "check": 0.92},
+    "ont": {"read": 0, "filter": 0.02, "assemble": 0.08, "orient": 0.88, "check": 0.91},
+    "hybrid": {
+        "read": 0, "filter": 0.02, "assemble": 0.07, "orient": 0.70, "trim": 0.72, "polish": 0.74, "check": 0.93,
+    },
+}
+
+# The same within Flye, by the stages its log names.
+FLYE_STARTS = {"assembly": 0, "consensus": 0.6, "repeat": 0.72, "contigger": 0.76, "polishing": 0.78, "finalize": 0.99}
 
 # Sites with a second base per 10 kb above which a sample is reported as mixed.
 MAX_MIXED = 1.0
@@ -161,10 +175,22 @@ def finish(process):
     return code
 
 
-def run(command, what, stdout=None, cwd=None):
-    """Run one tool; its output goes to the log. Raises when it fails."""
+def run(command, what, stdout=None, cwd=None, watch=None):
+    """Run one tool; its output goes to the log. Raises when it fails.
+
+    `watch` is called every few seconds while the tool runs.
+    """
     print("$ " + " ".join(command), flush=True)
-    code = finish(start(command, stdin=subprocess.DEVNULL, stdout=stdout or sys.stdout, cwd=cwd))
+    process = start(command, stdin=subprocess.DEVNULL, stdout=stdout or sys.stdout, cwd=cwd)
+    while watch:
+        try:
+            process.wait(3)
+            break
+        except subprocess.TimeoutExpired:
+            # Reporting must not cost an assembly, as with a full disk.
+            with contextlib.suppress(OSError):
+                watch()
+    code = finish(process)
     if code != 0:
         why = " (out of memory?)" if code in (-9, 137) else ""
         raise AssemblyError(f"{what} failed with status {code}{why}. See the log.")
@@ -180,6 +206,27 @@ def tool_version(tool):
     # A program name may hold digits (bwa-mem2), so the version needs a dot.
     found = re.search(r"\d+\.\d+[\w.+-]*", r.stdout + r.stderr)
     return found.group(0) if found else None
+
+
+def read_log(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def spades_share(folder):
+    """How much of its work SPAdes has done: it takes one K-mer length after the other."""
+    begun = len(re.findall(r"^===== K\d+ started", read_log(os.path.join(folder, "spades.log")), re.M))
+    planned = len(set(re.findall(r"/K(\d+)/", read_log(os.path.join(folder, "run_spades.sh")))))
+    return max(0, begun - 1) / max(begun, planned, 1)
+
+
+def flye_share(folder):
+    """How much of its work Flye has done."""
+    stages = re.findall(r">>>STAGE: (\w+)", read_log(os.path.join(folder, "flye.log")))
+    return max((FLYE_STARTS.get(stage, 0) for stage in stages), default=0)
 
 
 # --- Reads -------------------------------------------------------------------
@@ -478,11 +525,22 @@ class Isolate:
 
     def step(self, name):
         print(f"--- {self.name}: {name}", flush=True)
-        emit(self.name, "step", step=name)
+        self.at = STARTS[self.kind][name]
+        emit(self.name, "step", step=name, at=self.at)
 
-    def tool(self, command, what, stdout=None):
+    def assembling(self, share):
+        """Report how far the assembler itself is."""
+        starts = STARTS[self.kind]
+        begin = starts["assemble"]
+        end = min(at for at in starts.values() if at > begin)
+        at = round(begin + (end - begin) * share, 3)
+        if at > self.at:
+            self.at = at
+            emit(self.name, "progress", at=at)
+
+    def tool(self, command, what, stdout=None, watch=None):
         self.commands.append(" ".join(command).replace(self.work, "$WORK"))
-        run(command, what, stdout=stdout, cwd=self.work)
+        run(command, what, stdout=stdout, cwd=self.work, watch=watch)
 
     def check(self):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ +-]*", self.name):
@@ -573,6 +631,7 @@ class Isolate:
             ["spades.py", "--isolate", "-1", reads[0], "-2", reads[1], "-o", self.path("spades"),
              "-t", self.threads, "-m", str(self.memory)],
             "SPAdes",
+            watch=lambda: self.assembling(spades_share(self.path("spades"))),
         )
         contigs = []
         for name, sequence in read_fasta(self.path("spades/contigs.fasta")):
@@ -608,6 +667,7 @@ class Isolate:
         self.tool(
             ["flye", "--nano-hq", reads, "--out-dir", self.path("flye"), "--threads", self.threads, "--deterministic"],
             "Flye",
+            watch=lambda: self.assembling(flye_share(self.path("flye"))),
         )
         info = {}
         with open(self.path("flye/assembly_info.txt"), encoding="ascii") as handle:

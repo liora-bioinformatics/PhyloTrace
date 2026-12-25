@@ -9,7 +9,7 @@ box::use(
   bslib[accordion_panel, tooltip],
   DT[datatable, dataTableProxy, DTOutput, JS, renderDT, replaceData, selectRows],
   htmltools[htmlEscape],
-  rlang[`%||%`],
+  rlang[`%|%`, `%||%`],
   shiny[
     actionButton,
     checkboxInput,
@@ -74,13 +74,6 @@ STEP_LABELS <- c(
   check = "Checking the assembly"
 )
 
-# The steps of each read type in the order assemble.py takes them.
-STEPS <- list(
-  illumina = c("read", "trim", "assemble", "check"),
-  ont = c("read", "filter", "assemble", "orient", "check"),
-  hybrid = c("read", "filter", "assemble", "orient", "trim", "polish", "check")
-)
-
 LOG_TAIL <- 400L
 
 # Only names can be edited. DT opens a greyed-out editor in the other cells, so
@@ -120,23 +113,16 @@ sets_table <- function(sets, names) {
   )
 }
 
-# What the isolates being worked on are at: "A: Assembling (step 3 of 4)".
-progress_text <- function(results, kinds) {
-  running <- which(results$status == "Running" & !is.na(results$step))
-  if (!length(running)) {
-    return("Preparing the assembly ...")
-  }
-  steps <- STEPS[kinds[running]]
-  paste(
-    sprintf(
-      "%s: %s (step %d of %d)",
-      results$isolate[running],
-      STEP_LABELS[results$step[running]],
-      mapply(match, results$step[running], steps),
-      lengths(steps)
-    ),
-    collapse = " | "
-  )
+is_open <- function(status) status %in% c("Pending", "Running")
+is_done <- function(status) status %in% c("Assembled", "Reused", "Failed")
+
+# The isolate the progress bar follows, as a row of `results`. Isolates are
+# assembled side by side, but a bar can only fill for one: it stays with one
+# until that has been shown finished (it was in `before`, the results of the
+# last look), then takes the first of those still running.
+next_shown <- function(results, shown, before) {
+  running <- which(results$status == "Running")
+  if (length(running) && (is.null(shown) || is_done(before$status[shown]))) running[1] else shown
 }
 
 # The rows of the results table while and after a run.
@@ -190,10 +176,6 @@ panel <- function(id) {
     icon = icon("puzzle-piece"),
     div(
       class = "typing-scrollpane",
-      div(
-        class = "typing-selection-toolbar",
-        actionButton(ns("stop"), "Stop assembly", icon = icon("stop"), class = "btn-sm btn-danger")
-      ),
       DTOutput(ns("results"))
     )
   )
@@ -208,9 +190,12 @@ panel <- function(id) {
 #' @return List of reactives: `finished`, a list with the FASTA `files` of the
 #'   last run, whether to `type` them right away and the run's number `n`
 #'   (`NULL` before the first), `active`, `TRUE` while a run is going, `log`,
-#'   the tools' output, and `progress`, a list with the number of isolates
-#'   `done` and in `total`, the status line's `text` and whether every isolate
-#'   was assembled (`ok`); `NULL` before the first run.
+#'   the tools' output, `queue`, a data frame of the last run's isolates with
+#'   their `input`, `status` and share of the work done (`at`), and `progress`,
+#'   a list for the page's progress bar: the `percent` of the isolate it follows,
+#'   the number of isolates `done` and in `total`, the status line's `text` and
+#'   whether there is something to `warn` of; the last two are `NULL` before the
+#'   first run. `terminate` is a function that ends the run.
 #' @export
 server <- function(
   id,
@@ -219,7 +204,7 @@ server <- function(
 ) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
-    Run <- reactiveValues(status = "idle", results = NULL, stopped = FALSE, type = FALSE)
+    Run <- reactiveValues(status = "idle", results = NULL, inputs = NULL, shown = NULL, stopped = FALSE, type = FALSE)
     sets <- reactiveVal(NULL)
     isolate_names <- reactiveVal(character(0))
     finished <- reactiveVal(NULL)
@@ -255,7 +240,7 @@ server <- function(
       dir <- picked()
       req(length(dir) == 1L, dir.exists(dir))
       if (active() || isTRUE(busy())) {
-        showNotification("Wait for the current run to finish, or stop it.", type = "warning")
+        showNotification("Wait for the current run to finish, or terminate it.", type = "warning")
         return()
       }
       found <- tryCatch(find_read_sets(dir), error = function(e) e)
@@ -461,7 +446,9 @@ server <- function(
       live$proc <- proc
       live$log_file <- log_file
       live$isolates <- chosen$isolate
-      live$kinds <- chosen$kind
+      live$over <- FALSE
+      Run$inputs <- unname(KIND_LABELS[chosen$kind])
+      Run$shown <- NULL
       log_text("")
       Run$stopped <- FALSE
       Run$type <- isTRUE(input$type_after)
@@ -470,14 +457,13 @@ server <- function(
       log_run("Started", sprintf("%d isolate(s) | log=%s", nrow(chosen), log_file))
     })
 
-    observeEvent(input$stop, {
-      req(active())
+    stop_run <- function() stop_assembly(live$proc)
+    # Not `stop`, which would hide R's own in this module.
+    terminate <- function() {
       log_run("Stop requested")
       Run$stopped <- TRUE
       stop_run()
-    })
-
-    stop_run <- function() stop_assembly(live$proc)
+    }
     session$onSessionEnded(stop_run)
 
     observe({
@@ -486,14 +472,17 @@ server <- function(
       lines <- readLines(live$log_file, warn = FALSE)
       results <- parse_assembly_log(lines, live$isolates)
       log_text(paste(utils::tail(lines[!startsWith(lines, "@assembly ")], LOG_TAIL), collapse = "\n"))
-      if (alive) {
+      stopped <- isolate(Run$stopped)
+      Run$shown <- next_shown(results, isolate(Run$shown), isolate(Run$results))
+      # The last isolate, too, is shown at 100% for a moment.
+      if (alive || !(live$over || stopped)) {
+        live$over <- !alive
         Run$results <- results
         invalidateLater(1000, session)
         return()
       }
       # Whatever was still open when the process ended did not get a result.
-      open <- results$status %in% c("Pending", "Running")
-      stopped <- isolate(Run$stopped)
+      open <- is_open(results$status)
       results$status[open] <- if (stopped) "Stopped" else "Failed"
       if (!stopped) {
         results$reason[open] <- "The assembly ended unexpectedly. See the log."
@@ -519,8 +508,6 @@ server <- function(
     })
 
     # --- Panel -----------------------------------------------------------------
-
-    observe(toggleState("stop", condition = active()))
 
     output$summary <- renderUI({
       results <- req(Run$results)
@@ -560,6 +547,11 @@ server <- function(
       replaceData(results_proxy, results_table(req(Run$results)), rownames = FALSE, resetPaging = FALSE)
     })
 
+    queue <- reactive({
+      results <- req(Run$results)
+      cbind(results[c("isolate", "status", "at")], input = Run$inputs)
+    })
+
     progress <- reactive({
       results <- Run$results
       if (is.null(results)) {
@@ -567,23 +559,41 @@ server <- function(
       }
       total <- nrow(results)
       assembled <- sum(!is.na(results$fasta))
+      shown <- Run$shown
+      status <- if (is.null(shown)) "Pending" else results$status[shown]
       list(
-        done = sum(!results$status %in% c("Pending", "Running", "Stopped")),
+        percent = if (is.null(shown)) 0 else if (is_done(status)) 100 else round(100 * results$at[shown]),
+        done = sum(is_done(results$status)),
         total = total,
-        ok = assembled == total,
-        text = if (active()) {
-          progress_text(results, live$kinds)
-        } else {
+        warn = status == "Failed" || (!active() && assembled < total),
+        text = if (!active()) {
           sprintf(
             "Assembly %s: %d of %d genome(s) assembled.",
-            if (Run$stopped) "stopped" else "finished",
+            if (Run$stopped) "terminated" else "finished",
             assembled,
             total
+          )
+        } else if (is.null(shown)) {
+          "Preparing the assembly ..."
+        } else {
+          sprintf(
+            "%s (%d of %d): %s",
+            results$isolate[shown],
+            shown,
+            total,
+            if (is_done(status)) status else STEP_LABELS[results$step[shown]] %|% "Starting"
           )
         }
       )
     })
 
-    list(finished = finished, active = active, log = log_text, progress = progress)
+    list(
+      finished = finished,
+      active = active,
+      log = log_text,
+      queue = queue,
+      progress = progress,
+      terminate = terminate
+    )
   })
 }

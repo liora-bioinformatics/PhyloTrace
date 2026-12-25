@@ -10,6 +10,7 @@ box::use(
   jsonlite[fromJSON, parse_json, toJSON],
   openssl[sha256],
   processx[process],
+  rlang[`%||%`],
   utils[read.csv],
 )
 box::use(
@@ -322,8 +323,8 @@ write_assembly_job <- function(
 #' @param lines Character vector. The log so far.
 #' @param isolates Character vector. The isolates of the run, in order.
 #' @return Data frame with one row per isolate: `status` (`"Pending"`,
-#'   `"Running"`, `"Assembled"`, `"Reused"`, `"Failed"`), `step`, `fasta`,
-#'   `depth`, `contigs`, `total_length`, `n50`, `gc`, `warnings` (one string
+#'   `"Running"`, `"Assembled"`, `"Reused"`, `"Failed"`), `step`, `at` (share of
+#'   its work done, 0 to 1), `fasta`, `depth`, `contigs`, `total_length`, `n50`, `gc`, `warnings` (one string
 #'   per isolate, lines separated by a line feed) and `reason`.
 #' @export
 parse_assembly_log <- function(lines, isolates) {
@@ -332,6 +333,7 @@ parse_assembly_log <- function(lines, isolates) {
     isolate = isolates,
     status = rep("Pending", n),
     step = rep(NA_character_, n),
+    at = rep(0, n),
     fasta = rep(NA_character_, n),
     depth = rep(NA_real_, n),
     contigs = rep(NA_real_, n),
@@ -344,6 +346,10 @@ parse_assembly_log <- function(lines, isolates) {
   )
   marker <- "@assembly "
   events <- substring(lines[startsWith(lines, marker)], nchar(marker) + 1L)
+  # Of an isolate's many progress events only the latest counts. This runs once
+  # a second, and parsing JSON is what takes the time.
+  kind <- sub('("event": ?"progress"),.*\\}$', "\\1", events)
+  events <- events[!duplicated(kind, fromLast = TRUE)]
   for (event in events) {
     # The last line can be half written while the run is going.
     e <- tryCatch(parse_json(event, simplifyVector = TRUE), error = function(err) NULL)
@@ -354,7 +360,11 @@ parse_assembly_log <- function(lines, isolates) {
     switch(
       e$event,
       start = out$status[i] <- "Running",
-      step = out$step[i] <- e$step,
+      step = ,
+      progress = {
+        out$step[i] <- e$step %||% out$step[i]
+        out$at[i] <- e$at %||% out$at[i]
+      },
       failed = {
         out$status[i] <- "Failed"
         out$reason[i] <- e$reason

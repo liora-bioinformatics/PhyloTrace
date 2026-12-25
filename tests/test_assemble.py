@@ -179,6 +179,20 @@ class Parts(unittest.TestCase):
         for models in ([], [name + "hac@v5.0.0"], [name + "sup@v4.3.0"], [name + "sup"], ["dna_r9.4.1_e8_sup@v3.3"]):
             self.assertEqual(len(self.review("ont", {}, models)), 1, models)
 
+    def test_progress_of_the_assemblers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual((asm.spades_share(folder), asm.flye_share(folder)), (0, 0), "nothing written yet")
+            Path(folder, "run_spades.sh").write_text("".join(f"core /w/spades/K{k}/configs\n" for k in (21, 33, 55, 77)))
+            log = Path(folder, "spades.log")
+            log.write_text("===== K21 started. \n")
+            self.assertEqual(asm.spades_share(folder), 0)
+            log.write_text("===== K21 started. \n===== K21 finished. \n===== K33 started. \n")
+            self.assertEqual(asm.spades_share(folder), 0.25)
+            Path(folder, "flye.log").write_text("[x] INFO: >>>STAGE: configure\n[x] INFO: >>>STAGE: consensus\n")
+            self.assertEqual(asm.flye_share(folder), asm.FLYE_STARTS["consensus"])
+        for kind, starts in asm.STARTS.items():
+            self.assertEqual(list(starts.values()), sorted(starts.values()), kind)
+
 
 @unittest.skipUnless(os.name == "posix", "the stand-in tools are POSIX scripts")
 class Runs(unittest.TestCase):

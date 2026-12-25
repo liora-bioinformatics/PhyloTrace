@@ -52,6 +52,7 @@ box::use(
     useShinyjs,
     disabled,
     toggleClass,
+    html,
     toggleState,
     disable,
     enable,
@@ -317,10 +318,79 @@ status_badge_class <- function(status) {
     Pending = "text-bg-light text-dark",
     Stopped = "text-bg-warning",
     "Will be typed" = "text-bg-success",
+    Assembled = "text-bg-success",
+    Failed = "text-bg-danger",
+    Waiting = "text-bg-light text-dark",
     "Name in database" = "text-bg-warning",
     Skipped = "text-bg-warning",
     "text-bg-light"
   )
+}
+
+# The genomes of the Selected Genomes panel, one row each, from the choice of
+# reads or FASTA files to the typed isolate: which `input` a genome comes from,
+# how its `assembly` stands ("" for a FASTA file) and what `typing` made, or
+# will make, of it ("" for one that could not be assembled).
+#
+# `assembly` is the queue of the assembly the selection comes from, NULL for
+# FASTA files. An isolate's name alone decides whether it can be typed (pyMLST
+# rejects one already in the database), so this is known before anything runs.
+genome_queue <- function(files, strains, assembly, results, existing, excluded) {
+  reads <- !is.null(assembly)
+  name <- if (reads) assembly$isolate else strains
+  none <- rep("", length(name))
+  typing <- ifelse(
+    name %in% existing,
+    "Name in database",
+    ifelse(name %in% excluded, "Excluded", "Will be typed")
+  )
+  # What the run made of an isolate comes first: once typed, its name is in the
+  # database because of that run. One left out since then stays out, though.
+  typed <- results$status[match(name, results$strain)] %||% rep(NA_character_, length(name))
+  typing <- ifelse(
+    is.na(typed) | (name %in% excluded & typed != "Added"),
+    typing,
+    typed
+  )
+  status <- none
+  if (reads) {
+    typing[assembly$status %in% c("Failed", "Stopped")] <- ""
+    status <- c(Pending = "Waiting", Reused = "Assembled")[assembly$status]
+    status <- unname(ifelse(is.na(status), assembly$status, status))
+  }
+  data.frame(
+    name = name,
+    label = if (reads) name else basename(files),
+    input = if (reads) assembly$input else rep("FASTA file", length(name)),
+    assembly = status,
+    at = if (reads) assembly$at else rep(1, length(name)),
+    typing = typing,
+    stringsAsFactors = FALSE
+  )
+}
+
+# The queue in numbers, for the panel's badges and the sentence above its
+# table: a data frame of what there is any of, in the order of the work.
+queue_summary <- function(queue) {
+  count <- function(...) sum(queue$typing %in% c(...))
+  out <- data.frame(
+    n = c(
+      sum(queue$assembly %in% c("Waiting", "Running")),
+      count("Will be typed", "Pending", "Running"),
+      count("Added"),
+      count("Duplicate", "Incompatible", "Error", "Stopped"),
+      sum(queue$assembly %in% c("Failed", "Stopped")),
+      count("Name in database"),
+      count("Excluded")
+    ),
+    what = c("to assemble", "to type", "typed", "not typed", "not assembled", "skipped", "excluded"),
+    why = c("", "", "", "", "", " (isolate name already in this database)", " by you"),
+    tone = c("primary", "success", "success", "danger", "danger", "warning", "dark")
+  )
+  # "0 to type" says that Start has nothing to do. After a run it would be
+  # wrong, as Start takes up again what was not typed.
+  after_run <- any(out$n[out$what %in% c("typed", "not typed")] > 0)
+  out[out$n > 0 | (out$what == "to type" & !after_run), ]
 }
 
 # Outcomes whose cgMLST badge carries the reason behind it. Pending, Running and
@@ -1031,7 +1101,7 @@ ui <- function(id) {
           )
         ),
         accordion_panel(
-          "Results",
+          "Typing",
           icon = icon("table"),
           div(
             class = "typing-scrollpane",
@@ -1064,6 +1134,8 @@ server <- function(
     # Typing reactive values
     Typing <- reactiveValues(
       genome_input = NULL,
+      # Whether the selected genomes are those of the last assembly.
+      from_assembly = FALSE,
       files = character(0),
       strains = character(0),
       # Subset of files / strains actually piped into a run: assemblies already
@@ -1122,14 +1194,18 @@ server <- function(
     shown_run <- reactiveVal("typing")
     # Every update of the bar goes through here: shinyWidgets blanks the title
     # when none is sent, and drops the shimmer along with the old colour when a
-    # `status` is.
-    set_bar <- function(value, total, status = NULL) {
+    # `status` is. The bar is filled by the counter beside it, or to `percent`.
+    set_bar <- function(value, total, status = NULL, percent = NULL) {
       assembling <- isolate(shown_run()) == "assembly"
+      if (!is.null(percent)) {
+        html("progress-value", value)
+        html("progress-total", total)
+      }
       updateProgressBar(
         session,
         "progress",
-        value = value,
-        total = total,
+        value = percent %||% value,
+        total = if (is.null(percent)) total,
         title = if (assembling) "Assembly progress" else "Typing progress",
         status = status
       )
@@ -1587,7 +1663,12 @@ server <- function(
         Typing$strains <- character(0)
         Typing$queued_files <- character(0)
         Typing$queued_strains <- character(0)
-        Typing$excluded_strains <- character(0)
+        # An assembly outlives a change of database, with what was left out of it.
+        if (!assembly_vals$active()) {
+          Typing$from_assembly <- FALSE
+          Typing$excluded_strains <- character(0)
+          selectRows(selection_proxy, NULL)
+        }
         Typing$proc <- NULL
         Typing$log_file <- NULL
         Typing$cla_db <- NULL
@@ -1603,7 +1684,6 @@ server <- function(
         Typing$refresh <- 0L
         reset_persisted()
         log_text("")
-        # An assembly outlives a change of database.
         if (!assembly_vals$active()) {
           show_run("typing")
         }
@@ -1640,12 +1720,13 @@ server <- function(
     # A selection (file or folder) resolves to the genome_input handed to the
     # typing script plus the ordered list of assemblies / strain names it will
     # produce (strain name = file name without extension, as in loop-pymlst.sh).
-    set_selection <- function(path) {
-      # Several files at once come from the assembly panel.
+    # `assembled` files are those of the assembly already in the queue, where
+    # some may have been excluded meanwhile.
+    set_selection <- function(path, assembled = FALSE) {
       is_dir <- length(path) == 1L && dir.exists(path)
       # The slash tells an issue report that the last part is a folder.
       logged <- if (is_dir) paste0(path, "/") else path[1]
-      if (identical(Typing$status, "running")) {
+      if (Typing$status %in% c("checking", "running")) {
         log_typing("Selection ignored: run in progress", logged)
         return(invisible())
       }
@@ -1669,15 +1750,21 @@ server <- function(
       Typing$genome_input <- path
       Typing$files <- files
       Typing$strains <- sub("\\.[^.]*$", "", basename(files))
-      Typing$excluded_strains <- character(0)
+      Typing$from_assembly <- assembled
+      # The rows of an assembly stay the same ones once it is done.
+      if (!assembled) {
+        Typing$excluded_strains <- character(0)
+        selectRows(selection_proxy, NULL)
+      }
       Typing$results <- NULL
+      Typing$status <- "idle"
       log_text("")
       show_run("typing")
 
       # A fresh pick from either the file or folder chooser goes through here,
       # so open "Selected Genomes" right where the new selection lands instead
       # of leaving the user to notice the summary badge changed while whatever
-      # panel they had open (e.g. Results, from a previous run) stays shown.
+      # panel they had open (e.g. Typing, from a previous run) stays shown.
       runjs(sprintf(
         "(function(){
            var acc = document.getElementById('%s');
@@ -2069,80 +2156,52 @@ server <- function(
       )
     })
 
-    # Split of the current selection into what a Start click would actually
-    # process. Shared by the accordion header badges and the caption above the
-    # table so the two can never disagree.
-    selection_split <- reactive({
-      n_total <- length(Typing$strains)
-      is_present <- Typing$strains %in% existing()
-      is_excluded <- Typing$strains %in% Typing$excluded_strains & !is_present
-      list(
-        total = n_total,
-        present = sum(is_present),
-        excluded = sum(is_excluded),
-        typed = n_total - sum(is_present) - sum(is_excluded)
+    # Everything the page works on, assembly and typing alike.
+    queue <- reactive({
+      assembly <- if (Typing$from_assembly) assembly_vals$queue()
+      # Nothing selected needs no look into a database, loaded or not.
+      present <- if (length(Typing$files) || !is.null(assembly)) existing()
+      results <- Typing$results
+      # A typed isolate that was removed from the database can be typed again.
+      if (!is.null(results) && !identical(Typing$status, "running")) {
+        results <- results[results$status != "Added" | results$strain %in% present, ]
+      }
+      genome_queue(
+        Typing$files,
+        Typing$strains,
+        assembly,
+        results,
+        present,
+        Typing$excluded_strains
       )
     })
 
-    # Selected Genomes accordion header summary, phrased as outcomes rather than
-    # file properties (see build_selection_df).
     output$selection_summary <- renderUI({
-      s <- selection_split()
-      if (s$total == 0) {
-        return(NULL)
-      }
+      req(nrow(queue()) > 0)
+      s <- queue_summary(queue())
       tags$span(
         class = "typing-accordion-summary",
-        tags$span(
-          class = "badge text-bg-success",
-          paste(s$typed, "to type")
-        ),
-        if (s$present > 0) {
-          tags$span(
-            class = "badge text-bg-warning",
-            paste(s$present, "skipped")
-          )
-        },
-        if (s$excluded > 0) {
-          tags$span(
-            class = "badge text-bg-dark",
-            paste(s$excluded, "excluded")
-          )
-        }
+        lapply(seq_len(nrow(s)), function(i) {
+          tags$span(class = paste0("badge text-bg-", s$tone[i]), paste(s$n[i], s$what[i]))
+        })
       )
     })
     outputOptions(output, "selection_summary", suspendWhenHidden = FALSE)
 
-    # One plain sentence above the table saying what Start will do, so the
-    # question "are the duplicates included or not?" is answered without having
-    # to infer it from per-row badges.
+    # The same in one plain sentence above the table, with the reasons, so that
+    # nobody has to infer them from the badges.
     output$selection_caption <- renderUI({
-      s <- selection_split()
-      if (s$total == 0) {
-        return(NULL)
-      }
-      parts <- c(
-        if (s$present > 0) {
-          sprintf(
-            "%d skipped (isolate name already in this database)",
-            s$present
-          )
-        },
-        if (s$excluded > 0) sprintf("%d excluded by you", s$excluded)
-      )
+      n <- nrow(queue())
+      req(n > 0)
+      s <- queue_summary(queue())
       div(
         class = "typing-selection-caption",
         sprintf(
-          "%d of %d selected file%s will be typed",
-          s$typed,
-          s$total,
-          if (s$total == 1) "" else "s"
-        ),
-        if (length(parts)) {
-          sprintf(" - %s.", paste(parts, collapse = ", "))
-        } else {
-          "."
-        }
+          "%d genome%s: %s.",
+          n,
+          if (n == 1) "" else "s",
+          paste0(s$n, " ", s$what, s$why, collapse = ", ")
+        )
       )
     })
     outputOptions(output, "selection_caption", suspendWhenHidden = FALSE)
@@ -2291,7 +2350,7 @@ server <- function(
         !running &&
         !assembling
       toggleState("start", condition = ready)
-      toggleState("terminate", condition = running)
+      toggleState("terminate", condition = running || assembling)
       toggleState("assembly-reads-open", condition = !running && !assembling)
       toggleClass("assembly-reads-open", "custom-disable", condition = running || assembling)
 
@@ -2330,7 +2389,7 @@ server <- function(
       toggleState("include_selected", condition = picked)
       toggleState(
         "select_all",
-        condition = !running && length(Typing$strains) > 0
+        condition = !running && selection_has_files()
       )
       toggleState("select_none", condition = picked)
     })
@@ -2338,46 +2397,22 @@ server <- function(
     # Builds the display data frame for the Selected Genomes table. Called by
     # both the initial renderDT and the live replaceData observer so the column
     # structure is always identical.
-    build_selection_df <- function(
-      files,
-      strains,
-      results,
-      existing_strains,
-      excluded_strains
-    ) {
-      # The name is what decides whether a file can be typed at all (pyMLST
-      # rejects a name already in the database), so this verdict is honest
-      # before any hashing has happened - which is exactly why it is stated as
-      # an outcome ("Will be typed" / "Name in database") rather than as a
-      # property of the file ("New" / "Already present"). Which files a Start
-      # click will actually process must be readable off this table.
-      is_present <- strains %in% existing_strains
-      # Manually excluded strains are dropped from the queue same as
-      # already-present ones; the database's verdict wins if both apply.
-      is_excluded <- strains %in% excluded_strains & !is_present
-      if (!is.null(results) && nrow(results) > 0) {
-        status_map <- setNames(results$status, results$strain)
-        statuses <- status_map[strains]
-        statuses[is.na(statuses)] <- "Pending"
-        # Skipped genomes never reach the run, so they never appear in
-        # `results`; keep their flag rather than showing "Pending".
-        statuses[is_present] <- "Name in database"
-        statuses[is_excluded] <- "Excluded"
-      } else {
-        statuses <- ifelse(
-          is_present,
-          "Name in database",
-          ifelse(is_excluded, "Excluded", "Will be typed")
-        )
+    build_selection_df <- function(queue) {
+      badges <- function(status) {
+        out <- vapply(status, status_badge, character(1), USE.NAMES = FALSE)
+        ifelse(status == "", "—", out)
       }
-      # `status_map[strains]` yields NA-named elements for any selected strain
-      # absent from `results` (e.g. already-present genomes excluded from the
-      # queue). Those NA names would propagate into data.frame() as row names and
-      # trigger "row names contain missing values", so drop the names - the table
-      # is rendered with rownames = FALSE regardless.
+      assembly <- badges(queue$assembly)
+      going <- queue$assembly == "Running"
+      assembly[going] <- sprintf(
+        '<span class="badge text-bg-info">Assembling %.0f%%</span>',
+        100 * queue$at[going]
+      )
       data.frame(
-        File = htmlEscape(basename(files)),
-        Status = unname(vapply(statuses, status_badge, character(1))),
+        Genome = htmlEscape(queue$label),
+        Input = queue$input,
+        Assembly = assembly,
+        Typing = badges(queue$typing),
         check.names = FALSE,
         stringsAsFactors = FALSE
       )
@@ -2387,7 +2422,7 @@ server <- function(
     # presence of files changes so renderDT is not re-triggered by polling.
     selection_has_files <- reactiveVal(FALSE)
     observe({
-      has <- length(Typing$files) > 0
+      has <- nrow(queue()) > 0
       if (!identical(has, isolate(selection_has_files()))) {
         selection_has_files(has)
       }
@@ -2395,7 +2430,7 @@ server <- function(
     # Whether the selection is long enough to page; a change re-renders.
     selection_paged <- reactiveVal(FALSE)
     observe({
-      selection_paged(length(Typing$files) > table_page_min)
+      selection_paged(nrow(queue()) > table_page_min)
     })
 
     # Structural render only — fires when files appear or disappear.
@@ -2415,15 +2450,7 @@ server <- function(
       }
 
       pane_datatable(
-        isolate(
-          build_selection_df(
-            Typing$files,
-            Typing$strains,
-            Typing$results,
-            existing(),
-            Typing$excluded_strains
-          )
-        ),
+        isolate(build_selection_df(queue())),
         rownames = FALSE,
         escape = FALSE,
         # Rows are selected here only as a picker for the Exclude/Include
@@ -2431,7 +2458,7 @@ server <- function(
         # Typing$excluded_strains and is reflected via the Status column.
         selection = list(mode = "multiple", target = "row"),
         options = c(
-          paging_options(length(isolate(Typing$files))),
+          paging_options(nrow(isolate(queue()))),
           list(ordering = FALSE)
         )
       )
@@ -2445,14 +2472,10 @@ server <- function(
       req(selection_has_files())
       replaceData(
         selection_proxy,
-        build_selection_df(
-          Typing$files,
-          Typing$strains,
-          Typing$results,
-          existing(),
-          Typing$excluded_strains
-        ),
+        build_selection_df(queue()),
         resetPaging = FALSE,
+        # Keeps the rows picked for Exclude and Include ticked.
+        clearSelection = "none",
         rownames = FALSE
       )
     })
@@ -2467,7 +2490,7 @@ server <- function(
       log_typing("Excluding strains", sprintf("%d row(s)", length(rows)))
       Typing$excluded_strains <- union(
         Typing$excluded_strains,
-        Typing$strains[rows]
+        queue()$name[rows]
       )
       selectRows(selection_proxy, NULL)
     })
@@ -2478,7 +2501,7 @@ server <- function(
       log_typing("Re-including strains", sprintf("%d row(s)", length(rows)))
       Typing$excluded_strains <- setdiff(
         Typing$excluded_strains,
-        Typing$strains[rows]
+        queue()$name[rows]
       )
       selectRows(selection_proxy, NULL)
     })
@@ -2486,7 +2509,7 @@ server <- function(
     # Row-picker helpers: tick every row / clear the tick, independent of the
     # Exclude/Include commit step above.
     observeEvent(input$select_all, {
-      selectRows(selection_proxy, seq_along(Typing$strains))
+      selectRows(selection_proxy, seq_len(nrow(queue())))
     })
 
     observeEvent(input$select_none, {
@@ -2857,8 +2880,18 @@ server <- function(
     # Before the observer below, which may start a typing run on the same bar.
     observeEvent(assembly_vals$active(), priority = 1, {
       if (assembly_vals$active()) {
+        # Its isolates take the place of whatever was selected.
+        Typing$from_assembly <- TRUE
+        Typing$genome_input <- NULL
+        Typing$files <- character(0)
+        Typing$strains <- character(0)
+        Typing$excluded_strains <- character(0)
+        selectRows(selection_proxy, NULL)
+        Typing$results <- NULL
+        Typing$status <- "idle"
+        log_text("")
         show_run("assembly")
-        accordion_panel_open("typing_accordion", "Assembly")
+        accordion_panel_open("typing_accordion", "Selected Genomes")
       }
     }, ignoreInit = TRUE)
     observe({
@@ -2867,7 +2900,8 @@ server <- function(
       set_bar(
         value = progress$done,
         total = progress$total,
-        status = if (assembly_vals$active() || progress$ok) "primary" else "warning"
+        percent = progress$percent,
+        status = if (progress$warn) "warning" else "primary"
       )
     })
     observeEvent(assembly_vals$finished(), {
@@ -2875,7 +2909,7 @@ server <- function(
       if (Typing$status %in% c("checking", "running")) {
         return()
       }
-      set_selection(run$files)
+      set_selection(run$files, assembled = TRUE)
       if (isTRUE(run$type)) {
         start_requested()
       }
@@ -2906,7 +2940,7 @@ server <- function(
         return()
       }
       if (assembly_vals$active()) {
-        showNotification("Wait for the assembly to finish, or stop it.", type = "warning")
+        showNotification("Wait for the assembly to finish, or terminate it.", type = "warning")
         return()
       }
 
@@ -3288,12 +3322,12 @@ server <- function(
     # either straight from launch_typing() or, once a name-conflict gate was
     # shown, from the "Continue typing" button above.
     begin_typing_run <- function() {
-      # Click the "Results" accordion button
+      # Click the "Typing" accordion button
       runjs(sprintf(
         "(function(){
            var acc = document.getElementById('%s');
            if (!acc) return;
-           var item = acc.querySelector('[data-value=\"Results\"]');
+           var item = acc.querySelector('[data-value=\"Typing\"]');
            if (!item) return;
            var btn = item.querySelector('.accordion-button.collapsed');
            if (btn) btn.click();
@@ -3541,6 +3575,10 @@ server <- function(
     # during a run the process tree is killed and the poll loop finalises the
     # results.
     observeEvent(input$terminate, {
+      if (assembly_vals$active()) {
+        assembly_vals$terminate()
+        return()
+      }
       if (identical(Typing$status, "checking")) {
         log_typing("Terminate requested during checking phase")
         Typing$terminated <- TRUE
