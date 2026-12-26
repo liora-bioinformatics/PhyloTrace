@@ -10,14 +10,17 @@
 # report the user confirms is the report of the exact file that gets swapped in.
 
 box::use(
-  DBI[dbAppendTable, dbClearResult, dbConnect, dbDisconnect, dbExecute, dbFetch, dbGetQuery, dbListTables, dbSendQuery],
+  DBI[
+    dbAppendTable, dbClearResult, dbConnect, dbDisconnect, dbExecute, dbFetch, dbGetQuery,
+    dbListTables, dbSendQuery
+  ],
   RSQLite[SQLite],
   utils[capture.output, head],
 )
 box::use(
   app / logic / db_compat[connect_ro],
   app / logic / db_connect[quote_ident],
-  app / logic / logging[log_event, logdir, session_log_file],
+  app / logic / logging[log_event, logdir, session_log_file, or_log],
 )
 
 # The isolate-keyed tables, each with its isolate column. `mlst` is the one that
@@ -65,7 +68,8 @@ open_ro <- function(path) {
 # a journal from an interrupted write that only a writer may roll back.
 #' @export
 is_busy <- function(msg) {
-  !is_corruption(msg) && grepl("locked|busy|readonly|read-only|unable to open", msg, ignore.case = TRUE)
+  !is_corruption(msg) &&
+    grepl("locked|busy|readonly|read-only|unable to open", msg, ignore.case = TRUE)
 }
 
 # Lines of a check PRAGMA: "ok" or one message per problem. SQLite hands
@@ -94,8 +98,10 @@ pragma_lines <- function(con, pragma) {
 header_check <- function(path) {
   size <- file.size(path)
   h <- readBin(path, "raw", 100L)
-  out <- list(page_size = NA_integer_, header_pages = NA_real_, file_pages = NA_real_,
-    valid = FALSE, truncated = FALSE, bytes = size)
+  out <- list(
+    page_size = NA_integer_, header_pages = NA_real_, file_pages = NA_real_,
+    valid = FALSE, truncated = FALSE, bytes = size
+  )
   if (length(h) < 100L || rawToChar(h[1:15]) != "SQLite format 3") {
     return(out)
   }
@@ -128,7 +134,9 @@ routine_check <- function(path) {
   }
   if (isTRUE(hc$bytes <= QUICK_CHECK_MAX_BYTES)) {
     con <- tryCatch(open_ro(path), error = function(e) conditionMessage(e))
-    qc <- if (is.character(con)) con else {
+    qc <- if (is.character(con)) {
+      con
+    } else {
       on.exit(dbDisconnect(con))
       pragma_lines(con, "PRAGMA quick_check")
     }
@@ -148,9 +156,11 @@ routine_check <- function(path) {
 # Which schema objects the integrity messages name: "Tree N" is the root page
 # of a b-tree, and index cross-checks name the index outright.
 damaged_objects <- function(lines, master) {
-  roots <- as.integer(sub("^.*?Tree ([0-9]+).*$", "\\1", grep("Tree [0-9]+", lines, value = TRUE), perl = TRUE))
+  trees <- grep("Tree [0-9]+", lines, value = TRUE)
+  roots <- as.integer(sub("^.*?Tree ([0-9]+).*$", "\\1", trees, perl = TRUE))
   named <- sub("^.* index ([^ ]+).*$", "\\1", grep(" index [^ ]+", lines, value = TRUE))
-  master[master$rootpage %in% roots | master$name %in% named, c("type", "name", "tbl_name"), drop = FALSE]
+  hit <- master$rootpage %in% roots | master$name %in% named
+  master[hit, c("type", "name", "tbl_name"), drop = FALSE]
 }
 
 # Isolates per isolate-keyed table, or the error that kept a table unread.
@@ -193,6 +203,7 @@ copy_rows <- function(src, dst, table, indexes = character(0)) {
   for (by in c("", sprintf(" INDEXED BY %s", quote_ident(indexes)))) {
     bounds <- tryCatch(
       dbGetQuery(src, sprintf("SELECT min(rowid) AS lo, max(rowid) AS hi FROM %s%s", from, by)),
+      # expected: a damaged edge page; an index is tried next
       error = function(e) NULL
     )
     if (!is.null(bounds)) break
@@ -202,8 +213,10 @@ copy_rows <- function(src, dst, table, indexes = character(0)) {
     # The b-tree's edges are unreadable: keep what a plain scan returns before
     # it hits the damage.
     res <- dbSendQuery(src, sprintf("SELECT * FROM %s", from))
+    # expected: clearing a result the damage already ended
     on.exit(tryCatch(dbClearResult(res), error = function(e) NULL))
     repeat {
+      # expected: the scan ends where the damage begins
       chunk <- tryCatch(dbFetch(res, n = 10000), error = function(e) NULL)
       if (is.null(chunk) || !nrow(chunk)) break
       dbAppendTable(dst, table, chunk)
@@ -220,7 +233,12 @@ copy_rows <- function(src, dst, table, indexes = character(0)) {
     # One row by equality: a range ending on the last row before a damaged
     # page fails because the cursor steps onto that page; a lookup does not.
     rows <- tryCatch(
-      if (r[1] == r[2]) dbGetQuery(src, q_one, params = list(r[1])) else dbGetQuery(src, q, params = list(r[1], r[2])),
+      if (r[1] == r[2]) {
+        dbGetQuery(src, q_one, params = list(r[1]))
+      } else {
+        dbGetQuery(src, q, params = list(r[1], r[2]))
+      },
+      # expected: an unreadable range is halved below
       error = function(e) NULL
     )
     if (!is.null(rows)) {
@@ -239,10 +257,16 @@ copy_rows <- function(src, dst, table, indexes = character(0)) {
 # index can be read. Compared with the rows recovered from the table, it names
 # the isolates that lost allele calls with a damaged table page.
 indexed_counts <- function(con, master) {
-  idx <- master$name[master$type == "index" & master$tbl_name == "mlst" & grepl("souche", master$sql)]
+  idx <- master$name[
+    master$type == "index" & master$tbl_name == "mlst" & grepl("souche", master$sql)
+  ]
   for (i in idx) {
     n <- tryCatch(
-      dbGetQuery(con, sprintf("SELECT souche, count(*) AS n FROM mlst INDEXED BY %s GROUP BY souche", quote_ident(i))),
+      dbGetQuery(con, sprintf(
+        "SELECT souche, count(*) AS n FROM mlst INDEXED BY %s GROUP BY souche",
+        quote_ident(i)
+      )),
+      # expected: a damaged index; the next one is tried
       error = function(e) NULL
     )
     if (!is.null(n)) return(n)
@@ -252,7 +276,8 @@ indexed_counts <- function(con, master) {
 
 # A new database from every row of `src` that reads cleanly, schema included.
 rebuild <- function(src, dst_path, master) {
-  dst <- dbConnect(SQLite(), dst_path, synchronous = "off", loadable.extensions = FALSE)
+  # Synchronised, because the repaired file replaces the database.
+  dst <- dbConnect(SQLite(), dst_path, synchronous = "normal", loadable.extensions = FALSE)
   on.exit(dbDisconnect(dst))
   dbExecute(dst, sprintf("PRAGMA user_version = %d", dbGetQuery(src, "PRAGMA user_version")[[1]]))
   user <- master[!grepl("^sqlite_", master$name) & !is.na(master$sql), ]
@@ -265,7 +290,10 @@ rebuild <- function(src, dst_path, master) {
     if (isTRUE(r$partial)) lost[[t]] <- r$lost
   }
   if ("sqlite_sequence" %in% master$name) {
-    seq <- tryCatch(dbGetQuery(src, "SELECT name, seq FROM sqlite_sequence"), error = function(e) NULL)
+    seq <- tryCatch(
+      dbGetQuery(src, "SELECT name, seq FROM sqlite_sequence"),
+      error = or_log("Repair: reading the row counters")
+    )
     if (!is.null(seq) && nrow(seq)) dbAppendTable(dst, "sqlite_sequence", seq)
   }
   dbExecute(dst, "COMMIT")
@@ -315,8 +343,10 @@ build_candidate <- function(con, master, d) {
     }
   }
   if ("sequences" %in% dbListTables(cc)) {
-    retype <- c(retype, dbGetQuery(cc,
-      "SELECT DISTINCT souche FROM mlst WHERE seqid NOT IN (SELECT id FROM sequences)")[[1]])
+    retype <- c(retype, dbGetQuery(
+      cc,
+      "SELECT DISTINCT souche FROM mlst WHERE seqid NOT IN (SELECT id FROM sequences)"
+    )[[1]])
   }
   retype <- c(retype, orphans_of(isolate_sets(cc)))
   # The reference alleles are the scheme itself, never an isolate to retype.
@@ -332,7 +362,9 @@ build_candidate <- function(con, master, d) {
   )
 }
 
-work_path <- function(db_path) file.path(dirname(db_path), paste0(".", basename(db_path), ".repair"))
+work_path <- function(db_path) {
+  file.path(dirname(db_path), paste0(".", basename(db_path), ".repair"))
+}
 
 #' Diagnose a Database and Build Its Repaired Candidate
 #'
@@ -390,14 +422,21 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
   progress("Running the full integrity check ...")
   d$integrity <- pragma_lines(con, "PRAGMA integrity_check")
   if (length(d$integrity) == 1 && is_busy(d$integrity)) return(busy(d$integrity))
-  fk <- tryCatch(dbGetQuery(con, "PRAGMA foreign_key_check"), error = function(e) NULL)
+  fk <- tryCatch(
+    dbGetQuery(con, "PRAGMA foreign_key_check"),
+    error = or_log("Checking foreign keys")
+  )
   d$foreign_keys <- if (is.null(fk)) NA_integer_ else nrow(fk)
   damaged <- !identical(d$integrity, "ok") || isTRUE(d$header$truncated)
   d$objects <- damaged_objects(d$integrity, master)
   if (damaged) {
     # A page two b-trees both claim, or one no tree or freelist accounts for,
     # is not confined to the index that happens to report it.
-    shared <- any(grepl("2nd reference to page|never used|freelist", d$integrity, ignore.case = TRUE))
+    shared <- any(grepl(
+      "2nd reference to page|never used|freelist",
+      d$integrity,
+      ignore.case = TRUE
+    ))
     index_only <- nrow(d$objects) && all(d$objects$type == "index") && !shared
     d$kind <- if (index_only) "index" else "table"
   }
@@ -409,7 +448,7 @@ diagnose <- function(db_path, progress = function(stage) NULL) {
   if ("typing_provenance" %in% dbListTables(con)) {
     d$runs <- tryCatch(
       dbGetQuery(con, "SELECT isolate, run_id, typed_at FROM typing_provenance"),
-      error = function(e) NULL
+      error = or_log("Reading the typing runs")
     )
   }
   if (!damaged && !length(d$orphans)) {
@@ -484,7 +523,10 @@ start_diagnosis <- function(db_path) {
     deparse(getwd()), deparse(getOption("box.path", getwd())),
     deparse(session_log_file()), deparse(db_path), deparse(job$stage), deparse(job$result)
   )
-  rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  rscript <- file.path(
+    R.home("bin"),
+    if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
+  )
   job$proc <- processx::process$new(
     rscript, c("-e", code),
     stdout = NULL, stderr = job$stderr, cleanup_tree = TRUE
@@ -498,6 +540,7 @@ start_diagnosis <- function(db_path) {
 #' @export
 diagnosis_stage <- function(job) {
   if (!file.exists(job$stage)) return(NULL)
+  # expected: the check may be writing it; the next poll reads it
   s <- tryCatch(readLines(job$stage, warn = FALSE), error = function(e) character(0))
   if (length(s)) s[[1]] else NULL
 }
@@ -510,9 +553,12 @@ diagnosis_stage <- function(job) {
 #' @export
 diagnosis_result <- function(job) {
   on.exit(unlink(c(job$stage, job$result, job$stderr)))
-  d <- tryCatch(readRDS(job$result), error = function(e) NULL)
+  d <- tryCatch(readRDS(job$result), error = or_log("Reading the result of the integrity check"))
   if (is.null(d)) {
-    err <- tryCatch(readLines(job$stderr, warn = FALSE), error = function(e) character(0))
+    err <- tryCatch(
+      readLines(job$stderr, warn = FALSE),
+      error = or_log("Reading the errors of the integrity check", character(0))
+    )
     err <- err[!grepl(" \\| DB \\| ", err)]
     d <- list(
       path = job$path, at = Sys.time(), kind = "unreadable", header = header_check(job$path),
@@ -527,6 +573,7 @@ diagnosis_result <- function(job) {
 #' @param job From [start_diagnosis()].
 #' @export
 cancel_diagnosis <- function(job) {
+  # expected: the process may have ended by itself
   tryCatch(job$proc$kill_tree(), error = function(e) NULL)
   unlink(c(job$stage, job$result, job$stderr, work_path(job$path)))
   log_event("DB", "Integrity diagnosis cancelled", job$path)
@@ -588,7 +635,12 @@ discard_candidate <- function(d) {
 #' @return Character vector of lines.
 #' @export
 format_report <- function(d) {
-  tbl <- function(x) if (is.null(x)) "  (not read)" else paste0("  ", capture.output(print(x, row.names = FALSE)))
+  tbl <- function(x) {
+    if (is.null(x)) {
+      return("  (not read)")
+    }
+    paste0("  ", capture.output(print(x, row.names = FALSE)))
+  }
   hc <- d$header
   runs <- if (length(d$retype) && !is.null(d$runs)) d$runs[d$runs$isolate %in% d$retype, ] else NULL
   logs <- list.files(logdir, "^typing_.*\\.log$", full.names = TRUE)
@@ -601,9 +653,11 @@ format_report <- function(d) {
     if (!is.null(d$error)) paste("Error    :", d$error),
     "",
     "File",
-    sprintf("  size %s bytes, page size %s, header pages %s (%s), file pages %s",
+    sprintf(
+      "  size %s bytes, page size %s, header pages %s (%s), file pages %s",
       format(hc$bytes, big.mark = ","), hc$page_size, format(hc$header_pages, big.mark = ","),
-      if (hc$valid) "valid" else "not current", format(hc$file_pages, big.mark = ",")),
+      if (hc$valid) "valid" else "not current", format(hc$file_pages, big.mark = ",")
+    ),
     if (isTRUE(hc$truncated)) "  The file is shorter than its header says: a write was cut off.",
     if (any(d$journal)) "  A journal file lies beside the database: a write did not finish.",
     "",

@@ -49,7 +49,18 @@ if ! command -v conda >/dev/null 2>&1; then
     fi
 
     echo "Conda not found. Installing Miniconda ..."
-    MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-$(uname -m).sh"
+    # One fixed release, checked against the SHA-256 that
+    # https://repo.anaconda.com/miniconda/ lists for it. Update both together.
+    MINICONDA_VERSION="py312_26.10.0-0"
+    case "$(uname -m)" in
+        x86_64) MINICONDA_SHA256="51e619f0facac44e9c51a5dff6c93d28724addbddf45564a02868af93fe33a67" ;;
+        aarch64) MINICONDA_SHA256="2b146d9aa54d1a84b759ca5310b321279f7b67a57ba227029391a40aef2f328f" ;;
+        *)
+            echo -e "\e[31mError: There is no Miniconda installer for $(uname -m).\e[0m"
+            exit 1
+            ;;
+    esac
+    MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-$MINICONDA_VERSION-Linux-$(uname -m).sh"
     if command -v curl >/dev/null 2>&1; then
         curl -fsSL "$MINICONDA_URL" -o "$HOME/miniconda.sh"
     else
@@ -57,6 +68,11 @@ if ! command -v conda >/dev/null 2>&1; then
     fi
     if [ ! -s "$HOME/miniconda.sh" ]; then
         echo -e "\e[31mError: Failed to download the Miniconda installer.\e[0m"
+        exit 1
+    fi
+    if ! echo "$MINICONDA_SHA256  $HOME/miniconda.sh" | sha256sum -c --quiet -; then
+        echo -e "\e[31mError: The Miniconda installer is not the expected file. It was not run.\e[0m"
+        rm "$HOME/miniconda.sh"
         exit 1
     fi
     # No -b: run interactively so the user reads and accepts the license/ToS themselves.
@@ -137,7 +153,7 @@ if [ -z "$R_BROWSER" ] && [[ $(uname -r) == *"microsoft"* ]]; then
     export R_BROWSER=wslview
 fi
 
-Rscript -e "shiny::runApp(launch.browser=TRUE)" > "$HOME/.local/share/phylotrace/logs/last_session.log" 2>&1
+Rscript -e "shiny::runApp(launch.browser = getOption('phylotrace.launch_browser'))" > "$HOME/.local/share/phylotrace/logs/last_session.log" 2>&1
 EOF
 
 # Generate PhyloTrace uninstall script. Miniconda itself is left alone: it may

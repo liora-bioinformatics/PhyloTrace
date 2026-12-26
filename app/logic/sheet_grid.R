@@ -208,8 +208,7 @@ apply_edits <- function(
     old <- df[[col]][rows]
     # An empty custom cell is NA while an editor always reads back "", so
     # compare real values: a click-in/click-out is not a change.
-    diff <- !((is.na(old) & is.na(new)) |
-      (!is.na(old) & !is.na(new) & old == new))
+    diff <- !(is.na(old) & is.na(new)) & !(!is.na(old) & !is.na(new) & old == new)
     if (!any(diff)) {
       next
     }
@@ -519,6 +518,51 @@ window_options <- function() {
     language = list(info = "Showing 1 to _TOTAL_ of _TOTAL_ entries")
   )
 }
+
+#' JavaScript Every Editable Grid Runs First
+#'
+#' Goes at the top of the function body of `initComplete`. Sets `api` and
+#' `tableNode`, removes the loading overlay and attaches the drawing window and
+#' the date editor.
+#' @export
+GRID_INIT_JS <- "
+var api = this.api();
+var tableNode = api.table().node();
+
+// The rows are drawn: lift the loading overlay.
+$(tableNode).closest('.db-page_body').find('.loci-table-loading').remove();
+
+// Only the rows in view are drawn (app/js/dt-grid-window.js).
+App.attachGridWindow(api);
+
+// A native date input only accepts YYYY-MM-DD, so a stored value
+// in any other shape (legacy rows, an import) lands in the editor
+// blank — and blurring that blank would commit it, wiping the
+// date. Recover it from the cell's own data, which DT has not
+// touched yet, and offer it in the form the input can hold.
+$(tableNode).on('focusin', 'input[type=date]', function() {
+  // Native date inputs have no format option; the displayed
+  // component order/separator follows the browser locale of the
+  // element's `lang`. ja renders yyyy/mm/dd, matching the rest
+  // of the app's date display.
+  this.setAttribute('lang', 'ja');
+  if (this.value) return;
+  var td = $(this).closest('td');
+  if (!td.length) return;
+  var raw = api.cell(td[0]).data();
+  raw = (raw === null || raw === undefined) ? '' : String(raw).trim();
+  if (!raw) return;
+  // A date known only to the month or year has no native-input
+  // form; edit it as text rather than invent a day for it.
+  if (/^\\d{4}(-\\d{1,2})?$/.test(raw)) {
+    this.type = 'text';
+    this.value = raw;
+    return;
+  }
+  var d = new Date(raw);
+  if (!isNaN(d.getTime())) this.value = d.toISOString().split('T')[0];
+});
+"
 
 #' Column Definition That Shows Every Value as Text
 #'

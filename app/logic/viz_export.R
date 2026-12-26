@@ -36,7 +36,6 @@ box::use(
     reactive,
     span,
     tagList,
-    tags,
     uiOutput,
   ],
   rlang[`%||%`],

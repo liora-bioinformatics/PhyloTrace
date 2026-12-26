@@ -15,6 +15,7 @@ box::use(
 
 box::use(
   app / logic / app_meta[APP_VERSION],
+  app / logic / logging[or_log],
   app / logic / urls[NOMINATIM_URL, WEBSITE, nominatim_search_url, proxy_for],
 )
 
@@ -52,7 +53,11 @@ OFF_VALUES <- c("false", "no", "off", "0")
 #' @export
 geocoder_settings <- function(get = config$get) {
   read <- function(key) {
-    value <- tryCatch(get(key), error = function(e) NULL, warning = function(w) NULL)
+    value <- tryCatch(
+      get(key),
+      error = or_log("Reading the geocoder settings"),
+      warning = function(w) NULL
+    )
     value <- trimws(as.character(value %||% "")[1])
     if (is.na(value)) "" else value
   }
@@ -144,7 +149,7 @@ nominatim_lookup <- function(place, timeout_s = REQUEST_TIMEOUT_S,
   }
   hits <- tryCatch(
     fromJSON(rawToChar(res$content)),
-    error = function(e) NULL
+    error = or_log("Reading the geocoder's answer")
   )
   if (is.data.frame(hits) && nrow(hits) && all(c("lat", "lon") %in% names(hits))) {
     lat <- suppressWarnings(as.numeric(hits$lat[1]))

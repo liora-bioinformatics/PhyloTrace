@@ -447,12 +447,7 @@ server <- function(
           ),
           initComplete = DT$JS(sprintf(
             "function(settings) {
-              var api = this.api();
-              var tableNode = api.table().node();
-              // The rows are drawn: lift the loading overlay.
-              $(tableNode).closest('.db-page_body').find('.loci-table-loading').remove();
-              // Only the rows in view are drawn (app/js/dt-grid-window.js).
-              App.attachGridWindow(api);
+              %s
               // The spreadsheet layer (app/js/dt-sheet.js): range
               // selection, clipboard, fill, undo/redo and the dropdown editor
               // for category / yes-no cells.
@@ -463,33 +458,6 @@ server <- function(
               var titles = %s;
               api.columns().every(function(i) {
                 if (titles[i]) $(this.header()).attr('title', titles[i]);
-              });
-
-              // A native date input only accepts YYYY-MM-DD, so a value stored
-              // in any other shape lands in the editor blank — and blurring
-              // that blank would commit it, wiping the date. Recover it from
-              // the cell's own data, which DT has not touched yet.
-              $(tableNode).on('focusin', 'input[type=date]', function() {
-                // Native date inputs have no format option; the displayed
-                // component order/separator follows the browser locale of the
-                // element's `lang`. ja renders yyyy/mm/dd, matching the rest
-                // of the app's date display.
-                this.setAttribute('lang', 'ja');
-                if (this.value) return;
-                var td = $(this).closest('td');
-                if (!td.length) return;
-                var raw = api.cell(td[0]).data();
-                raw = (raw === null || raw === undefined) ? '' : String(raw).trim();
-                if (!raw) return;
-                // A date known only to the month or year has no native-input
-                // form; edit it as text rather than invent a day for it.
-                if (/^\\d{4}(-\\d{1,2})?$/.test(raw)) {
-                  this.type = 'text';
-                  this.value = raw;
-                  return;
-                }
-                var d = new Date(raw);
-                if (!isNaN(d.getTime())) this.value = d.toISOString().split('T')[0];
               });
 
               // With scrollX, DT fixes each column's width once (split into
@@ -512,6 +480,7 @@ server <- function(
               });
               api.columns.adjust();
             }",
+            sheet_grid$GRID_INIT_JS,
             sheet_grid$sheet_attach_js(
               ns("values_table_sheet"),
               isolate_idx,

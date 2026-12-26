@@ -8,7 +8,7 @@
 box::use(
   later[later],
   shiny[
-    actionButton, checkboxInput, div, icon, modalButton, modalDialog,
+    actionButton, checkboxInput, div, icon, isRunning, modalButton, modalDialog,
     moduleServer, NS, observeEvent, p, reactiveVal, removeModal, renderUI,
     showModal, showNotification, tagList, tags, textAreaInput, textInput,
     uiOutput
@@ -16,6 +16,7 @@ box::use(
 )
 box::use(
   app / logic / issue_report[build_report, flush_outbox],
+  app / logic / logging[or_log],
   app / logic / urls[PRIVACY],
 )
 
@@ -51,10 +52,13 @@ server <- function(id) {
     # once the connection is back rather than at the next start.
     retry <- function() {
       if (session$isClosed()) return()
-      tryCatch(flush_outbox(), error = function(e) NULL)
+      tryCatch(flush_outbox(), error = or_log("Sending waiting issue reports"))
       later(retry, RETRY_EVERY_S)
     }
-    later(retry, 10)
+    # Not in tests: testServer() runs until no timer is left.
+    if (isRunning()) {
+      later(retry, 10)
+    }
 
     observeEvent(input$report_issue, {
       r <- input$report_issue
@@ -89,8 +93,8 @@ server <- function(id) {
             p(
               class = "text-muted mb-0",
               style = "font-size:0.8rem;",
-              "Logs (file names and app events; no sequence data, folders or names of typed isolates) ",
-              "and the screenshot go to Liora Bioinformatics only when you click Send, ",
+              "Logs (file names and app events; no sequence data, folders or names of typed ",
+              "isolates) and the screenshot go to Liora Bioinformatics only when you click Send, ",
               "solely to handle your request. ",
               if (is_error) {
                 "The error text above is sent with your report, including any names in it. "

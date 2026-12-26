@@ -1,10 +1,10 @@
 /**
- * Adds staged Confirm/Cancel semantics to multi-select virtual-select popups[cite: 5].
+ * Adds staged Confirm/Cancel semantics to multi-select virtual-select popups.
  *
- * Virtual-select updates selection state immediately on click without staging[cite: 5].
+ * Virtual-select updates selection state immediately on click without staging.
  * This module snapshots current selections when popups open, allowing users to 
  * confirm changes explicitly or revert selection on close (Cancel button, 
- * backdrop click, or Escape key)[cite: 5]. Single-select popups are omitted[cite: 5].
+ * backdrop click, or Escape key). Single-select popups are omitted.
  */
 
 var bound = new WeakSet();

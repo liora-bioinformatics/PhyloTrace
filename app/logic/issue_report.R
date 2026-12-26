@@ -18,7 +18,7 @@ box::use(
 )
 box::use(
   app / logic / app_meta[APP_VERSION],
-  app / logic / logging[log_event, logdir, session_log_file],
+  app / logic / logging[log_event, logdir, session_log_file, or_log],
   app / logic / urls[REPORT_ENDPOINT, proxy_for],
 )
 
@@ -221,7 +221,7 @@ upload_report <- function(path, done = function(sent) NULL) {
       ),
       basename(path)
     )
-    tryCatch(done(outcome != "retry"), error = function(e) NULL)
+    tryCatch(done(outcome != "retry"), error = or_log("Reporting the outcome of an issue report"))
   }
   tryCatch(
     {

@@ -686,15 +686,18 @@ test_that("save_metadata_table is atomic: a mid-way failure writes nothing", {
   )
   DBI::dbDisconnect(con)
 
-  n <- save_metadata_table(
-    path,
-    rbind(
-      cell_edit("A", "geo_loc_name_country", "France"),
-      cell_edit("B", "geo_loc_name_country", "France")
-    )
+  # The error reaches the caller, which would otherwise report the edits as
+  # saved and drop them.
+  expect_error(
+    save_metadata_table(
+      path,
+      rbind(
+        cell_edit("A", "geo_loc_name_country", "France"),
+        cell_edit("B", "geo_loc_name_country", "France")
+      )
+    ),
+    "UNIQUE"
   )
-
-  expect_identical(n, 0L)
   expect_identical(read_metadata_table(path), before)
 })
 

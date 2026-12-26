@@ -1,0 +1,54 @@
+name: Tests
+
+# Runs the test suite and the linter on every pull request, in the Conda
+# environment users get (environment.yml). The same locally:
+#   Rscript dev/run_tests.R
+#   Rscript dev/lint.R
+# Actions are pinned to the commit of a release, named in the comment: a tag can
+# be moved.
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: testthat
+            script: dev/run_tests.R
+          - name: lintr
+            script: dev/lint.R
+    defaults:
+      run:
+        shell: bash -leo pipefail {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Create the Conda environment
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: environment.yml
+          cache-environment: true
+
+      - name: Run ${{ matrix.script }}
+        env:
+          # The runner has four cores.
+          TEST_JOBS: '4'
+        run: Rscript ${{ matrix.script }}

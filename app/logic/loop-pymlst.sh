@@ -8,6 +8,18 @@
 # points reliably to the base installation, avoiding env-local pathing issues.
 CONDA="${CONDA_EXE:-conda}"
 
+# What a tool of the environment `$1` is run through, as the array `via`: nothing
+# when that environment is the active one, else `conda run`, which takes a second
+# or more each time. Further arguments are options for `conda run`.
+set_via() {
+    local name=$1
+    shift
+    via=()
+    if [[ "$CONDA_DEFAULT_ENV" != "$name" ]]; then
+        via=("$CONDA" run "$@" -n "$name")
+    fi
+}
+
 # Default parameters
 IDENTITY=0.95
 COVERAGE=0.9
@@ -38,10 +50,10 @@ usage() {
 
 #' Execute pipeline steps (cgMLST, classical MLST, and AMR) for a single genome.
 #'
-#' @param db Path to target SQLite database[cite: 12].
-#' @param file Path to input FASTA assembly file[cite: 12].
-#' @param id Identity threshold for allele calling[cite: 12].
-#' @param cov Coverage threshold for allele calling[cite: 12].
+#' @param db Path to target SQLite database.
+#' @param file Path to input FASTA assembly file.
+#' @param id Identity threshold for allele calling.
+#' @param cov Coverage threshold for allele calling.
 process_genome() {
     local db=$1
     local file=$2
@@ -59,7 +71,7 @@ process_genome() {
     echo "Using Database: $db"
 
     # --- Step 1: cgMLST Allele Calling ---
-    "$CONDA" run -n "$env" wgMLST add "$db" "$file" \
+    "${typing_via[@]}" wgMLST add "$db" "$file" \
         --strain "$strain_name" \
         --identity "$id" \
         --coverage "$cov"
@@ -87,7 +99,7 @@ process_genome() {
     # far worse than cgMLST's thousands of loci do.
     if [[ -n "$CLA_DB" && -f "$CLA_DB" ]]; then
         local cla_out st alleles
-        cla_out=$("$CONDA" run -n "$env" claMLST search \
+        cla_out=$("${typing_via[@]}" claMLST search \
             -i "$CLA_IDENTITY" -c "$CLA_COVERAGE" "$CLA_DB" "$file" 2>/dev/null)
         st=$(echo "$cla_out" | awk -F'\t' 'NR==2{print $2}')
         alleles=$(echo "$cla_out" | awk -F'\t' \
@@ -111,7 +123,7 @@ process_genome() {
         # directory, which is the database folder here (PB-53).
         local amr_file
         amr_file=$(realpath -- "$file")
-        if (cd "$AMR_OUT" && timeout -k 30 1200 "$CONDA" run --no-capture-output -n "$AMR_ENV" \
+        if (cd "$AMR_OUT" && timeout -k 30 1200 "${amr_via[@]}" \
                 abritamr run -c "$amr_file" -px "$amr_prefix" \
                 ${AMR_SPECIES:+--species "$AMR_SPECIES"} --jobs "$amr_jobs" \
                 >/dev/null 2>&1 </dev/null); then
@@ -166,6 +178,11 @@ fi
 : "${CLA_IDENTITY:=$IDENTITY}"
 : "${CLA_COVERAGE:=$COVERAGE}"
 
+set_via "$env"
+typing_via=("${via[@]}")
+set_via "$AMR_ENV" --no-capture-output
+amr_via=("${via[@]}")
+
 # ==============================================================================
 # Pipeline Execution Setup
 # ==============================================================================
@@ -188,7 +205,7 @@ if [[ -n "$CLA_DIR" && -n "$CLA_DB" ]]; then
     built=0
     if [[ ! -f "$CLA_DIR/profiles.tsv" || ${#allele_files[@]} -eq 0 ]]; then
         echo "Classical MLST: incomplete scheme files."
-    elif "$CONDA" run -n "$env" claMLST create -f \
+    elif "${typing_via[@]}" claMLST create -f \
             ${SPECIES:+-s "$SPECIES"} ${CLA_VERSION:+-V "$CLA_VERSION"} \
             "$CLA_DB" "$CLA_DIR/profiles.tsv" "${allele_files[@]}"; then
         built=1
@@ -210,9 +227,9 @@ fi
 # prints its banner and exits non-zero when given no arguments; MAFFT reports on
 # stderr.
 echo "------------------------------------------------"
-echo "pyMLST version: $("$CONDA" run -n "$env" wgMLST --version 2>/dev/null | awk -F': ' '/Version/{print $2}')"
-echo "BLAT version: $("$CONDA" run -n "$env" blat 2>&1 | sed -n 's/.*BLAT v\. *\([0-9.]*\).*/\1/p' | head -1)"
-echo "MAFFT version: $("$CONDA" run -n "$env" mafft --version 2>&1 | head -1 | awk '{print $1}')"
+echo "pyMLST version: $("${typing_via[@]}" wgMLST --version 2>/dev/null | awk -F': ' '/Version/{print $2}')"
+echo "BLAT version: $("${typing_via[@]}" blat 2>&1 | sed -n 's/.*BLAT v\. *\([0-9.]*\).*/\1/p' | head -1)"
+echo "MAFFT version: $("${typing_via[@]}" mafft --version 2>&1 | head -1 | awk '{print $1}')"
 
 # --- Report AMR Tooling Provenance ---
 if [[ -n "$AMR_OUT" && -n "$AMR_ENV" ]]; then
@@ -221,9 +238,9 @@ if [[ -n "$AMR_OUT" && -n "$AMR_ENV" ]]; then
     # Importing abritamr opens its log files in the working directory too.
     (
     cd "$AMR_OUT" || exit
-    echo "AMR abritamr version: $("$CONDA" run -n "$AMR_ENV" abritamr --version 2>/dev/null | awk '{print $NF}')"
-    echo "AMR finder version: $("$CONDA" run -n "$AMR_ENV" amrfinder --version 2>/dev/null | tr -d '\r')"
-    echo "AMR database version: $("$CONDA" run -n "$AMR_ENV" python -c "import abritamr, os; d = os.path.join(os.path.dirname(abritamr.__file__), 'db', 'amrfinderplus', 'data'); print(sorted(os.listdir(d))[-1])" 2>/dev/null)"
+    echo "AMR abritamr version: $("${amr_via[@]}" abritamr --version 2>/dev/null | awk '{print $NF}')"
+    echo "AMR finder version: $("${amr_via[@]}" amrfinder --version 2>/dev/null | tr -d '\r')"
+    echo "AMR database version: $("${amr_via[@]}" python -c "import abritamr, os; d = os.path.join(os.path.dirname(abritamr.__file__), 'db', 'amrfinderplus', 'data'); print(sorted(os.listdir(d))[-1])" 2>/dev/null)"
     )
 fi
 

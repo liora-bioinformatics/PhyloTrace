@@ -21,6 +21,7 @@ box::use(
     mst,
     set_vertex_attr,
   ],
+  jsonlite[toJSON],
   rlang[`%||%`],
   stats[as.dist, hclust],
 )
@@ -53,7 +54,9 @@ box::use(
 #' @param isolates Vector of isolate IDs to filter, or NULL for every isolate
 #'   the database holds at call time (see above).
 #' @param imported_sets Optional list of staged imported peer profile datasets.
-#' @return Integer matrix of allele profiles with isolate names as row names.
+#' @return Integer matrix of allele profiles with isolate names as row names. A
+#'   locus none of the isolates has a call for is left out: it adds nothing to a
+#'   distance under any missing-value policy.
 #' @export
 load_allele_profile <- function(
   db_path,
@@ -63,13 +66,30 @@ load_allele_profile <- function(
   con <- connect(db_path, synchronous = NULL)
   on.exit(dbDisconnect(con))
 
-  long <- dbGetQuery(
-    con,
-    "SELECT souche AS isolate, gene, seqid FROM mlst WHERE souche != 'ref'"
-  )
+  # By rowid, the order of a full scan: an index would sort the isolates.
+  long <- if (is.null(isolates)) {
+    dbGetQuery(
+      con,
+      "SELECT souche AS isolate, gene, seqid FROM mlst WHERE souche != 'ref'"
+    )
+  } else {
+    dbGetQuery(
+      con,
+      "SELECT souche AS isolate, gene, seqid FROM mlst
+        WHERE souche != 'ref' AND souche IN (SELECT value FROM json_each(?))
+        ORDER BY rowid",
+      params = list(as.character(toJSON(as.character(isolates))))
+    )
+  }
 
   if (length(imported_sets)) {
-    long <- rbind(long, .imported_long(db_path, imported_sets, long$seqid))
+    # Of all isolates: a code given to an imported allele must be free.
+    max_seqid <- dbGetQuery(con, "SELECT MAX(seqid) AS id FROM mlst")$id
+    imported <- .imported_long(db_path, imported_sets, max_seqid)
+    if (!is.null(isolates)) {
+      imported <- imported[imported$isolate %in% isolates, ]
+    }
+    long <- rbind(long, imported)
   }
 
   if (nrow(long) == 0) {
@@ -92,11 +112,6 @@ load_allele_profile <- function(
     dimnames = list(isolate_ids, genes)
   )
   mat[cbind(row_i[keep], col_i[keep])] <- as.integer(long$seqid[keep])
-
-  if (!is.null(isolates)) {
-    mat <- mat[rownames(mat) %in% isolates, , drop = FALSE]
-  }
-
   mat
 }
 
@@ -129,7 +144,7 @@ load_allele_profile <- function(
 }
 
 # Helper: Format staged imported profiles into long format within local seqid code space
-.imported_long <- function(db_path, imported_sets, local_seqids) {
+.imported_long <- function(db_path, imported_sets, max_seqid) {
   imp <- imported_profile_long(db_path, imported_sets)
   if (!nrow(imp)) {
     return(NULL)
@@ -144,7 +159,7 @@ load_allele_profile <- function(
   # Assign novel integer seqids above local max for imported alleles unseen in local database
   novel <- is.na(imp$seqid)
   if (any(novel)) {
-    base <- max(c(local_seqids, map$seqid), na.rm = TRUE)
+    base <- max(c(max_seqid, map$seqid), na.rm = TRUE)
     imp$seqid[novel] <- base +
       as.integer(factor(paste(imp$gene, imp$hash)[novel]))
   }

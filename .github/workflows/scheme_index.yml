@@ -7,8 +7,8 @@ name: Scheme Index Update
 # the app unreviewed. Which providers are read, and why, is in
 # dev/scheme_index/config.json.
 #
-# Actions are pinned to release tags; pinning them to full commit SHAs (with
-# the tag in a comment) is recommended to rule out a moved tag.
+# Actions are pinned to the commit of a release, named in the comment: a tag can
+# be moved.
 
 on:
   schedule:
@@ -35,10 +35,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
@@ -65,7 +65,7 @@ jobs:
         id: pr
         # Skipped when run locally with `act`, which cannot open pull requests.
         if: ${{ !env.ACT }}
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7.0.11
         with:
           branch: automation/scheme-index
           delete-branch: true
@@ -84,7 +84,7 @@ jobs:
           ${{ !env.ACT && env.MAIL_SERVER != '' &&
           (steps.pr.outputs.pull-request-operation == 'created' ||
           steps.pr.outputs.pull-request-operation == 'updated') }}
-        uses: dawidd6/action-send-mail@v6
+        uses: dawidd6/action-send-mail@6d98ae34d733f9a723a9e04e94f2f24ba05e1402 # v6
         with:
           server_address: ${{ secrets.LINK_CHECK_SMTP_SERVER }}
           server_port: ${{ secrets.LINK_CHECK_SMTP_PORT }}

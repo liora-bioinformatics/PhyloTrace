@@ -21,6 +21,7 @@ box::use(
   app / logic / db_compat[REF_SOUCHE],
   app / logic / db_connect[connect],
   app / logic / field_labels[field_labels_for],
+  app / logic / logging[or_log],
   app / logic / provenance[scheme_provenance],
 )
 
@@ -161,7 +162,10 @@ parse_record <- function(json) {
   if (!is.character(json) || length(json) != 1 || is.na(json)) {
     return(NULL)
   }
-  rec <- tryCatch(parse_json(json, simplifyVector = TRUE), error = function(e) NULL)
+  rec <- tryCatch(
+    parse_json(json, simplifyVector = TRUE),
+    error = or_log("Reading a plot's data record")
+  )
   if (!is.list(rec) || !identical(as.integer(rec$version), 1L)) {
     return(NULL)
   }
@@ -270,7 +274,10 @@ plot_isolates <- function(plot) {
   if (!is.character(json) || length(json) != 1 || is.na(json)) {
     return(NULL)
   }
-  snap <- tryCatch(parse_json(json, simplifyVector = TRUE), error = function(e) NULL)
+  snap <- tryCatch(
+    parse_json(json, simplifyVector = TRUE),
+    error = or_log("Reading a plot's settings")
+  )
   if (!is.list(snap)) {
     return(NULL)
   }

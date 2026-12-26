@@ -223,3 +223,23 @@ test_that("distance_summary flags a matrix in which nothing differs", {
   expect_false(one$all_identical)
   expect_true(is.na(one$mean))
 })
+
+test_that("a profile of chosen isolates is the same as those rows of the full one", {
+  db <- file.path(local_tempdir(), "chosen.db")
+  build_db(db, paralog_alleles())
+  full <- load_allele_profile(db)
+
+  # An unknown name is ignored; the order is the database's, not the caller's.
+  some <- load_allele_profile(db, isolates = c("D", "A", "nobody"))
+
+  expect_identical(rownames(some), intersect(rownames(full), c("A", "D")))
+  # D has no call for g2 and A does, so every locus is kept here.
+  expect_identical(some, full[rownames(some), colnames(some)])
+  for (policy in c("ignore_na", "category", "omit")) {
+    expect_identical(
+      compute_dist_matrix(some, policy),
+      compute_dist_matrix(full[rownames(some), ], policy)
+    )
+  }
+  expect_identical(nrow(load_allele_profile(db, isolates = character(0))), 0L)
+})

@@ -36,7 +36,10 @@ overlay <- function(ns, path) {
       tags$button(
         type = "button",
         class = "btn btn-primary",
-        onclick = sprintf("Shiny.setInputValue('%s', Date.now(), {priority: 'event'})", ns("cancel")),
+        onclick = sprintf(
+          "Shiny.setInputValue('%s', Date.now(), {priority: 'event'})",
+          ns("cancel")
+        ),
         "Cancel"
       )
     )
@@ -64,7 +67,11 @@ retype_list <- function(isolates) {
     tags$p(tags$strong(sprintf(
       "%d isolate%s to retype:", length(isolates), if (length(isolates) == 1) "" else "s"
     ))),
-    tags$pre(class = "small", style = "max-height: 10em; overflow: auto;", paste(isolates, collapse = "\n"))
+    tags$pre(
+      class = "small",
+      style = "max-height: 10em; overflow: auto;",
+      paste(isolates, collapse = "\n")
+    )
   )
 }
 
@@ -114,13 +121,22 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       modalDialog(
         title = tagList(icon("triangle-exclamation"), " Database damaged"),
         tags$p("The database file is damaged and was closed to protect your data."),
-        tags$pre(class = "small", style = "max-height: 8em; overflow: auto;", paste(head(reason, 10), collapse = "\n")),
+        tags$pre(
+          class = "small",
+          style = "max-height: 8em; overflow: auto;",
+          paste(head(reason, 10), collapse = "\n")
+        ),
         tags$p("Run a diagnosis to see what is affected. This does not change the file."),
         unsaved_note(),
         easyClose = FALSE,
         footer = tagList(
           actionButton(ns("leave"), "Back to Start Screen"),
-          actionButton(ns("diagnose"), "Diagnose", icon = icon("stethoscope"), class = "btn-primary")
+          actionButton(
+            ns("diagnose"),
+            "Diagnose",
+            icon = icon("stethoscope"),
+            class = "btn-primary"
+          )
         )
       )
     }
@@ -129,7 +145,10 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       broken <- !is.null(damaged()) || d$kind %in% BROKEN
       objects <- d$objects
       modalDialog(
-        title = tagList(icon(if (broken) "triangle-exclamation" else "circle-check"), " Database integrity"),
+        title = tagList(
+          icon(if (broken) "triangle-exclamation" else "circle-check"),
+          " Database integrity"
+        ),
         size = "l",
         tags$p(tags$strong(db_integrity$verdict(d))),
         if (!is.null(d$error)) tags$div(class = "alert alert-danger p-2", d$error),
@@ -140,14 +159,20 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
         counts_table(d$counts, d$after),
         retype_list(d$retype),
         if (!is.null(d$candidate)) {
-          tags$p(class = "text-muted small",
-            "A repaired copy is ready.")
+          tags$p(class = "text-muted small", "A repaired copy is ready.")
         },
         easyClose = FALSE,
         footer = tagList(
           downloadButton(ns("report"), "Save Report"),
           if (broken) actionButton(ns("leave"), "Back to Start Screen") else modalButton("Close"),
-          if (!is.null(d$candidate)) actionButton(ns("repair"), "Repair ...", icon = icon("wrench"), class = "btn-primary")
+          if (!is.null(d$candidate)) {
+            actionButton(
+              ns("repair"),
+              "Repair ...",
+              icon = icon("wrench"),
+              class = "btn-primary"
+            )
+          }
         )
       )
     }
@@ -167,7 +192,10 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
       diag <<- NULL
       started <- tryCatch(db_integrity$start_diagnosis(path), error = function(e) e)
       if (inherits(started, "error")) {
-        showNotification(paste("The check could not be started:", conditionMessage(started)), type = "error")
+        showNotification(
+          paste("The check could not be started:", conditionMessage(started)),
+          type = "error"
+        )
         return()
       }
       log_event("DB", "Integrity diagnosis started", path)
@@ -282,7 +310,11 @@ server <- function(id, leave, busy = function() FALSE, unsaved = function() char
         tags$pre(class = "small", kept),
         counts_table(d$counts, d$after),
         retype_list(d$retype),
-        tags$p("Open the database again from the start screen", if (length(d$retype)) " and retype the isolates listed above", "."),
+        tags$p(
+          "Open the database again from the start screen",
+          if (length(d$retype)) " and retype the isolates listed above",
+          "."
+        ),
         easyClose = FALSE,
         footer = tagList(
           if (length(d$retype)) downloadButton(ns("retype"), "Save Retype List"),
