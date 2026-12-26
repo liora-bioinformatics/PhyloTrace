@@ -8031,12 +8031,20 @@ table.dataTable.overview-table thead>tr>th,
 }
 
 // Logo and name in the browser version's navbar (main.R), on one line.
+// No taller than the tabs beside it: as an inline box, the brand put an empty
+// line above and below its block content.
+.navbar-brand:has(> #navbar-title) {
+    display: inline-flex;
+    padding-block: 0;
+    vertical-align: middle;
+}
+
 #navbar-title {
     display: flex;
     align-items: center;
 
     img {
-        height: 2em;
+        height: 1.9em;
         margin-right: 5px;
     }
 }
