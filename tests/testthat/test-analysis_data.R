@@ -93,6 +93,32 @@ test_that("plots without a record are compared by their isolates alone", {
   expect_length(plot_changes(list(data_json = NA, inputs_json = "junk"), "A"), 0)
 })
 
+test_that("a plot narrowed by hand is judged against its own selection", {
+  narrowed <- list(
+    data_json = NA_character_,
+    inputs_json = '{"selection":["A","B"],"selection_resolved":["A","B"]}'
+  )
+  never <- function() stop("must not be read")
+  # A new isolate C belongs to the Analysis but never to this plot (PB-122).
+  expect_length(plot_changes(narrowed, c("A", "B", "C"), never), 0)
+  # A fixed Analysis keeps the old reading.
+  expect_identical(
+    plot_changes(narrowed, c("A", "B", "C"), never, fixed_selection = TRUE),
+    "1 isolate added"
+  )
+  # An isolate the plot does show, gone from the database, still counts.
+  expect_identical(
+    plot_changes(narrowed, c("A", "C"), never),
+    "1 isolate no longer selected"
+  )
+  # A plot of everything still reports new isolates.
+  all_of <- list(
+    data_json = NA_character_,
+    inputs_json = '{"selection":null,"selection_resolved":["A","B"]}'
+  )
+  expect_identical(plot_changes(all_of, c("A", "B", "C"), never), "1 isolate added")
+})
+
 test_that("a damaged record is treated as none", {
   expect_null(parse_record("{"))
   expect_null(parse_record("[1]"))

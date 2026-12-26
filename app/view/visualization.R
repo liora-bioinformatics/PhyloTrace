@@ -1256,7 +1256,8 @@ server <- function(
         changes <- plot_changes(
           row,
           if (is.null(astatic)) pool else intersect(astatic, pool),
-          store$state
+          store$state,
+          !is.null(astatic)
         )
         req_open <- list(
           row = row,

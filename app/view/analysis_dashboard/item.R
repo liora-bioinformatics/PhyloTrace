@@ -84,6 +84,8 @@ server <- function(
   db_rev = db_events$new_bus(),
   on_open = function(plot_id) NULL,
   analysis_isolates = shiny::reactive(NULL),
+  # TRUE when the Analysis fixes its isolate set (see analysis_data$plot_changes).
+  analysis_fixed = shiny::reactive(FALSE),
   # Checksums of the isolate data (db_store's `state`).
   data_state = shiny::reactive(NULL),
   # TRUE while the Analysis is finalized: the plot can only be opened.
@@ -102,7 +104,7 @@ server <- function(
     # What has changed since this plot was drawn: the isolates its Analysis
     # stands for, or the data behind them.
     changes <- reactive({
-      plot_changes(plot_row(), analysis_isolates(), data_state)
+      plot_changes(plot_row(), analysis_isolates(), data_state, analysis_fixed())
     })
 
     # Clicking the thumbnail opens the plot (via the hidden .ad-open-trigger
