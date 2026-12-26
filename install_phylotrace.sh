@@ -1,5 +1,8 @@
 #!/bin/bash
+set -e
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+# environment.yml and the generated files are addressed relative to the repo.
+cd "$SCRIPT_DIR"
 
 echo -e "\e[36m"
 cat << 'BANNER'
@@ -13,6 +16,15 @@ BANNER
 echo -e "\e[0m"
 echo "cgMLST-based bacterial pathogen monitoring -- installer"
 echo ""
+
+# These characters break the Exec= line of the menu entry.
+if [[ "$SCRIPT_DIR" == *[%\\\"\`\$]* ]]; then
+    echo -e "\e[31mError: The folder path contains a special character that is not supported:\e[0m"
+    echo "  $SCRIPT_DIR"
+    echo 'Not supported: % \ " ` $'
+    echo -e "\e[31mPlease move PhyloTrace to a folder without these characters and rerun this script. Nothing was installed.\e[0m"
+    exit 1
+fi
 
 # Locate conda: prefer whatever is already on PATH, otherwise fall back to the
 # two locations README's own install instructions produce (`conda init`
@@ -51,17 +63,17 @@ if ! command -v conda >/dev/null 2>&1; then
     echo "Conda not found. Installing Miniconda ..."
     MINICONDA_URL="https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-$(uname -m).sh"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$MINICONDA_URL" -o "$HOME/miniconda.sh"
+        curl -fsSL "$MINICONDA_URL" -o "$HOME/miniconda.sh" || rm -f "$HOME/miniconda.sh"
     else
-        wget -q "$MINICONDA_URL" -O "$HOME/miniconda.sh"
+        wget -q "$MINICONDA_URL" -O "$HOME/miniconda.sh" || rm -f "$HOME/miniconda.sh"
     fi
     if [ ! -s "$HOME/miniconda.sh" ]; then
         echo -e "\e[31mError: Failed to download the Miniconda installer.\e[0m"
         exit 1
     fi
     # No -b: run interactively so the user reads and accepts the license/ToS themselves.
-    bash "$HOME/miniconda.sh"
-    INSTALL_STATUS=$?
+    INSTALL_STATUS=0
+    bash "$HOME/miniconda.sh" || INSTALL_STATUS=$?
     rm "$HOME/miniconda.sh"
     if [ $INSTALL_STATUS -ne 0 ] || [ ! -f "$HOME/miniconda3/etc/profile.d/conda.sh" ]; then
         echo -e "\e[31mError: Miniconda installation was not completed (license declined or install failed).\e[0m"
@@ -82,18 +94,18 @@ CONDA_PATH="$(conda info --base)/bin/conda"
 eval "$("$CONDA_PATH" shell.bash hook)"
 
 echo "Conda detected. Continuing script..."
-# Clean cache
-conda clean --all -y
 
-if conda env list | grep -q "PhyloTrace"; then
+ENV_STATUS=0
+if conda env list | awk '{print $1}' | grep -qx "PhyloTrace"; then
   echo "Environment PhyloTrace already exists. Updating the environment..."
-  conda env update -f environment.yml
+  conda env update -f environment.yml || ENV_STATUS=$?
 else
   echo "Environment PhyloTrace does not exist. Creating the environment..."
-  conda create -f environment.yml
+  # Not "conda create -f": older conda reads the file name as a package name.
+  conda env create -f environment.yml || ENV_STATUS=$?
 fi
 
-if [ $? -ne 0 ]; then
+if [ $ENV_STATUS -ne 0 ]; then
     echo -e "\e[31mError: Setting up the PhyloTrace conda environment failed (see above -- a declined channel Terms of Service can cause this).\e[0m"
     exit 1
 fi
@@ -105,7 +117,7 @@ cat > PhyloTrace.desktop << EOF
 [Desktop Entry]
 Name=PhyloTrace
 Comment=cgMLST-based bacterial pathogen monitoring (Beta)
-Exec=$SCRIPT_DIR/run_phylotrace.sh
+Exec="$SCRIPT_DIR/run_phylotrace.sh"
 Icon=PhyloTrace_flat
 Terminal=false
 Type=Application
@@ -115,8 +127,8 @@ EOF
 # Generate PhyloTrace run script
 cat > run_phylotrace.sh << EOF
 #!/bin/bash
-SCRIPT_DIR=$SCRIPT_DIR
-CONDA_PATH=$CONDA_PATH
+SCRIPT_DIR=$(printf %q "$SCRIPT_DIR")
+CONDA_PATH=$(printf %q "$CONDA_PATH")
 EOF
 
 cat >> run_phylotrace.sh << 'EOF'
@@ -144,8 +156,8 @@ EOF
 # predate PhyloTrace or be used by other environments.
 cat > uninstall_phylotrace.sh << EOF
 #!/bin/bash
-SCRIPT_DIR=$SCRIPT_DIR
-CONDA_PATH=$CONDA_PATH
+SCRIPT_DIR=$(printf %q "$SCRIPT_DIR")
+CONDA_PATH=$(printf %q "$CONDA_PATH")
 EOF
 
 cat >> uninstall_phylotrace.sh << 'EOF'
@@ -154,7 +166,7 @@ echo ""
 
 if [ -x "$CONDA_PATH" ]; then
     eval "$("$CONDA_PATH" shell.bash hook)"
-    if conda env list | grep -qw "PhyloTrace"; then
+    if conda env list | awk '{print $1}' | grep -qx "PhyloTrace"; then
         echo "Removing conda environment PhyloTrace ..."
         conda env remove -n PhyloTrace -y
     else
