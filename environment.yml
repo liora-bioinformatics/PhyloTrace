@@ -19,35 +19,39 @@
 # what originally broke scheme downloads).
 #
 # r-visnetwork is pinned to fpaskali's patched build, not conda-forge's stock
-# one — keep the exact pin.
+# one — keep the exact pin. It is built for R 4.3, which is why r-base is pinned.
+#
+# The packages that draw the interface are pinned as well: their markup is what
+# app/styles and app/js are written against. Raise a version on purpose and look
+# at the app. environment.lock lists every exact build of a release.
 name: PhyloTrace
 channels:
   - fpaskali
   - conda-forge
   - bioconda
 dependencies:
-  - r-base
+  - r-base=4.3.3
   - nodejs
   # --- R packages the app imports directly ---
   - r-ape
   - r-base64enc
   - r-box
-  - r-bslib
+  - r-bslib=0.9.0
   - r-cowplot
   - r-curl
   - r-dbi
   - r-dplyr
-  - r-dt
+  - r-dt=0.34.0
   - r-fs
   - r-ggnewscale
-  - r-ggplot2
+  - r-ggplot2=3.5.2
   - r-ggplotify
   - r-htmltools
   - r-htmlwidgets
   - r-igraph
   - r-jsonlite
   - r-later
-  - r-leaflet
+  - r-leaflet=2.2.2
   - r-leaflet.extras
   - r-leaflet.minicharts
   - r-matrix
@@ -55,16 +59,16 @@ dependencies:
   - r-openxlsx
   - r-processx
   - r-rcolorbrewer
-  - r-rhino
+  - r-rhino=1.9.0
   - r-rlang
   - r-rnaturalearth
   - r-rnaturalearthdata
   - r-rsqlite
   - r-rvest
   - r-sf
-  - r-shiny
+  - r-shiny=1.11.1
   - r-shinyjs
-  - r-shinywidgets
+  - r-shinywidgets=0.9.0
   - r-stringi
   - r-svglite
   - r-terra
