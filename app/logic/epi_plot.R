@@ -1297,7 +1297,9 @@ epi_layout <- function(binned, opts = list()) {
         size = size,
         hjust = hjust,
         vjust = 0.5,
-        label.size = 0,
+        # linewidth, not label.size: that spelling is deprecated as of
+        # ggplot2 3.5.0 and is no longer carried on the layer.
+        linewidth = 0,
         label.padding = unit(EPI_BADGE_PAD_PT, "pt"),
         label.r = unit(1.5, "pt")
       )

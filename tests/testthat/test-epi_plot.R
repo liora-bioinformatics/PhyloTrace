@@ -16,6 +16,7 @@ box::use(
     test_that
   ],
   ggplot2[ggplot_build],
+  rlang[`%||%`],
 )
 box::use(
   app / logic / epi_plot,
@@ -518,7 +519,11 @@ test_that("a timestamp's label is a badge filled with the plot background", {
   expect_identical(badges[[1]]$aes_params$fill, "#F2EFE6")
   expect_identical(badges[[1]]$aes_params$label, "Ward closed")
   # Borderless, or the badge reads as a box of its own rather than as backdrop.
-  expect_equal(badges[[1]]$geom_params$label.size, 0)
+  # ggplot2 4 carries it as a fixed aesthetic, 3.5 as a geom parameter.
+  expect_equal(
+    badges[[1]]$aes_params$linewidth %||% badges[[1]]$geom_params$linewidth,
+    0
+  )
 })
 
 # --- as_epi_annotations ------------------------------------------------------
