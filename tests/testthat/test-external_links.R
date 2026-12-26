@@ -36,7 +36,9 @@ URL_BUILDERS <- list(
   taxonomy_url = function() urls$taxonomy_url(470L),
   cc_license_url = function() c(urls$cc_license_url("by-sa", "4.0"), urls$cc_license_url("zero")),
   nominatim_search_url = function() urls$nominatim_search_url("Berlin, Germany"),
-  chewie_ns_api = function() urls$chewie_ns_api("/species/list")
+  chewie_ns_api = function() urls$chewie_ns_api("/species/list"),
+  # Returns the proxy to use, not an address to check.
+  proxy_for = function() NULL
 )
 
 # Constants of urls.R that are tile templates rather than pages.

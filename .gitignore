@@ -35,3 +35,5 @@ app/logic/data/*_subset.csv
 app/logic/data/assembly_summary.txt
 app/logic/data/*_log.txt
 __pycache__/
+# --- testthat: failed tests written out by a run ---
+_problems/
