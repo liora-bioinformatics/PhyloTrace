@@ -40,6 +40,7 @@ box::use(
       cluster_scope,
       cluster_stale,
       cluster_table,
+      delete_clusters,
       load_clusters,
       save_clusters,
     ],
@@ -589,6 +590,54 @@ test_that("the distance function can be supplied, and is what gets saved", {
   expect_equal(calls, 2L)
   expect_equal(run$clusters, seen$clusters)
   expect_setequal(cluster_table(db, 5)$anchor, seen$table$anchor)
+})
+
+test_that("deleting a definition removes the variable and keeps the labels", {
+  # The point of the whole nomenclature is that a serial is spent once. A
+  # delete that erased the labels would hand PT-0001 to a different cluster
+  # the next time this distance is saved, and a report citing the first would
+  # resolve to the second with nothing anywhere to say so.
+  db <- fixture_db()
+  save_clusters(db, 5)
+  save_clusters(db, 0)
+  before <- cluster_table(db, 5)
+  expect_equal(nrow(before), 1L)
+
+  gone <- delete_clusters(db, 5)
+  expect_equal(gone, 1L)
+
+  # The definition and the variable are gone ...
+  expect_false(5 %in% cluster_runs(db)$threshold)
+  expect_equal(nrow(cluster_table(db, 5)), 0L)
+  expect_false(cluster_column(5) %in% names(load_clusters(db)))
+  # ... and the other distance is untouched.
+  expect_true(0 %in% cluster_runs(db)$threshold)
+  expect_true(cluster_column(0) %in% names(load_clusters(db)))
+
+  # ... but the labels are retired, not erased.
+  kept <- cluster_table(db, 5, include_retired = TRUE)
+  expect_setequal(kept$label, before$label)
+  expect_true(all(!is.na(kept$retired)))
+
+  # One line in the history, and one that survives the reader's whitelist.
+  log <- cluster_history(db, 5)
+  deletion <- log[log$label == cluster_column(5), , drop = FALSE]
+  expect_equal(nrow(deletion), 1L)
+  expect_identical(deletion$event, "retired")
+  expect_true(grepl("definition deleted", deletion$detail, fixed = TRUE))
+})
+
+test_that("a definition saved after a delete does not reuse a serial", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+  spent <- cluster_table(db, 5)$label
+  delete_clusters(db, 5)
+  save_clusters(db, 5)
+  issued <- cluster_table(db, 5)$label
+
+  expect_length(intersect(spent, issued), 0L)
+  expect_true(min(as.integer(sub("^PT-", "", issued))) >
+    max(as.integer(sub("^PT-", "", spent))))
 })
 
 test_that("cluster_table carries every column the Clusters panel renders", {

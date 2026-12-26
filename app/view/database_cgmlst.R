@@ -34,6 +34,7 @@ box::use(
       cluster_scope,
       cluster_stale,
       cluster_table,
+      delete_clusters,
       save_clusters
     ],
   app /
@@ -278,6 +279,15 @@ ui <- function(id) {
                 "Save definition",
                 class = "btn-primary btn-sm",
                 icon = shiny$icon("object-group")
+              ),
+              # Inert rather than absent while nothing is stored here: a
+              # button that comes and goes as the distance is typed moves the
+              # Save button out from under the pointer.
+              shiny$actionButton(
+                ns("delete_clusters"),
+                "Delete",
+                class = "btn-outline-danger btn-sm",
+                icon = shiny$icon("trash-can")
               )
             )
           ),
@@ -1154,6 +1164,41 @@ clusters_server <- function(
     }
   })
 
+  # Delete acts on the distance the controls are on; the picker is how another
+  # definition is reached. Inert while nothing is stored there.
+  shiny$observe({
+    toggleState("delete_clusters", condition = nrow(run()) > 0L)
+  })
+
+  # Every write from this panel is confirmed, saving included. Saving a new
+  # definition is not destructive in the ordinary sense, but it mints serials
+  # that are never reused and re-running one can retire a label a report
+  # already cites, so no version of it is purely additive - and a dialog that
+  # appears only for the worst case is a dialog nobody reads. What differs is
+  # what each one says, not whether it is asked.
+  pending <- shiny$reactiveVal(NULL)
+
+  ask <- function(what, title, body, label, class = "btn-primary") {
+    pending(what)
+    shiny$showModal(shiny$modalDialog(
+      title = title,
+      shiny$div(class = "custom-modal", body),
+      footer = shiny$tagList(
+        shiny$modalButton("Cancel"),
+        shiny$actionButton(ns("confirm_action"), label, class = class)
+      ),
+      easyClose = TRUE
+    ))
+  }
+
+  shiny$observeEvent(input$confirm_action, {
+    what <- pending()
+    shiny$removeModal()
+    pending(NULL)
+    shiny$req(what)
+    if (identical(what, "delete")) remove_definition() else commit()
+  })
+
   shiny$observeEvent(input$save_clusters, {
     shiny$req(db_path())
     if (length(scope()$eligible) < 2L) {
@@ -1167,51 +1212,129 @@ clusters_server <- function(
       )
       return()
     }
-    # Saving a new definition, or re-running a stored one over changed data, is
-    # the ordinary case and takes one click. Changing a stored definition
-    # retires every label at this distance, which a report may already cite, so
-    # that one is asked for.
     change <- redefines()
-    if (is.null(change)) {
-      return(commit())
+    if (!is.null(change)) {
+      return(ask(
+        "save",
+        "Redefine this definition",
+        shiny$tagList(
+          shiny$p(sprintf(
+            paste(
+              "Saving changes %s. That is a different cluster definition, not",
+              "new data, so the %d label(s) saved at %s cannot carry over."
+            ),
+            change,
+            nrow(stored()),
+            cluster_column(threshold())
+          )),
+          shiny$p(paste(
+            "They are retired and kept, so a label quoted in an older report",
+            "still resolves, and the new clusters are numbered on from the",
+            "highest label ever issued here - no number is ever reused for a",
+            "different cluster. Cancel to keep comparing: the figures follow",
+            "the controls whether or not anything is saved."
+          ))
+        ),
+        "Redefine and save",
+        "btn-danger"
+      ))
     }
-    shiny$showModal(shiny$modalDialog(
-      title = "Redefine this definition",
-      shiny$div(
-        class = "custom-modal",
+    if (nrow(run())) {
+      return(ask(
+        "save",
+        "Update this definition",
+        shiny$tagList(
+          shiny$p(sprintf(
+            paste(
+              "Re-runs the definition stored at %s over the isolates in the",
+              "database now. The settings are unchanged, so labels carry over:",
+              "a cluster that is the same or has only grown keeps its label."
+            ),
+            cluster_column(threshold())
+          )),
+          shiny$p(paste(
+            "A cluster that absorbed another, or that an isolate left, is",
+            "renamed by the same oldest-label rule and logged in the label",
+            "history. Nothing already written is lost."
+          ))
+        ),
+        "Update"
+      ))
+    }
+    ask(
+      "save",
+      "Save this definition",
+      shiny$tagList(
         shiny$p(sprintf(
           paste(
-            "Saving changes %s. That is a different cluster definition, not",
-            "new data, so the %d label(s) saved at %s cannot carry over."
+            "Issues a label for each of the %d cluster(s) at \u2264 %d alleles",
+            "and adds the variable %s to the plots, Browse Entries and the",
+            "reports."
           ),
-          change,
+          live()$clusters,
+          threshold(),
+          cluster_column(threshold())
+        )),
+        shiny$p(paste(
+          "The labels are permanent. A serial is never handed to a second",
+          "cluster, so it stays spent even if this definition is later",
+          "redefined or deleted - which is what lets a label in an old report",
+          "keep meaning what it meant."
+        ))
+      ),
+      "Save definition"
+    )
+  })
+
+  shiny$observeEvent(input$delete_clusters, {
+    shiny$req(db_path(), nrow(run()))
+    ask(
+      "delete",
+      "Delete this definition",
+      shiny$tagList(
+        shiny$p(sprintf(
+          paste(
+            "Removes the definition at \u2264 %d alleles and its %d cluster(s),",
+            "and takes the variable %s out of the plots, Browse Entries and",
+            "the reports. The isolates themselves are untouched."
+          ),
+          threshold(),
           nrow(stored()),
           cluster_column(threshold())
         )),
         shiny$p(paste(
-          "They are retired and kept, so a label quoted in an older report",
-          "still resolves, and the new clusters are numbered on from the",
-          "highest label ever issued here - no number is ever reused for a",
-          "different cluster. Cancel to keep comparing: the figures follow the",
-          "controls whether or not anything is saved."
+          "The labels are retired rather than erased, so one quoted in an",
+          "older report still resolves and no serial is ever handed to a",
+          "different cluster: a definition saved at this distance later",
+          "numbers on from the highest issued here. The deletion is recorded",
+          "as one line in the label history."
         ))
       ),
-      footer = shiny$tagList(
-        shiny$modalButton("Cancel"),
-        shiny$actionButton(
-          ns("confirm_redefine"),
-          "Redefine and save",
-          class = "btn-danger"
-        )
-      ),
-      easyClose = TRUE
-    ))
+      "Delete definition",
+      "btn-danger"
+    )
   })
 
-  shiny$observeEvent(input$confirm_redefine, {
-    shiny$removeModal()
-    commit()
-  })
+  remove_definition <- function() {
+    gone <- guard_db(
+      "Deleting the cluster definition",
+      delete_clusters(db_path(), threshold())
+    )
+    if (db_failed(gone)) {
+      return(invisible(NULL))
+    }
+    db_events$bump(db_rev, "clusters")
+    show_toast(
+      type = "success",
+      title = "Definition deleted",
+      text = sprintf(
+        "%s is gone; %d label(s) retired and kept for older reports.",
+        cluster_column(threshold()),
+        gone
+      )
+    )
+    invisible(NULL)
+  }
 
   commit <- function() {
     ok <- guard_db(

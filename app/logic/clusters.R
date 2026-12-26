@@ -530,6 +530,96 @@ save_clusters <- function(
   invisible(run)
 }
 
+#' Remove the assignment stored at one threshold.
+#'
+#' Deletes the run and the memberships, so the variable `cluster_t10` leaves
+#' Browse Entries and the plots and the definition leaves the picker.
+#'
+#' It does not erase the labels. They are retired and kept, for the same
+#' reason a redefinition keeps them: a serial that is handed out twice makes
+#' `PT-0007` in last month's report resolve to a cluster it never described,
+#' and this module cannot know what has been reported. A definition saved at
+#' this distance afterwards therefore numbers on from the highest serial ever
+#' issued here rather than starting again at one. The cost is a cosmetic gap
+#' in the numbering; the alternative is a silently wrong citation.
+#'
+#' @param db_path Character path to the database.
+#' @param threshold Integer allelic distance.
+#' @return The number of labels retired, invisibly.
+#' @export
+delete_clusters <- function(db_path, threshold) {
+  stopifnot(.usable(db_path))
+  thr <- as.integer(threshold)
+  stopifnot(length(thr) == 1L, !is.na(thr), thr >= 0L)
+
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  .ensure_tables(con)
+  now <- .now()
+
+  # BEGIN IMMEDIATE for the same reason `.write_run()` uses it: the count that
+  # goes into the history row is read inside the transaction that writes it.
+  dbExecute(con, "BEGIN IMMEDIATE")
+  retired <- 0L
+  tryCatch(
+    {
+      retired <- nrow(dbGetQuery(
+        con,
+        "SELECT label FROM phylotrace_clusters
+          WHERE threshold = ? AND retired IS NULL",
+        params = list(thr)
+      ))
+      dbExecute(
+        con,
+        "UPDATE phylotrace_clusters SET retired = ?
+          WHERE threshold = ? AND retired IS NULL",
+        params = list(now, thr)
+      )
+      dbExecute(
+        con,
+        "DELETE FROM phylotrace_cluster_members WHERE threshold = ?",
+        params = list(thr)
+      )
+      dbExecute(
+        con,
+        "DELETE FROM phylotrace_cluster_runs WHERE threshold = ?",
+        params = list(thr)
+      )
+      # One line, like a redefinition: the labels did not each do something,
+      # the definition they belonged to was removed. No brackets - the detail
+      # has to survive `.clean_history()`'s whitelist on the way back out.
+      dbExecute(
+        con,
+        "INSERT INTO phylotrace_cluster_history
+           (threshold, at, event, label, detail) VALUES (?, ?, ?, ?, ?)",
+        params = list(
+          thr,
+          now,
+          "retired",
+          cluster_column(thr),
+          sprintf("definition deleted, %d label%s retired", retired, if (retired == 1L) "" else "s")
+        )
+      )
+      dbExecute(con, "COMMIT")
+    },
+    error = function(e) {
+      dbExecute(con, "ROLLBACK")
+      stop(e)
+    }
+  )
+
+  log_event(
+    "CLUSTER",
+    "phylotrace_clusters",
+    sprintf(
+      "definition at <= %d alleles deleted, %d label(s) retired",
+      thr,
+      retired
+    )
+  )
+  invisible(retired)
+}
+
 #' What these settings would produce, without writing anything.
 #'
 #' The answer to "what does this knob do" has to be reachable without minting a

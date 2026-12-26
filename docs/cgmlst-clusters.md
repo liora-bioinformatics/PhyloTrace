@@ -179,6 +179,20 @@ threshold belong next to every name.
   HC5/HC10/HC50 and a SNP address's levels, and it is what lets one saved
   definition be exactly one variable. Holding one distance at two gates at
   once would give an isolate two different names at the same level.
+- **Deleting a definition** removes the run and the memberships, so the
+  variable leaves Browse Entries and the plots and the entry leaves the
+  picker. It does *not* erase the labels: they are retired and kept, so a
+  definition saved at that distance afterwards numbers on from the highest
+  serial ever issued there rather than starting again at `PT-0001`. The cost
+  is a cosmetic gap in the numbering; the alternative is `PT-0007` in last
+  month's report silently resolving to a cluster it never described, which
+  this module has no way to detect and the reader has no way to notice.
+- **Every write from the panel is confirmed** — saving a new definition as
+  much as redefining or deleting one. Saving is not destructive in the
+  ordinary sense, but it spends serials that are never reused and re-running a
+  definition can retire a label a report already cites, so no version of it is
+  purely additive. A dialog that appears only for the worst case is one nobody
+  reads. What differs between them is what each says, not whether it is asked.
 - **Label history** is behind a button on the table rather than a card of its
   own. It is reference material — the way a label quoted in an old report is
   traced — not a reading anyone takes while working, and it earns its keep
