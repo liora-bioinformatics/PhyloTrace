@@ -335,7 +335,13 @@ scheme_info_server <- function(input, output, overview) {
       as.character(scheme$key),
       overview_ui$scheme_value_html(scheme$value)
     )
-  })
+  },
+  # Client-side, like every other table in the app that renders HTML of its
+  # own (`escape = FALSE` in `key_value_table()`). Server-side processing
+  # re-escapes the cells as it pages them, which turned the linked web
+  # addresses here into their own markup shown as text - and it buys nothing
+  # on a table of a dozen static rows that is not paged, searched or sorted.
+  server = FALSE)
 
   # Headline figures across every isolate, then how complete their profiles are.
   output$typing_summary <- shiny$renderUI({

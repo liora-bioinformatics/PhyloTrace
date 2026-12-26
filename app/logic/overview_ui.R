@@ -507,12 +507,18 @@ selected_row <- function(input, table_id, rows) {
 #' @export
 scheme_value_html <- function(values) {
   values <- as.character(values)
-  is_url <- !is.na(values) & grepl("^https?://[^[:space:]<>\"'`]+$", values)
+  # Trimmed before the test and used trimmed in the link: a value typed into
+  # the setup wizard, or brought in from another database, often carries a
+  # trailing space or newline, and that alone used to drop it to plain text
+  # with no way to tell why. Only the outside is trimmed - a value with an
+  # inner space is still not an address and stays escaped text.
+  trimmed <- trimws(values)
+  is_url <- !is.na(trimmed) & grepl("^https?://[^[:space:]<>\"'`]+$", trimmed)
   out <- htmlEscape(values)
   out[is_url] <- sprintf(
     "<a href=\"%s\" target=\"_blank\" rel=\"noopener\">%s</a>",
-    htmlEscape(values[is_url], attribute = TRUE),
-    htmlEscape(values[is_url])
+    htmlEscape(trimmed[is_url], attribute = TRUE),
+    htmlEscape(trimmed[is_url])
   )
   out[is.na(values)] <- NA_character_
   out
