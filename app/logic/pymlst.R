@@ -773,6 +773,27 @@ cg_outcome <- function(results) {
   ifelse(results$status == "Running" & cg_done, "Added", results$status)
 }
 
+#' Share of the Scheme's Loci a Strain Actually Kept
+#'
+#' pyMLST reports how many genes it found and, separately, how many of those it
+#' then removed for low coverage or a failed coding-sequence test. Completeness
+#' used to be computed from "found" alone, so the removed genes counted as
+#' called and a run reported more complete than the database it wrote (PB-106).
+#'
+#' @param found Loci located, as `parse_typing_log()` reports them.
+#' @param removed Loci pyMLST dropped again; `NA` counts as none.
+#' @param locus_count Loci in the scheme; `NA` or 0 gives `NA`.
+#' @return Numeric percentage, one per element of `found`.
+#' @export
+cg_completeness <- function(found, removed, locus_count) {
+  if (is.null(locus_count) || is.na(locus_count) || locus_count <= 0) {
+    return(rep(NA_real_, length(found)))
+  }
+  removed <- as.numeric(removed)
+  removed[is.na(removed)] <- 0
+  round(pmax(as.numeric(found) - removed, 0) / locus_count * 100, 1)
+}
+
 #' Parse Allele Calling Tool Versions
 #'
 #' @description Extracts the versions of the tools behind allele calling from a
@@ -1203,6 +1224,36 @@ strain_gene_counts <- function(db_path, strains) {
   counts
 }
 
+# Ids whose stored hash is not the hash of the sequence that now carries that
+# id. Read in chunks by id, so a database larger than memory is still checked
+# and a run stops at the first mismatch when only the answer "any?" is wanted.
+#
+# This is what the two row counts cannot see: one sequence deleted and another
+# added leaves both tables the same size, and SQLite hands the freed id to the
+# new row, so the hash left behind now describes a different sequence (PB-114).
+# Export, import and profile staging match alleles by these hashes.
+#
+# ponytail: reads and hashes every sequence, about a second per 200 MB; a
+# recorded marker of the last verified state would skip it if that ever hurts.
+stale_hash_ids <- function(con, limit = Inf, chunk = 20000L) {
+  out <- integer(0)
+  after <- -1
+  repeat {
+    rows <- dbGetQuery(
+      con,
+      "SELECT s.id, s.sequence, h.hash FROM sequences s
+         JOIN hashes h ON h.id = s.id
+        WHERE s.id > ? ORDER BY s.id LIMIT ?",
+      params = list(after, chunk)
+    )
+    if (!nrow(rows)) break
+    after <- rows$id[[nrow(rows)]]
+    out <- c(out, rows$id[as.character(sha256(rows$sequence)) != rows$hash])
+    if (length(out) >= limit) break
+  }
+  out
+}
+
 #' Check Pending Sequence Hashes
 #'
 #' @description Checks if sequence SHA256 hashes are missing or out of sync with
@@ -1237,13 +1288,25 @@ hashes_pending <- function(db_path) {
 
   n_seq <- dbGetQuery(con, "SELECT COUNT(*) AS n FROM sequences")$n
   n_hash <- dbGetQuery(con, "SELECT COUNT(*) AS n FROM hashes")$n
-  n_seq != n_hash
+  if (n_seq != n_hash) {
+    return(TRUE)
+  }
+
+  # A hash whose sequence is gone, and then a hash that no longer matches the
+  # sequence its id now names: neither moves the two counts (PB-114).
+  orphans <- dbGetQuery(
+    con,
+    "SELECT COUNT(*) AS n FROM hashes WHERE id NOT IN (SELECT id FROM sequences)"
+  )$n
+  orphans > 0 || length(stale_hash_ids(con, limit = 1L)) > 0
 }
 
 #' Populate Database Sequence Hashes
 #'
 #' @description Computes SHA256 hashes for unindexed sequence entries and
-#'   updates the `hashes` table.
+#'   updates the `hashes` table. Hashes whose sequence was deleted or replaced
+#'   outside PhyloTrace are dropped first, so they are recomputed rather than
+#'   left describing a sequence that is no longer there (PB-114).
 #'
 #' @param db_path Character string. Target SQLite database file path.
 #' @export
@@ -1285,6 +1348,23 @@ hash_database <- function(db_path) {
       }
       dbExecute(con, "ALTER TABLE hashes_keyed RENAME TO hashes")
     }
+    # Dropped before anything is added, because the insert below skips an id
+    # the hash table already holds - which is what kept a stale hash in place.
+    dropped <- dbExecute(
+      con,
+      "DELETE FROM hashes WHERE id NOT IN (SELECT id FROM sequences)"
+    )
+    stale <- stale_hash_ids(con)
+    if (length(stale)) {
+      dbExecute(
+        con,
+        sprintf(
+          "DELETE FROM hashes WHERE id IN (%s)",
+          paste(rep("?", length(stale)), collapse = ",")
+        ),
+        params = as.list(stale)
+      )
+    }
     new <- dbGetQuery(
       con,
       "SELECT id, sequence FROM sequences WHERE id NOT IN (SELECT id FROM hashes)"
@@ -1293,8 +1373,15 @@ hash_database <- function(db_path) {
       new$hash <- as.character(sha256(new$sequence))
       dbAppendTable(con, "hashes", new[, c("id", "hash")])
     }
-    nrow(new)
+    c(added = nrow(new), gone = dropped, stale = length(stale))
   })
-  log_event("DB", "hashes", sprintf("%d sequence hash(es) added", added))
-  invisible(added > 0L)
+  log_event(
+    "DB",
+    "hashes",
+    sprintf(
+      "%d sequence hash(es) added, %d without a sequence and %d out of date removed",
+      added[["added"]], added[["gone"]], added[["stale"]]
+    )
+  )
+  invisible(sum(added) > 0L)
 }

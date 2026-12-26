@@ -24,9 +24,24 @@ box::use(
   app / logic / provenance[scheme_provenance],
   app / logic / pymlst[cg_outcome, parse_typing_log],
   app / view / typing,
+  app / view / typing[later_duplicate],
 )
 
 ALLELES <- "gapA=3,infB=3,mdh=1,pgi=1,phoE=1,rpoB=1,tonB=4"
+
+test_that("only the first file of an isolate name is queued (PB-112)", {
+  # A.fasta and A.fa both strip to "A".
+  expect_identical(
+    later_duplicate(c("A", "B", "A", "C")),
+    c(FALSE, FALSE, TRUE, FALSE)
+  )
+  # A file that is not being typed claims no name, so the next one keeps it.
+  expect_identical(
+    later_duplicate(c("A", "A"), out = c(TRUE, FALSE)),
+    c(FALSE, FALSE)
+  )
+  expect_identical(later_duplicate(character(0)), logical(0))
+})
 
 # The tool versions the script reports once per run, before the first genome.
 RUN_PREAMBLE <- c(
