@@ -20,7 +20,6 @@ box::use(
     moduleServer,
     observeEvent,
     outputOptions,
-    removeModal,
     showModal,
     showNotification,
     span,
@@ -32,7 +31,7 @@ box::use(
 )
 box::use(
   app / logic / file_browser[file_root],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
   app / logic / report[run_steps, write_report],
 )
 
@@ -311,7 +310,7 @@ server <- function(
           browseURL(current$file)
           TRUE
         },
-        error = function(e) FALSE
+        error = or_log("Opening the report in a browser", FALSE)
       )
       if (!opened) {
         showNotification(

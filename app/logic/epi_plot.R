@@ -24,7 +24,6 @@ box::use(
     geom_text,
     geom_tile,
     ggplot,
-    ggsave,
     guide_axis,
     guide_legend,
     guides,
@@ -50,7 +49,6 @@ box::use(
   app /
     logic /
     date_bins[
-      bin_date_values,
       date_period_end,
       date_precision,
       floor_date_bin,

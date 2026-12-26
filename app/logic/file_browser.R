@@ -9,6 +9,9 @@ box::use(
   processx[process],
   rlang[`%||%`],
 )
+box::use(
+  app / logic / logging[or_log],
+)
 
 # Entries listed at most per folder; a larger folder is cut off with a notice.
 MAX_ENTRIES <- 5000L
@@ -42,6 +45,7 @@ on_wsl <- function() {
   }
   version <- tryCatch(
     readLines("/proc/version", n = 1L, warn = FALSE),
+    # expected: only Linux has /proc
     error = function(e) ""
   )
   length(version) == 1L && grepl("microsoft", version, ignore.case = TRUE)
@@ -119,7 +123,7 @@ refresh_drives <- function() {
       cleanup = TRUE,
       windows_hide_window = TRUE
     ),
-    error = function(e) NULL
+    error = or_log("Looking for drives")
   )
   invisible()
 }
@@ -135,7 +139,7 @@ drives_pending <- function() {
   if (p$is_alive()) {
     return(TRUE)
   }
-  out <- tryCatch(p$read_all_output(), error = function(e) "")
+  out <- tryCatch(p$read_all_output(), error = or_log("Looking for drives", ""))
   if (identical(p$get_exit_status(), 0L)) {
     drive_probe$found <- paste0(regmatches(out, gregexpr("[A-Z]", out))[[1]], ":/")
   }
@@ -308,7 +312,7 @@ list_dir <- function(path, files = TRUE, pattern = NULL, hidden = FALSE) {
   listed <- function(type) {
     tryCatch(
       as.character(dir_ls(path, all = hidden, type = type, fail = FALSE)),
-      error = function(e) character(0)
+      error = or_log("Listing a folder", character(0))
     )
   }
   dirs <- listed("directory")
@@ -341,7 +345,10 @@ list_dir <- function(path, files = TRUE, pattern = NULL, hidden = FALSE) {
   size <- rep(NA_real_, length(entries))
   modified <- rep(as.POSIXct(NA), length(entries))
   if (length(entries) && length(entries) <= STAT_LIMIT) {
-    info <- tryCatch(file_info(entries, fail = FALSE), error = function(e) NULL)
+    info <- tryCatch(
+      file_info(entries, fail = FALSE),
+      error = or_log("Reading file sizes and dates")
+    )
     if (!is.null(info)) {
       size <- as.numeric(info$size)
       modified <- info$modification_time

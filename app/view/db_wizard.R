@@ -6,7 +6,6 @@
 
 box::use(
   bslib,
-  later[later],
   rlang[`%||%`],
   shiny,
   shinyWidgets[virtualSelectInput],
@@ -24,7 +23,7 @@ box::use(
   app / logic / scheme_guide[guide_modal],
   app / logic / scheme_index[CORE_TYPES, schemes_for_species],
   app / logic / scheme_sources[safe_url, version_problem],
-  app / logic / session_restart[restart_session],
+  app / logic / session_restart[later_in_session, restart_session],
   app / logic / setup_ui,
   app / logic / species,
   app / logic / urls[taxonomy_url],
@@ -888,14 +887,8 @@ server <- function(id) {
     # ten minutes or a lost connection (busy-shield.js).
     run_held <- function(fun) {
       hold_ui(wizard_hold_key, session = session)
-      later(function() {
-        shiny$withReactiveDomain(session, {
-          with_ui_hold(
-            wizard_hold_key,
-            shiny$isolate(fun()),
-            session = session
-          )
-        })
+      later_in_session(session, function() {
+        with_ui_hold(wizard_hold_key, fun(), session = session)
       })
     }
 
@@ -1667,6 +1660,7 @@ server <- function(id) {
     shiny$observeEvent(input$cancel_build, {
       shiny$req(!is.null(state$build))
       state$build$cancelled <- TRUE
+      # expected: the process may have ended by itself
       tryCatch(state$build$build$proc$kill_tree(), error = function(e) NULL)
     })
 

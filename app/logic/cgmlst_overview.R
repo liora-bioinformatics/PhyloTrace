@@ -14,6 +14,7 @@ box::use(
 box::use(
   app / logic / db_compat[REF_SOUCHE],
   app / logic / db_connect[connect],
+  app / logic / locus_names[norm_locus],
   app / logic / overview_common,
   app / logic / provenance[overview_value],
 )
@@ -48,10 +49,6 @@ PROV_COLS <- c(
 )
 
 HASH_COLS <- c("isolate", "genome_digest", "n_contigs", "total_length")
-
-# Locus names are compared with underscores and hyphens treated alike, as the
-# rest of the loci code does.
-norm_locus <- function(x) gsub("[-_]", "-", x)
 
 # Integer column from text, NA where it does not parse.
 as_int <- function(x) suppressWarnings(as.integer(x))

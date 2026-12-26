@@ -56,7 +56,8 @@ ui <- function(id) {
           hint = sprintf(
             paste(
               "Completeness is the share of the scheme's loci called per isolate;",
-              "below %s%% an isolate is flagged in Diagnostics. The median completeness shows the collection's average."
+              "below %s%% an isolate is flagged in Diagnostics.",
+              "The median completeness shows the collection's average."
             ),
             format(LOW_COMPLETENESS)
           )

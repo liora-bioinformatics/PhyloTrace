@@ -1,10 +1,10 @@
 # app/view/analysis_dashboard/item.R
 # Tier 1: a single saved Plot, rendered as a value box with a live thumbnail.
 #
-# The box is data-driven: it reads its own row from the database (keyed by
-# `plot_id`) and re-reads whenever the `analyses` revision advances (app/logic/db_events.R), so
-# an overwrite (new thumbnail), rename, or delete elsewhere is reflected here
-# without re-instantiating the module. Clicking the thumbnail (or the open
+# The box is data-driven: the group reads the rows of all its plots at once and
+# hands each box its own, so an overwrite (new thumbnail), rename, or delete
+# elsewhere is reflected here without re-instantiating the module. Clicking the
+# thumbnail (or the open
 # button) bubbles an "open this plot" request up to the dashboard, which asks
 # the Visualization module to restore it.
 
@@ -19,7 +19,6 @@ box::use(
     moduleServer,
     observeEvent,
     outputOptions,
-    p,
     reactive,
     reactiveVal,
     removeModal,
@@ -34,13 +33,12 @@ box::use(
     textInput,
     uiOutput,
   ],
-  bslib[
-    value_box,
-  ],
+)
+box::use(
   app / logic / analysis_data[plot_changes],
   app / logic / analysis_store,
   app / logic / db_events,
-  app / logic / db_guard[db_failed, guard_db, guard_db_read],
+  app / logic / db_guard[db_failed, guard_db],
   app / logic / overview_ui[copies_note],
 )
 
@@ -80,6 +78,8 @@ ui <- function(id) {
 server <- function(
   id,
   plot_id,
+  # The plot as saved, a list as from `analysis_store$get_plot()`; NULL once deleted.
+  plot_row = shiny::reactive(NULL),
   db_path = shiny::reactive(NULL),
   db_rev = db_events$new_bus(),
   on_open = function(plot_id) NULL,
@@ -96,15 +96,6 @@ server <- function(
     ns <- session$ns
 
     is_editing <- reactiveVal(FALSE)
-
-    # This plot's current persisted row; re-read on every change tick.
-    plot_row <- reactive({
-      db_events$depend(db_rev, "analyses")
-      guard_db_read(
-        "Loading saved plots",
-        analysis_store$get_plot(db_path(), plot_id)
-      )
-    })
 
     observeEvent(session_reset(), is_editing(FALSE), ignoreInit = TRUE)
 

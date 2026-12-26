@@ -19,6 +19,7 @@ box::use(
   app / logic / app_meta[app_version_label],
   app / logic / db_connect[connect],
   app / logic / field_labels[field_labels_for],
+  app / logic / logging[or_log],
   app / logic / note_markdown[note_html],
   app / logic / overview_common[tally],
   app / logic / overview_ui[count_label],
@@ -230,7 +231,7 @@ elements <- function(plots, notes, images) {
 .snapshot <- function(plot) {
   snap <- tryCatch(
     parse_json(plot$inputs_json, simplifyVector = TRUE),
-    error = function(e) NULL
+    error = or_log("Reading a plot's settings")
   )
   if (is.list(snap)) snap else list()
 }

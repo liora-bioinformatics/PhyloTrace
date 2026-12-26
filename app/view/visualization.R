@@ -57,6 +57,9 @@ box::use(
   shinyWidgets[radioGroupButtons],
 )
 box::use(
+  jsonlite[parse_json],
+)
+box::use(
   app / logic / analysis_data[plot_changes, plot_isolates],
   app / logic / analysis_store,
   app / logic / custom_fields[append_custom],
@@ -75,8 +78,8 @@ box::use(
   app / logic / dist_cache[new_dist_cache],
   app / logic / field_profile[field_profiles],
   app / logic / field_types[field_types],
+  app / logic / logging[or_log],
   app / view / visualization_plot,
-  jsonlite[parse_json],
 )
 
 # Value of the permanent creator tab. Also the fallback insertion target, so
@@ -471,7 +474,9 @@ box::use(
                // paint once the capture is over. Show it now and let one frame
                // paint before starting.
                var docEl=document.documentElement;
-               if(docEl.classList.contains('pt-busy-hold')) docEl.classList.add('pt-busy-hold-visible');
+               if(docEl.classList.contains('pt-busy-hold')){
+                 docEl.classList.add('pt-busy-hold-visible');
+               }
                requestAnimationFrame(function(){setTimeout(function(){
                try{
                var current=root.clientWidth||
@@ -632,7 +637,7 @@ server <- function(
     # Local isolate count, and never an abort: viz_metadata() req()s a database,
     # so a missing or empty one has to read as zero for the creator-form gate.
     viz_isolate_n <- reactive({
-      tryCatch(nrow(viz_metadata()), error = function(e) 0L) %||% 0L
+      tryCatch(nrow(viz_metadata()), error = or_log("Counting isolates", 0L)) %||% 0L
     })
 
     # Smallest database the currently picked plot type can be drawn from.
@@ -878,7 +883,7 @@ server <- function(
       open <- vapply(tabs(), function(e) e$handle$name(), character(1))
       saved <- tryCatch(
         unlist(lapply(saved_plots()$plots, `[[`, "name"), use.names = FALSE),
-        error = function(e) character(0)
+        error = or_log("Listing saved plots", character(0))
       )
       c(unname(open), saved)
     })
@@ -1222,7 +1227,7 @@ server <- function(
 
         snap <- tryCatch(
           parse_json(row$inputs_json, simplifyVector = TRUE),
-          error = function(e) NULL
+          error = or_log("Reading a saved plot")
         )
         if (
           !is.list(snap) ||

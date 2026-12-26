@@ -20,6 +20,9 @@ box::use(
     dbSendQuery,
     dbWriteTable
   ],
+  rlang[`%||%`],
+)
+box::use(
   app / logic / analysis_store[forget_isolates],
   app / logic / db_compat[REF_SOUCHE],
   app / logic / db_connect[compact, connect, quote_ident],
@@ -34,8 +37,7 @@ box::use(
     ],
   app / logic / geocode_cache[build_place_strings, GEOCODE_TABLE],
   app / logic / geo[format_coordinates, match_country, parse_coordinates],
-  app / logic / logging[log_event],
-  rlang[`%||%`],
+  app / logic / logging[log_event, or_log],
 )
 
 #' Tables Keyed on Isolate Name
@@ -119,7 +121,7 @@ load_db_scheme_overview <- function(db_path) {
     return(NULL)
   }
 
-  return(dbReadTable(con, "scheme_overview"))
+  dbReadTable(con, "scheme_overview")
 }
 
 #' Load Database Organism / Species
@@ -319,7 +321,7 @@ sync_metadata_table <- function(db_path) {
   if ("genome_hashes" %in% tables) {
     gh <- tryCatch(
       dbGetQuery(con, "SELECT isolate, hashed_at FROM genome_hashes"),
-      error = function(e) NULL
+      error = or_log("Reading when isolates were typed")
     )
     if (!is.null(gh) && nrow(gh)) {
       hashed_at <- stats::setNames(
@@ -375,7 +377,7 @@ sync_metadata_table <- function(db_path) {
     sprintf("initialised, %d row(s) written", nrow(metadata))
   )
 
-  return(metadata)
+  metadata
 }
 
 #' Get Metadata Fields
@@ -479,7 +481,8 @@ load_classical_mlst <- function(db_path) {
 #'
 #' @param meta Metadata data frame with an `isolate` column.
 #' @param db_path Character path to the SQLite database file.
-#' @return Input data frame extended with MLST columns, with added names recorded in `"mlst_cols"` attribute.
+#' @return Input data frame extended with MLST columns, with added names
+#'   recorded in `"mlst_cols"` attribute.
 #' @export
 append_classical_mlst <- function(meta, db_path) {
   if (
@@ -633,7 +636,8 @@ AMR_ABSENT <- "Absent"
 #' @param db_path Character path to the SQLite database file.
 #' @param absent Value to write where the screen ran and found nothing; NULL
 #'   (the default) leaves those cells NA. See `AMR_ABSENT`.
-#' @return Input data frame extended with AMR summary columns, tracking added fields in `"amr_cols"`.
+#' @return Input data frame extended with AMR summary columns, tracking added
+#'   fields in `"amr_cols"`.
 #' @export
 append_amr <- function(meta, db_path, absent = NULL) {
   if (
@@ -1003,9 +1007,8 @@ save_metadata_table <- function(db_path, edits) {
     return(invisible(0L))
   }
 
-  n <- 0L
   dbBegin(con)
-  ok <- tryCatch(
+  tryCatch(
     {
       for (i in seq_len(nrow(edits))) {
         dbExecute(
@@ -1017,29 +1020,17 @@ save_metadata_table <- function(db_path, edits) {
           params = list(edits$value[i], edits$isolate[i])
         )
       }
-      n <- nrow(edits)
-      TRUE
     },
-    error = function(e) FALSE
+    error = function(e) {
+      dbRollback(con)
+      stop(e)
+    }
   )
-  if (isTRUE(ok)) {
-    dbCommit(con)
-  } else {
-    dbRollback(con)
-    n <- 0L
-  }
+  dbCommit(con)
 
-  log_event(
-    "DB",
-    "metadata",
-    sprintf(
-      "%d cell(s) updated%s",
-      n,
-      if (isTRUE(ok)) "" else " (failed, rolled back)"
-    )
-  )
+  log_event("DB", "metadata", sprintf("%d cell(s) updated", nrow(edits)))
 
-  invisible(n)
+  invisible(nrow(edits))
 }
 
 #' Load Locus Allele Usage

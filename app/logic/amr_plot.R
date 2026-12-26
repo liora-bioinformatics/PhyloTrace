@@ -39,7 +39,6 @@ box::use(
     popViewport,
     pushViewport,
     unit,
-    unit.c,
     viewport
   ],
   RColorBrewer[brewer.pal.info],
@@ -50,6 +49,7 @@ box::use(
   app / logic / db_connect[connect],
   app / logic / epi_plot[epi_fit_scale, epi_palette, epi_scale_choices],
   app / logic / field_labels[amr_class_label],
+  app / logic / logging[or_log],
   app / logic / mapping_engine[crowded_tips],
   app / logic / viz_fit,
   app / logic / viz_legend,
@@ -1532,7 +1532,7 @@ amr_prevalence_layout <- function(
   fitted_aspect <- round(
     .clamp(
       (fitted_panel +
-        base_overhead +
+        base_overhead + # nolint: indentation_linter
         (if (sec_axis_for(fitted_panel)) axis_in else 0)) /
         w,
       AMR_PREVALENCE_MIN,
@@ -2234,7 +2234,7 @@ amr_auto_layout <- function(
   }
   d <- dist(mat, method = distance)
   d[!is.finite(d)] <- 0
-  tryCatch(hclust(d, method = method), error = function(e) FALSE)
+  tryCatch(hclust(d, method = method), error = or_log("Clustering the AMR matrix", FALSE))
 }
 
 .column_dendrogram <- function(mat, enable, distance, method) {

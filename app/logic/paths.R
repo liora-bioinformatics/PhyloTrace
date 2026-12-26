@@ -28,7 +28,7 @@ check_status_available <- function(local_share) {
     return(fromJSON(state_file))
   }
 
-  return(NULL)
+  NULL
 }
 
 #' Active application state object loaded from state.json, or NULL if uninitialized.

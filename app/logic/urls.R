@@ -197,6 +197,7 @@ proxy_for <- function(url,
   if (!exists(host, envir = .proxies, inherits = FALSE)) {
     # ponytail: an automatic configuration script can take a few seconds, once per host
     # and process; it is looked up on the calling thread.
+    # expected: no answer from the system means no proxy is set
     found <- tryCatch(system(url), error = function(e) NULL)
     found <- found[!is.na(found) & nzchar(found) & toupper(found) != "DIRECT"]
     assign(host, if (length(found)) found[[1]], envir = .proxies)
