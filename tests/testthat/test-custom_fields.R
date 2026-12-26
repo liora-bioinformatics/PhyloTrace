@@ -3,6 +3,7 @@ box::use(
     expect_equal,
     expect_false,
     expect_identical,
+    expect_length,
     expect_null,
     expect_true,
     expect_error,
@@ -307,4 +308,32 @@ test_that("coerce_custom_value() validates the fixed geographic types", {
   expect_false(custom_fields$coerce_custom_value("152.5, 13", "coordinates")$ok)
   # Blank stays blank, as for every other type.
   expect_identical(custom_fields$coerce_custom_value("", "country")$value, NA_character_)
+})
+
+test_that("values_losing_levels counts what a shorter level list would orphan", {
+  path <- fixture()
+  id <- custom_fields$create_custom_field(
+    path,
+    "ward",
+    "category",
+    levels = c("ICU", "Ward A", "Ward B")
+  )
+  custom_fields$save_custom_values(
+    path,
+    data.frame(
+      field_id = id,
+      isolate = c("A", "B"),
+      value = c("ICU", "Ward A")
+    )
+  )
+
+  expect_length(custom_fields$values_losing_levels(path, id, c("ICU", "Ward A")), 0)
+  expect_identical(
+    custom_fields$values_losing_levels(path, id, "Ward A"),
+    c(ICU = 1L)
+  )
+  # Not a category, or no new list at all: nothing to lose.
+  expect_length(custom_fields$values_losing_levels(path, id, NULL), 0)
+  text_id <- custom_fields$create_custom_field(path, "note", "text")
+  expect_length(custom_fields$values_losing_levels(path, text_id, "x"), 0)
 })
