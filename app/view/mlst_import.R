@@ -164,7 +164,7 @@ server <- function(id, species = shiny$reactive(NA_character_), reset = NULL) {
         selected = row$provider
       )
       # A filled-in name counts as a proposal, so it follows a change of species.
-      proposed_name(paste(row$species, row$scheme))
+      proposed_name(row$scheme)
       shiny$updateTextInput(session, "name", value = proposed_name())
     })
 
