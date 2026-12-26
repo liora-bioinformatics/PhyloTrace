@@ -723,6 +723,11 @@ test_that("every control the sidebar renders is in the reset catalogue", {
       "reset_settings",
       # Clears itself the moment it is picked from.
       "mst_layer_add",
+      # Derived, not set: the picker follows the distance and the missing-value
+      # policy, so a reset of those two re-selects it on the next flush. In the
+      # catalogue it would be a setting that resetting could put out of step
+      # with the clustering it names.
+      "mst_definition",
       # Restored by populate_metadata_selects(), which has to set its choices
       # from the loaded database as well as its value.
       "mst_node_label"

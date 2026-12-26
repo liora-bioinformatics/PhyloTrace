@@ -36,7 +36,12 @@ box::use(
   ],
   igraph[V, vcount],
   shiny,
-  shinyWidgets[pickerInput, updatePickerInput, updateVirtualSelect],
+  shinyWidgets[
+    pickerInput,
+    updatePickerInput,
+    updateVirtualSelect,
+    virtualSelectInput,
+  ],
   stats[setNames],
   visNetwork[
     renderVisNetwork,
@@ -48,6 +53,7 @@ box::use(
   rlang[`%||%`],
 )
 box::use(
+  app / logic / clusters[cluster_runs],
   app /
     logic /
     database_functions[load_db_scheme_overview, scheme_cluster_distance],
@@ -154,6 +160,11 @@ FITTED_DEFAULTS <- list(
   mst_cluster_width = 15,
   mst_cluster_label_size = 20
 )
+
+# The picker entry meaning "whatever the controls hold". Not an empty string:
+# virtual-select treats that as no selection and shows its placeholder, and
+# "no cluster definition" and "not a saved one" are different states.
+CUSTOM_DEFINITION <- "__this_plot__"
 
 # The placeholder threshold, used only until a database says otherwise
 # (database_functions$scheme_cluster_distance reads the scheme's own distance).
@@ -268,6 +279,25 @@ mst_controls <- function(ns, options_ui = NULL) {
               "Clustering",
               icon = shiny$icon("tag"),
               input_switch(ns("mst_show_clusters"), "Show clusters", TRUE),
+              # The bridge to the stored nomenclature (Database > cgMLST
+              # Overview > Clusters). Picking a saved definition sets the two
+              # controls that decide the shading - the distance and the
+              # missing-value policy - so the picture is of the assignment
+              # that was named, not of something near it. Moving either
+              # afterwards drops back to "This plot": exploring a threshold
+              # here is the point of the slider, and the picker's job is only
+              # to say whether what is on screen is the saved definition.
+              virtualSelectInput(
+                ns("mst_definition"),
+                "Cluster definition",
+                choices = c("This plot" = CUSTOM_DEFINITION),
+                selected = CUSTOM_DEFINITION,
+                hideClearButton = TRUE,
+                dropboxWrapper = "body",
+                showDropboxAsPopup = TRUE,
+                popupDropboxBreakpoint = "10000px",
+                width = "100%"
+              ),
               # Where the default came from is in the tooltip, filled in once
               # the database's scheme is known (apply_scheme_threshold).
               tooltip(
@@ -920,6 +950,87 @@ server <- function(
       apply_scheme_threshold(),
       ignoreNULL = FALSE
     )
+
+    # --- Saved cluster definitions -----------------------------------------
+
+    # The definitions stored in this database (app/logic/clusters.R). The MST
+    # keeps its own live clustering - that is what the slider is for - but it
+    # should be able to show the one that was named, and say when it is.
+    definitions <- shiny$reactive({
+      path <- db_path()
+      if (is.null(path) || !nzchar(path) || !file.exists(path)) {
+        return(cluster_runs(NULL))
+      }
+      db_events$depend(db_rev, "clusters")
+      tryCatch(cluster_runs(path), error = function(e) cluster_runs(NULL))
+    })
+
+    # Which saved definition the controls are currently on, or NA for none.
+    # Both halves must match: the same distance under a different missing-value
+    # policy is a different partition, and calling it the saved definition
+    # would be the one claim this picker exists not to make.
+    on_definition <- shiny$reactive({
+      runs <- definitions()
+      if (!nrow(runs)) {
+        return(NA_character_)
+      }
+      hit <- which(
+        runs$threshold == fitted$mst_cluster_threshold &
+          runs$na_policy == na_handling()
+      )
+      if (!length(hit)) NA_character_ else as.character(runs$threshold[[hit[[1]]]])
+    })
+
+    # Refill and re-select. Derived from the controls rather than held as
+    # state, so moving the threshold or the policy drops the picker back to
+    # "This plot" on its own and the two can never disagree.
+    shiny$observe({
+      runs <- definitions()
+      here <- on_definition()
+      choices <- c("This plot" = CUSTOM_DEFINITION)
+      if (nrow(runs)) {
+        saved <- as.character(runs$threshold)
+        names(saved) <- sprintf(
+          "\u2264 %d alleles \u00b7 %d cluster(s)",
+          runs$threshold,
+          runs$clusters
+        )
+        choices <- c(choices, saved)
+      }
+      updateVirtualSelect(
+        "mst_definition",
+        session = session,
+        choices = choices,
+        selected = if (is.na(here)) CUSTOM_DEFINITION else here
+      )
+    })
+
+    # Set when a saved definition is picked whose policy differs from the one
+    # in force; the parent owns that control (visualization_plot.R) and
+    # applies it.
+    request_na_handling <- shiny$reactiveVal(NULL)
+
+    shiny$observeEvent(input$mst_definition, {
+      picked <- input$mst_definition
+      shiny$req(length(picked) == 1L, nzchar(picked))
+      # "This plot" is also what the observe above selects whenever the
+      # controls are not on a saved definition, so it is never an instruction.
+      if (identical(picked, CUSTOM_DEFINITION)) {
+        return()
+      }
+      runs <- definitions()
+      row <- runs[as.character(runs$threshold) == picked, , drop = FALSE]
+      shiny$req(nrow(row) == 1L)
+      shiny$updateNumericInput(
+        session,
+        "mst_cluster_threshold",
+        value = row$threshold[[1]]
+      )
+      set_fitted("mst_cluster_threshold", row$threshold[[1]])
+      if (!identical(row$na_policy[[1]], na_handling())) {
+        request_na_handling(row$na_policy[[1]])
+      }
+    })
 
     # --- Node size: one slider, one or two handles -------------------------
 
@@ -1901,7 +2012,11 @@ server <- function(
       save_thumb = NULL,
       request_thumb = request_thumb,
       thumb_data = shiny$reactive(input$thumb_data),
-      export = export
+      export = export,
+      # The missing-value policy a picked cluster definition needs. The
+      # control belongs to the plot tab, not to this engine, so the request
+      # goes up rather than the engine reaching across.
+      request_na_handling = request_na_handling
     )
   })
 }
