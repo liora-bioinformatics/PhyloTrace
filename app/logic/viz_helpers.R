@@ -877,8 +877,9 @@ status_line <- function(text, tip = NULL, items = NULL, warn = FALSE, max_items 
 #' Status Lines for the Problems a Distance Matrix Can Have
 #'
 #' The warnings the Tree and MST engines share, read off `phylo$distance_summary()`:
-#' selected isolates that have no allele profile and so are not drawn, and a
-#' matrix in which every distance is 0.
+#' selected isolates that have no allele profile and so are not drawn, isolates
+#' a missing-value policy leaves uncompared against someone, and a matrix in
+#' which every distance is 0.
 #'
 #' @param d A `distance_summary()` result; NULL gives no lines.
 #' @param na_handling The missing-value policy the matrix was built under.
@@ -897,6 +898,26 @@ distance_issue_lines <- function(d, na_handling = "ignore_na") {
           "there are no distances to draw them from."
         ),
         items = d$missing,
+        warn = TRUE
+      )
+    },
+    # Only under a policy that compares a pair at the loci it shares. Treating
+    # a missing call as its own category compares every locus, so sharing none
+    # says nothing there and the distances are meaningful as they stand.
+    if (length(d$uncompared) && !identical(na_handling, "category")) {
+      status_line(
+        sprintf(
+          "%s share no called locus with another isolate",
+          count_label(length(d$uncompared), "isolate")
+        ),
+        tip = paste(
+          "This missing-value policy compares a pair only at the loci both",
+          "called. These isolates have none in common with at least one other",
+          "isolate, so the distance of 0 between them means nothing was",
+          "compared, not that they are alike. They are drawn as separate",
+          "nodes for that reason."
+        ),
+        items = d$uncompared,
         warn = TRUE
       )
     },
