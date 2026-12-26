@@ -26,8 +26,6 @@ box::use(
     HTML
   ],
   bslib[
-    page_sidebar,
-    page_fillable,
     navbar_options,
     bs_theme,
     nav_panel,
@@ -58,9 +56,10 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, report_db_failure],
   app / logic / db_integrity[routine_check],
   app / logic / db_store[new_store],
-  app / logic / functions[render_info],
   app / logic / logging[log_event, start_session_log],
-  app / logic / paths[stat_json, app_local_share_path],
+  app / logic / own_page[from_own_page],
+  # Both used in later(), where the linter does not look.
+  app / logic / paths[stat_json, app_local_share_path], # nolint: box_unused_att_mod_obj_linter.
   app / logic / pymlst[hash_database, hashes_pending],
   app /
     logic /
@@ -213,6 +212,13 @@ server <- function(id) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
+    # Before anything else: a refused connection must not count as a session.
+    if (!from_own_page(session)) {
+      log_event("APP", "Connection refused", "not opened by the app's own page")
+      session$close()
+      return(invisible(NULL))
+    }
+
     # Closing the window stops the app; a restart (see return_to_start()) or a
     # page reloading after its connection dropped (app/js/reconnect.js) hands
     # over to the session the reloaded page opens instead.
@@ -265,7 +271,7 @@ server <- function(id) {
     observeEvent(input$conf_shutdown, {
       removeModal()
       runjs("window.close();")
-      later::later(stopApp, delay = 0.5)
+      later::later(function() stopApp(), delay = 0.5)
     })
 
     # Bumped by "Reload Database" (input$reload_db): the same database stays
@@ -1065,8 +1071,7 @@ server <- function(id) {
       #
       # withReactiveDomain() restores the session so waiter/reactiveVal writes
       # resolve; isolate() supplies the reactive context reload_data() needs to
-      # read/bump data_reset(). finally = guarantees the overlay clears even if
-      # the backfill errors.
+      # read/bump data_reset().
       #
       # error = matters as much: this runs from later(), outside any observer
       # Shiny would isolate the failure to, so an escaping error takes the
@@ -1078,8 +1083,6 @@ server <- function(id) {
         shiny::withReactiveDomain(session, {
           shiny::isolate({
             reload_waiter$show()
-
-            Sys.sleep(2)
 
             tryCatch(
               {
@@ -1094,11 +1097,13 @@ server <- function(id) {
                   sync_metadata_table(path)
                 }
                 reload_data()
+                # The modules re-read in the flush this starts.
+                session$onFlushed(function() reload_waiter$hide())
               },
               error = function(e) {
+                reload_waiter$hide()
                 report_db_failure("Reloading the database", e)
-              },
-              finally = reload_waiter$hide()
+              }
             )
           })
         })

@@ -27,5 +27,5 @@ startShiny <- function() {
   throw_msg("All is initiated. Launching ...")
 
   # Launch app
-  shiny::runApp(launch.browser = TRUE)
+  shiny::runApp(launch.browser = getOption("phylotrace.launch_browser"))
 }
