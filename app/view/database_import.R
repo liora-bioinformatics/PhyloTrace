@@ -18,6 +18,7 @@ box::use(
     div,
     h5,
     icon,
+    isolate,
     modalButton,
     modalDialog,
     moduleServer,
@@ -273,9 +274,16 @@ server <- function(
     # (backup list, metadata columns, compatibility) recompute.
     local_token <- reactiveVal(0L)
     imported <- reactiveVal(0L)
+    # Bumped whenever another file is staged. Shiny never forgets an input, so
+    # the per-conflict controls - which can only be numbered by row - would
+    # otherwise hand row 1 of the next file the choice made for row 1 of this
+    # one (PB-110). The token makes each file's ids its own.
+    stage_token <- reactiveVal(0L)
+    conflict_id <- function(what, i) paste0(what, "_", stage_token(), "_", i)
 
     # Updates source file selection and prepares staged database copy
     set_source <- function(path) {
+      stage_token(isolate(stage_token()) + 1L)
       release_source(ext_prep_handle)
       ext_prep_handle <<- NULL
       release_source(local_prep_handle)
@@ -592,10 +600,10 @@ server <- function(
       res <- default_resolutions(classification())
       for (i in seq_len(nrow(res))) {
         if (res$ext_isolate[i] %in% clashes()) {
-          action <- input[[paste0("action_", i)]] %||% "skip"
+          action <- input[[conflict_id("action", i)]] %||% "skip"
           res$action[i] <- action
           if (identical(action, "rename")) {
-            nm <- input[[paste0("rename_", i)]] %||% ""
+            nm <- input[[conflict_id("rename", i)]] %||% ""
             res$final_isolate[i] <- trimws(nm)
           }
         }
@@ -956,14 +964,14 @@ server <- function(
               if (!cl$isolate[i] %in% clashes()) {
                 return(NULL)
               }
-              action <- input[[paste0("action_", i)]] %||% "skip"
+              action <- input[[conflict_id("action", i)]] %||% "skip"
               div(
                 class = "clash-row",
                 div(class = "clash-row_name", cl$isolate[i]),
                 div(
                   class = "clash-row_action",
                   pickerInput(
-                    ns(paste0("action_", i)),
+                    ns(conflict_id("action", i)),
                     label = NULL,
                     choices = .ACTION_CHOICES,
                     selected = action
@@ -973,9 +981,9 @@ server <- function(
                   div(
                     class = "clash-row_rename",
                     textInput(
-                      ns(paste0("rename_", i)),
+                      ns(conflict_id("rename", i)),
                       label = NULL,
-                      value = input[[paste0("rename_", i)]] %||%
+                      value = input[[conflict_id("rename", i)]] %||%
                         suggest_rename(cl$isolate[i], local_isolates())
                     )
                   )
@@ -1137,6 +1145,11 @@ server <- function(
     observeEvent(input$stage_btn, {
       req(typing(), !typing_blocked())
 
+      # Read before the clearing below, which takes `resolved()` and
+      # `input$set_name` with it (PB-116).
+      added <- length(resolved()$isolates)
+      set_name <- trimws(input$set_name)
+
       md <- supplied_metadata()
       if (!is.null(md) && "isolate" %in% names(md)) {
         keep <- c(
@@ -1155,7 +1168,7 @@ server <- function(
           {
             stage_profile_set(
               db_path = db_path(),
-              name = trimws(input$set_name),
+              name = set_name,
               resolved = resolved(),
               metadata = md,
               renames = typing_renames(),
@@ -1197,8 +1210,8 @@ server <- function(
               "%d isolate(s) added as '%s'. Select the set in Visualization",
               "to show them in a Tree or MST."
             ),
-            length(resolved()$isolates),
-            trimws(input$set_name)
+            added,
+            set_name
           )
         ),
         type = "message",
@@ -1206,37 +1219,75 @@ server <- function(
       )
     })
 
-    # One Remove observer per staged set, (re)bound whenever the list changes.
+    # One Remove observer per staged set. Bound once per set id: rebinding on
+    # every list change stacked handlers on the same button (PB-116).
+    bound_sets <- character(0)
+    to_drop <- reactiveVal(NULL)
     observeEvent(staged_sets(), {
-      for (sid in staged_sets()$set_id) {
+      for (sid in setdiff(staged_sets()$set_id, bound_sets)) {
+        bound_sets <<- c(bound_sets, sid)
         local({
           this <- sid
-          observeEvent(
-            input[[paste0("drop_", this)]],
-            {
-              removed <- guard_db(
-                "Removing staged typing results",
-                delete_imported_set(db_path(), this)
-              )
-              if (db_failed(removed)) {
-                # once = TRUE has already retired this observer; re-reading the
-                # sets binds a fresh one, so the button can be pressed again.
-                local_token(local_token() + 1L)
-                return()
-              }
-              local_token(local_token() + 1L)
-              db_events$bump(db_rev, "staged")
-              showNotification(
-                "Staged typing results removed.",
-                type = "message",
-                duration = 4
-              )
-            },
-            ignoreInit = TRUE,
-            once = TRUE
+          observeEvent(input[[paste0("drop_", this)]], to_drop(this),
+            ignoreInit = TRUE
           )
         })
       }
+    })
+
+    # Removal is not undoable, so ask first, as the other removals do.
+    observeEvent(to_drop(), {
+      sets <- staged_sets()
+      showModal(modalDialog(
+        title = "Remove staged typing results",
+        tags$p(
+          "Remove ",
+          strong(sets$name[match(to_drop(), sets$set_id)]),
+          " and the results it staged?"
+        ),
+        tags$p(
+          class = "text-muted small mb-0",
+          "The isolates in the database itself are not touched."
+        ),
+        # Not easyClose: an Escape or backdrop dismissal would skip the Cancel
+        # observer below and leave `to_drop` holding this set id, so pressing
+        # the same Remove button again would write the value it already has
+        # and the dialog would never open again.
+        easyClose = FALSE,
+        footer = tagList(
+          # Not modalButton: the pending id has to be cleared, or pressing the
+          # same Remove button again would set `to_drop` to the value it
+          # already holds and nothing would happen.
+          actionButton(ns("cancel_drop"), "Cancel"),
+          actionButton(ns("conf_drop"), "Remove", class = "btn-danger")
+        )
+      ))
+    })
+
+    observeEvent(input$cancel_drop, {
+      removeModal()
+      to_drop(NULL)
+    })
+
+    observeEvent(input$conf_drop, {
+      removeModal()
+      sid <- to_drop()
+      to_drop(NULL)
+      req(sid)
+      removed <- guard_db(
+        "Removing staged typing results",
+        delete_imported_set(db_path(), sid)
+      )
+      local_token(local_token() + 1L)
+      if (db_failed(removed)) {
+        return()
+      }
+      db_events$bump(db_rev, "staged")
+      showNotification(
+        "Staged typing results removed.",
+        type = "message",
+        duration = 4
+      )
     })
 
     # -- Merge ---------------------------------------------------------------
