@@ -59,7 +59,8 @@ box::use(
   app / logic / logging[log_event, start_session_log],
   app / logic / own_page[from_own_page],
   # Both used in later(), where the linter does not look.
-  app / logic / paths[stat_json, app_local_share_path], # nolint: box_unused_att_mod_obj_linter.
+  # nolint next: box_unused_att_mod_obj_linter.
+  app / logic / paths[stat_json, app_local_share_path, write_state],
   app / logic / pymlst[hash_database, hashes_pending],
   app /
     logic /
@@ -557,7 +558,12 @@ server <- function(id) {
     observeEvent(
       TYPING_vals$typing_active(),
       {
-        if (!isTRUE(TYPING_vals$typing_active())) {
+        if (isTRUE(TYPING_vals$typing_active())) {
+          # A run makes every outstanding "Reload Database" offer stale: those
+          # notifications never expire, and pressing one mid-run used to kill
+          # the run (PB-104).
+          hide_db_notification()
+        } else {
           check_after("after the typing run")
         }
       },
@@ -883,11 +889,13 @@ server <- function(id) {
           } else {
             stat_json <- list(last_db = db_path)
           }
-          jsonlite::write_json(
-            stat_json,
-            file.path(app_local_share_path, "state.json"),
-            pretty = TRUE,
-            auto_unbox = TRUE
+          # A state file that cannot be written is worth a log line, never the
+          # end of the session the user is in the middle of (PB-107).
+          tryCatch(
+            write_state(stat_json),
+            error = function(e) {
+              log_event("APP", "Saving the application state failed", conditionMessage(e))
+            }
           )
           remember_open_db(db_path)
 
@@ -1018,6 +1026,25 @@ server <- function(id) {
     # reload_data() rather than return_to_start() - db_path must stay intact so
     # Database Browser (and everything else) can actually re-query it.
     observeEvent(input$reload_db, {
+      # The reload resets every module, and the typing module answers that by
+      # killing pyMLST and emptying the queue. Closing the database asks first;
+      # reloading used to do it silently, so it refuses instead (PB-104). There
+      # is nothing to lose by waiting: the run's own isolates land either way.
+      if (isTRUE(TYPING_vals$typing_active())) {
+        showNotification(
+          ui = tagList(
+            icon("circle-notch", class = "fa-spin"),
+            " ",
+            tags$strong("A typing run is in progress."),
+            tags$br(),
+            "Reload the database once it has finished or been stopped."
+          ),
+          duration = 8,
+          type = "warning",
+          session = session
+        )
+        return()
+      }
       hide_db_notification()
       log_event(
         "DB",
