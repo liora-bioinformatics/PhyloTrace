@@ -18,7 +18,8 @@ startShiny <- function() {
   # see the matching (fuller) comment in .Rprofile.
   browser_opt <- getOption("browser", "")
   if (!is.character(browser_opt) || !nzchar(browser_opt)) {
-    options(browser = "xdg-open")
+    # On Windows NULL is the default browser.
+    options(browser = if (.Platform$OS.type != "windows") "xdg-open")
   }
 
   # Build app.min.css

@@ -17,7 +17,8 @@ if (file.exists("dev/startShiny.R")) {
 # otherwise hit shiny::runApp()'s default, unset `browser` option and fail.
 browser_opt <- getOption("browser", "")
 if (!is.character(browser_opt) || !nzchar(browser_opt)) {
-  options(browser = "xdg-open")
+  # On Windows NULL is the default browser.
+  options(browser = if (.Platform$OS.type != "windows") "xdg-open")
 }
 rm(browser_opt)
 
