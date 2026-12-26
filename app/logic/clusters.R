@@ -842,10 +842,10 @@ cluster_preview <- function(
   out <- .read_table(
     db_path,
     "phylotrace_clusters",
-    "SELECT label, serial, anchor, isolates, retired FROM phylotrace_clusters
-      WHERE threshold = ?",
+    "SELECT label, serial, anchor, isolates, created, retired
+       FROM phylotrace_clusters WHERE threshold = ?",
     list(as.integer(threshold)),
-    c("label", "serial", "anchor", "isolates", "retired")
+    c("label", "serial", "anchor", "isolates", "created", "retired")
   )
   if (!nrow(out)) {
     return(out)
@@ -853,6 +853,9 @@ cluster_preview <- function(
   out$label <- as.character(out$label)
   out$serial <- suppressWarnings(as.integer(out$serial))
   out$anchor <- as.character(out$anchor)
+  # Shown in the panel, so it is text from a file like everything else here.
+  out$created <- as.character(out$created)
+  out$created[!grepl("^[0-9 :-]{0,40}$", out$created)] <- NA
   ok <- grepl(.LABEL_RE, out$label) &
     !is.na(out$serial) &
     (is.na(out$anchor) | grepl(.ANCHOR_RE, out$anchor))

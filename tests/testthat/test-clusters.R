@@ -544,3 +544,27 @@ test_that("a preview reports the assignment and writes nothing", {
   # Still nothing written by asking.
   expect_equal(nrow(cluster_history(db, 5)), 1L)
 })
+
+test_that("cluster_table carries every column the Clusters panel renders", {
+  # A column the panel asks for and the reader does not return makes
+  # renderDT() throw, and a DT that never reaches initComplete never clears
+  # its loading overlay - the panel sits on "Loading clusters ..." forever
+  # with no error anywhere the user can see. Lock the contract here.
+  db <- fixture_db()
+  save_clusters(db, 5)
+  rows <- cluster_table(db, 5)
+
+  expect_true(all(
+    c("label", "anchor", "isolates", "created", "retired") %in% names(rows)
+  ))
+  expect_true(all(nzchar(rows$created)))
+  expect_silent(data.frame(
+    Label = rows$label,
+    Anchor = rows$anchor,
+    Isolates = rows$isolates,
+    Share = sprintf("%.1f%%", 100 * rows$isolates / sum(rows$isolates)),
+    `First seen` = rows$created,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  ))
+})

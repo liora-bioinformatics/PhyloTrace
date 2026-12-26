@@ -169,6 +169,10 @@ fill_card <- function(header, ..., body_class = NULL, hint = NULL, grow = TRUE) 
   out <- card(
     fill = grow,
     full_screen = grow,
+    # A fill item has no margin of its own, so the column's flex gap alone
+    # spaces it. A plain card keeps bslib's bottom margin, which lands on top
+    # of that gap and spaces it visibly wider than its neighbours.
+    class = if (!grow) "mb-0",
     if (is.character(header)) card_header(header, hint_icon(header, hint)) else header,
     card_body(class = body_class, ...)
   )
