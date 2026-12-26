@@ -280,6 +280,16 @@ test_that("a saved run records its provenance and the caption states it", {
   expect_equal(nrow(tbl), 1L)
   expect_identical(tbl$label, "PT-0001")
   expect_true(grepl("^[0-9a-f]{16}$", tbl$anchor))
+  # Who is in it, the same text the preview gives, so the table reads the same
+  # before and after a save.
+  expect_identical(tbl$members, "A, B, C")
+  expect_identical(tbl$members, cluster_preview(db, 5)$table$members)
+
+  # A retired label has no member rows left, so it reads NA rather than "":
+  # nobody is recorded in it, which is not the same as it having had nobody.
+  save_clusters(db, 5, min_completeness = 0, na_policy = "category")
+  kept <- cluster_table(db, 5, include_retired = TRUE)
+  expect_true(any(is.na(kept$members[!is.na(kept$retired)])))
 })
 
 test_that("re-saving after a merge keeps the older label and logs it", {
@@ -548,22 +558,24 @@ test_that("a preview reports the assignment and writes nothing", {
 
 test_that("a preview carries the rows the panel draws before anything is saved", {
   # The panel's figures follow the controls, so the unsaved table is drawn from
-  # the preview alone. Same two columns and same order as a saved assignment -
+  # the preview alone. Same columns and same order as a saved assignment -
   # largest cluster first - so switching between saved and edited settings does
   # not reorder the rows under the reader.
   db <- fixture_db()
   rows <- cluster_preview(db, 5)$table
 
-  expect_named(rows, c("anchor", "isolates"))
+  expect_named(rows, c("anchor", "isolates", "members"))
   expect_equal(nrow(rows), 1L)
   expect_equal(rows$isolates, 3L)
   expect_true(grepl("^[0-9a-f]{16}$", rows$anchor))
+  # Who is in the cluster, sorted and comma-separated, as the table shows it.
+  expect_equal(rows$members, "A, B, C")
 
   # A threshold nothing joins at still gives a frame, not NULL: the panel asks
   # it for nrow() before it asks it for anything else.
   none <- cluster_preview(db, 0)$table
   expect_equal(nrow(none), 0L)
-  expect_named(none, c("anchor", "isolates"))
+  expect_named(none, c("anchor", "isolates", "members"))
 
   # Largest first, as cluster_components() orders them.
   wide <- cluster_preview(db, 10, min_completeness = 50)$table

@@ -69,7 +69,9 @@ fmt <- overview_ui$fmt
 # Each cluster's share of the isolates that are in one at all - not of the
 # database, which would silently fold the below-gate isolates into the
 # denominator and make every cluster look smaller than it is.
-share_of <- function(n) sprintf("%.1f%%", 100 * n / sum(n))
+share_of <- function(n) share_of_total(n, sum(n))
+
+share_of_total <- function(n, total) sprintf("%.1f%%", 100 * n / total)
 
 # A database whose hashes are not yet complete has no anchors to show. An empty
 # cell would read as "this cluster has none"; it means "not computed here yet".
@@ -235,7 +237,11 @@ ui <- function(id) {
               label = "Definition",
               choices = character(0),
               hideClearButton = TRUE,
+              # Opens as a popup over the window, like every other picker in
+              # the app, rather than a dropdown spanning the page.
               dropboxWrapper = "body",
+              showDropboxAsPopup = TRUE,
+              popupDropboxBreakpoint = "10000px",
               width = "100%"
             ),
             shiny$uiOutput(ns("saved_definitions")),
@@ -291,15 +297,17 @@ ui <- function(id) {
               )
             )
           ),
-          grow = FALSE,
+          # Fills the column, like the aside of every other tab here: nothing
+          # else belongs beside the definition, so a content-sized card would
+          # only leave the column blank below it.
           # Three sentences, because this is a tooltip: the caveats a reader
           # away from the app needs travel in the full caption, which every
           # report carries, and are set out in docs/cgmlst-clusters.md.
           hint = paste(
             "Single linkage over every typed isolate in the database, never a",
-            "selection. The distance defaults to the scheme's published",
-            "complex-type distance and the gate to the 90% of loci cgMLST.org",
-            "calls good targets; the missing-value policy changes the",
+            "selection. The distance defaults to the cluster distance",
+            "cgMLST.org publishes for the scheme and the gate to the 90% of",
+            "loci it calls good targets; the missing-value policy changes the",
             "distances, so all three define the assignment, are stored with it",
             "and can be changed freely until you save. Labels are local to this",
             "database and this distance - they are not cgMLST.org complex",
@@ -945,6 +953,7 @@ clusters_server <- function(
         Isolates = got$isolates,
         Share = share_of(got$isolates),
         `First seen` = got$created,
+        Members = got$members,
         check.names = FALSE,
         stringsAsFactors = FALSE
       ))
@@ -956,6 +965,7 @@ clusters_server <- function(
       Anchor = anchor_or_dash(got$anchor),
       Isolates = got$isolates,
       Share = share_of(got$isolates),
+      Members = got$members,
       check.names = FALSE,
       stringsAsFactors = FALSE
     )
@@ -1092,12 +1102,17 @@ clusters_server <- function(
   output$distance_source <- shiny$renderUI({
     render_info("output$distance_source")
     source <- cluster_distance_source(scheme())
+    here <- scheme_cluster_distance(scheme())
     if (identical(source, "published")) {
       return(shiny$p(
         class = "text-muted small cluster-note",
         sprintf(
-          "%d is the complex-type distance published with this scheme.",
-          scheme_cluster_distance(scheme())
+          paste(
+            "Starts at %d, the cluster distance cgMLST.org publishes for this",
+            "scheme. Type another to explore; it is this panel's and the",
+            "MST's starting point, not a limit."
+          ),
+          here
         )
       ))
     }
@@ -1107,27 +1122,36 @@ clusters_server <- function(
           class = "text-muted small cluster-note",
           sprintf(
             paste(
-              "%d was set for this database, not published with the scheme.",
-              "It is the default here and in the MST."
+              "Starts at %d, which was set here rather than published with the",
+              "scheme. It is this panel's and the MST's starting point."
             ),
-            scheme_cluster_distance(scheme())
+            here
           )
         ),
-        shiny$actionLink(ns("clear_local_distance"), "Clear it", class = "small")
+        shiny$actionLink(
+          ns("clear_local_distance"),
+          "Stop using it as the starting point",
+          class = "small"
+        )
       ))
     }
     shiny$tagList(
       shiny$p(
         class = "text-muted small cluster-note",
-        paste(
-          "This scheme publishes no complex-type distance, so the distance",
-          "above is a placeholder. Set the one your cluster definition uses",
-          "and it becomes the default here and in the MST."
+        sprintf(
+          paste(
+            "cgMLST.org publishes no cluster distance for this scheme, so this",
+            "panel and the MST both open at %d, a round number nobody chose.",
+            "Pick the distance your laboratory works at and store it below, and",
+            "both will open at that instead."
+          ),
+          scheme_cluster_distance(NULL)
         )
       ),
       shiny$actionLink(
         ns("set_local_distance"),
-        "Use the distance above for this database",
+        "Open at this distance in future",
+        icon = shiny$icon("thumbtack"),
         class = "small"
       )
     )
@@ -1373,29 +1397,37 @@ clusters_server <- function(
       "Reading the label history",
       cluster_history(db_path(), threshold())
     )
-    shiny$showModal(shiny$modalDialog(
-      title = sprintf("Label history at \u2264 %d alleles", threshold()),
-      shiny$div(
-        class = "custom-modal",
-        if (!nrow(log)) {
-          shiny$p(
-            class = "text-muted small mb-0",
-            "No label has been issued or changed at this distance yet."
-          )
-        } else {
-          overview_ui$key_value_table(
-            paste(log$at, log$label),
-            htmlEscape(ifelse(
-              is.na(log$detail) | !nzchar(log$detail),
-              log$event,
-              log$detail
-            ))
-          )
-        }
-      ),
-      footer = shiny$modalButton("Close"),
-      easyClose = TRUE,
-      size = "l"
+    # Wrapped rather than given a class, which `modalDialog()` has no formal
+    # for and would render as body text. A history grows without bound - every
+    # label ever issued, grown, split, merged or retired at this distance - and
+    # `key_value_table()` pages none of it, so without `.scroll-modal` the
+    # dialog outgrows the window and puts a scrollbar on the whole page.
+    shiny$showModal(shiny$div(
+      class = "scroll-modal",
+      shiny$modalDialog(
+        title = sprintf("Label history at \u2264 %d alleles", threshold()),
+        shiny$div(
+          class = "custom-modal",
+          if (!nrow(log)) {
+            shiny$p(
+              class = "text-muted small mb-0",
+              "No label has been issued or changed at this distance yet."
+            )
+          } else {
+            overview_ui$key_value_table(
+              paste(log$at, log$label),
+              htmlEscape(ifelse(
+                is.na(log$detail) | !nzchar(log$detail),
+                log$event,
+                log$detail
+              ))
+            )
+          }
+        ),
+        footer = shiny$modalButton("Close"),
+        easyClose = TRUE,
+        size = "l"
+      )
     ))
   })
 
@@ -1443,7 +1475,18 @@ clusters_server <- function(
       overview_ui$stat_grid(
         stat_tile("Clusters", fmt(seen$clusters), "object-group"),
         stat_tile("Clustered", fmt(seen$clustered), "vial"),
-        stat_tile("Largest", fmt(seen$largest), "arrow-up-wide-short"),
+        # Count and share together: 52 isolates means nothing without knowing
+        # it is a quarter of everything clustered, and one cluster swallowing
+        # most of the collection is the first sign the distance is too loose.
+        stat_tile(
+          "Largest",
+          if (seen$clustered > 0L) {
+            sprintf("%s (%s)", fmt(seen$largest), share_of_total(seen$largest, seen$clustered))
+          } else {
+            fmt(seen$largest)
+          },
+          "arrow-up-wide-short"
+        ),
         stat_tile("Unclustered", fmt(seen$unclustered), "circle-minus"),
         stat_tile("Below gate", fmt(seen$excluded), "circle-exclamation")
       ),

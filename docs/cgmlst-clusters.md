@@ -198,10 +198,18 @@ threshold belong next to every name.
   traced — not a reading anyone takes while working, and it earns its keep
   only because the panel no longer logs anything for a parameter the user was
   merely trying out (see *Exploring is not naming*).
-- The distance defaults to the scheme's published Complex Type Distance. A
-  scheme that publishes none (most *Legionella* schemes, for one) can be given
-  one in that panel; it is stored in `scheme_overview` under its own key, so
-  the published value is never written over, and the MST picks it up too.
+- The distance defaults to the number cgMLST.org publishes per scheme. That
+  number is imported under the provider's own key, `Complex Type Distance`,
+  and the key keeps that spelling — but **nothing in the interface calls what
+  PhyloTrace makes a complex type**, because it is not one. See *One word for
+  one thing* below. A scheme that publishes no distance (most *Legionella*
+  schemes, for one) can be given one in that panel; it is stored under a
+  separate key, so the published value is never written over, and the MST
+  picks it up too.
+- The cluster table lists each cluster's **members** — the isolate names,
+  comma-separated, truncated on screen with the whole list on hover and in
+  full in the CSV. Without it the panel answers "how many" and never "who",
+  and the export is a tally rather than something to act on.
 - The result is an ordinary variable, `cluster_t10` and friends, grouped under
   *Clustering*: it colours a tree, a map or an epi curve, groups a dashboard,
   shows read-only in Browse Entries and reaches a report, through the same
@@ -272,11 +280,43 @@ Re-running the *same* definition over changed isolates is the ordinary case
 and behaves as before: labels inherit, and the history records what the data
 actually did.
 
+## One word for one thing
+
+The number PhyloTrace borrows and the groups it makes come from the same
+source and are not the same kind of object, so they do not share a word.
+
+Ridom's primary name for the number is the **cluster-alert distance
+threshold**: the largest allelic distance at which two samples of that species
+are taken to be epidemiologically related. Everything downstream is a *use* of
+it. A **complex type** is one such use — a sample is in CT *n* if it is within
+the threshold of CT *n*'s **founder**, which makes a CT star-shaped around a
+fixed centre, assigned only by cgMLST.org's server, and tie-broken by lowest
+CT number. SeqSphere's **MST clusters** are a different use of the same
+number: single linkage, connected components, computed locally. Ridom states
+the difference outright — in a complex "the samples are always connected in
+relation to a CT founder only", whereas in single linkage "all samples that
+are equal or less distant than the cut-off are connected", so two members at
+opposite ends of a cluster may differ by far more than the threshold.
+
+PhyloTrace does single linkage. So:
+
+- the number is **the cluster distance cgMLST.org publishes for the scheme**,
+  never "the complex-type distance", everywhere a user can read it;
+- the groups are **clusters**, never complex types;
+- the 90% gate is SeqSphere's **cluster-alert quality threshold** (good
+  targets), which is the condition the published numbers were drawn under;
+- `SCHEME_DISTANCE_KEY` stays `"Complex Type Distance"`, because that is the
+  key the scheme metadata was imported under and renaming it would both break
+  existing databases and misquote the provider.
+
+The caption on every stored run keeps saying what the label is *not* — "not a
+cgMLST.org complex type, an EnteroBase HierCC code or a BIGSdb LIN code" — for
+the same reason.
+
 ## Sources
 
-- Complex Type Distance: a CT is the set of profiles within the scheme's
-  published allelic distance of a static CT founder, and SeqSphere's own
-  single-linkage clustering defaults to that same per-scheme number —
+- Complex Type vs. single-linkage cluster, and the CT threshold as the
+  cluster-alert distance — ridom.de/seqsphere/u/Core_Genome_MLST_Complex_Type.html,
   ridom.de/seqsphere/ug/v75/Local_Single_Linkage_Clustering_IDs.html
 - Single linkage / cut equivalence; PulseNet International on why hierarchical
   nomenclature is inherently unstable — doi:10.2807/1560-7917.ES.2017.22.23.30544

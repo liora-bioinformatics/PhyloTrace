@@ -882,13 +882,13 @@ server <- function(
         "mst_threshold_tip",
         if (is.null(value)) {
           paste(
-            "This scheme publishes no complex-type distance;",
+            "cgMLST.org publishes no cluster distance for this scheme;",
             THRESHOLD_PLACEHOLDER,
             "is a placeholder. Set the distance your cluster definition uses."
           )
         } else {
           sprintf(
-            "%d is the complex-type distance published with this scheme.",
+            "%d is the cluster distance cgMLST.org publishes for this scheme.",
             value
           )
         },

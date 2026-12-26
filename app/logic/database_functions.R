@@ -127,10 +127,17 @@ load_db_scheme_overview <- function(db_path) {
 #'
 #' The scheme's own published cluster distance, where it has one: cgMLST.org
 #' ships a "Complex Type Distance" per scheme (1 for *F. tularensis*, 12 for
-#' *P. aeruginosa*), the allelic distance at which that scheme's curators
-#' single-link isolates into one complex type. Using it makes the app's default
-#' clustering the scheme's own definition rather than a round number — and the
-#' round number, 10, was wrong for both of the schemes to hand.
+#' *P. aeruginosa*) — the allelic distance at which that scheme's curators
+#' consider two isolates epidemiologically related. Ridom's own name for it is
+#' the cluster-alert distance threshold; a complex type is one *use* of the
+#' number (membership measured against a fixed CT founder, star-shaped), while
+#' SeqSphere's MST clusters and ours use the same number for single linkage.
+#' So the number travels and the word does not: PhyloTrace calls what it makes
+#' a cluster, never a complex type, and the key here keeps the provider's
+#' spelling only because that is what the scheme metadata was imported under.
+#' Using it makes the app's default clustering the scheme's own figure rather
+#' than a round number — and the round number, 10, was wrong for both of the
+#' schemes to hand.
 #'
 #' @param scheme_overview Two-column key/value frame from the `scheme_overview`
 #'   table, or NULL.

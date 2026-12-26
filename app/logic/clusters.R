@@ -57,8 +57,9 @@ CLUSTER_NA_POLICIES <- c("ignore_na", "omit", "category")
 
 #' Default share of the scheme's loci an isolate must have called.
 #'
-#' 90 percent is what cgMLST.org and SeqSphere call "good targets", so it is
-#' the figure the published complex-type distances were drawn under. It is not
+#' 90 percent is SeqSphere's own cluster-alert quality threshold - the share of
+#' "good targets" a sample must have before it is clustered at all - so it is
+#' the figure the published cluster distances were drawn under. It is not
 #' `LOW_COMPLETENESS`: that is the threshold the overview *flags* an isolate
 #' at, a different question, and borrowing it silently dropped whole datasets
 #' that the field considers typeable.
@@ -688,6 +689,7 @@ cluster_preview <- function(
     table = data.frame(
       anchor = vapply(members, cluster_anchor, character(1), keys = keys),
       isolates = as.integer(sizes),
+      members = vapply(members, .member_text, character(1)),
       stringsAsFactors = FALSE
     ),
     redefines = .definition_change(was, list(
@@ -1039,10 +1041,37 @@ cluster_runs <- function(db_path) {
 #' @export
 cluster_table <- function(db_path, threshold, include_retired = FALSE) {
   out <- .read_clusters(db_path, threshold)
-  if (!nrow(out) || include_retired) {
+  if (!nrow(out)) {
     return(out)
   }
-  out[is.na(out$retired), , drop = FALSE]
+  if (!include_retired) {
+    out <- out[is.na(out$retired), , drop = FALSE]
+  }
+  out$members <- .stored_members(db_path, threshold)[out$label]
+  out
+}
+
+# Isolate names per label, one comma-separated string each, as the panel and
+# its CSV show them. Sorted, so the same cluster reads the same way whatever
+# order the rows came back in.
+.member_text <- function(x) paste(sort(x), collapse = ", ")
+
+# The members of each live label at one threshold. A retired label's member
+# rows are deleted with the run, so it reads NA rather than empty: nobody is
+# recorded in it any more, which is not the same as it having had nobody.
+.stored_members <- function(db_path, threshold) {
+  rows <- .clean_members(.read_table(
+    db_path,
+    "phylotrace_cluster_members",
+    "SELECT isolate, label, status FROM phylotrace_cluster_members
+       WHERE threshold = ? AND status = 'clustered'",
+    list(as.integer(threshold)),
+    c("isolate", "label", "status")
+  ))
+  if (!nrow(rows)) {
+    return(setNames(character(0), character(0)))
+  }
+  vapply(split(rows$isolate, rows$label), .member_text, character(1))
 }
 
 #' What happened to the labels at one threshold, newest first.

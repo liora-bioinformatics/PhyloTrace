@@ -231,8 +231,9 @@ plot_types <- names(.ENGINES)
       ),
       "Shaded cluster" = paste(
         "Isolates connected by a path of edges each at or below the threshold,",
-        "which defaults to the scheme's published complex-type distance (for",
-        "example, 12 alleles for P. aeruginosa and 1 for F. tularensis)."
+        "which defaults to the cluster distance cgMLST.org publishes for the",
+        "scheme (for example, 12 alleles for P. aeruginosa and 1 for",
+        "F. tularensis)."
       ),
       "Node size" = paste(
         "The number of identical isolates merged into the node; the pie shows",

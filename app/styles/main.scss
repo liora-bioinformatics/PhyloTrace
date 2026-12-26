@@ -7440,6 +7440,14 @@ table.dataTable thead>tr>th.sorting {
     transition: opacity 0.2s ease;
 }
 
+// While the veil is up the summary and the table under it are both
+// recalculating, and Shiny's own busy spinner on each would show through it as
+// a second and third spinner below the first. Same contract as the
+// visualization stages' `.is-loading .recalculating::after` above.
+[data-shiny-busy-spinners] .cluster-results.is-busy .recalculating::after {
+    display: none;
+}
+
 // Which definition the figures below belong to, and whether it is the one on
 // file. Above the tiles because it is what they are figures of.
 .cluster-identity {
