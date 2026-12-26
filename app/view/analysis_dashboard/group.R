@@ -43,8 +43,11 @@ box::use(
     card_body,
     card_header,
     layout_column_wrap,
-    value_box,
   ],
+  rlang[`%||%`],
+  shinyWidgets[pickerInput, pickerOptions],
+)
+box::use(
   app / view / analysis_dashboard / item,
   app / view / analysis_dashboard / note,
   app / view / file_dialog,
@@ -65,8 +68,6 @@ box::use(
     note_element,
     plot_element,
   ],
-  rlang[`%||%`],
-  shinyWidgets[pickerInput, pickerOptions],
 )
 
 # The variables the isolate table of a report starts with, where recorded.
@@ -77,6 +78,20 @@ REPORT_FIELDS <- c(
   "source",
   "mlst_st"
 )
+
+# One row of `list_plots()` as a list, or NULL.
+plot_of <- function(plots, id) {
+  i <- match(id, plots$id)
+  if (!is.na(i)) as.list(plots[i, ])
+}
+
+# A reactive whose dependents are only invalidated when its value differs.
+# Ahead of the other observers and the outputs, so none sees the old value.
+steady <- function(read) {
+  value <- reactiveVal()
+  observe(value(read()), priority = 100)
+  value
+}
 
 #' @export
 ui <- function(id) {
@@ -99,8 +114,10 @@ server <- function(
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
-    # This Analysis's row (for its name) and its plots, refreshed on any change.
-    analysis_row <- reactive({
+    # This Analysis's row (for its name) and its plots, read again on any change
+    # to any Analysis. steady(): what depends on them is only redone when they
+    # differ, so a change to one plot redraws one box.
+    analysis_row <- steady(function() {
       db_events$depend(db_rev, "analyses")
       guard_db_read(
         "Loading saved Analyses",
@@ -108,7 +125,7 @@ server <- function(
       )
     })
 
-    plots <- reactive({
+    plots <- steady(function() {
       db_events$depend(db_rev, "analyses")
       guard_db_read(
         "Loading saved plots",
@@ -118,7 +135,7 @@ server <- function(
 
     # Finalized: everything below can be looked at and exported, not changed.
     # The store refuses such writes itself; this only takes the controls away.
-    locked <- reactive({
+    locked <- steady(function() {
       at <- analysis_row()$finalized
       !is.null(at) && !is.na(at)
     })
@@ -132,15 +149,14 @@ server <- function(
     # database since) without each one re-querying.
     # Isolates removed from the database are not part of it: a restriction keeps
     # naming them, so without this no plot would be flagged after a removal.
-    # `analyses` for the restriction (which lives on the Analysis row);
+    # The restriction lives on the Analysis row;
     # store$isolates() supplies the fallback and carries its own dependency on
     # the `isolates` domain. Reading the pool through the store rather than
     # querying `mlst` here is what keeps this in step with the rest of the app:
     # the direct query this used to make declared `analyses` only, so a typing
     # run - which bumps `isolates`, never `analyses` - left it holding the
     # pre-run pool.
-    current_isolates <- reactive({
-      db_events$depend(db_rev, "analyses")
+    current_isolates <- steady(function() {
       row <- analysis_row()
       restriction <- if (is.null(row)) {
         NULL
@@ -161,7 +177,6 @@ server <- function(
     # drift is this reactive's entire purpose, so missing the one signal that
     # says the isolate pool moved made it silently useless after a typing run.
     universe_drift <- reactive({
-      db_events$depend(db_rev, "analyses")
       row <- analysis_row()
       recorded <- if (is.null(row)) {
         NULL
@@ -192,6 +207,7 @@ server <- function(
             item$server(
               id = paste0("box_", this_pid),
               plot_id = this_pid,
+              plot_row = steady(function() plot_of(plots(), this_pid)),
               db_path = db_path,
               db_rev = db_rev,
               on_open = on_open_plot,
@@ -258,7 +274,7 @@ server <- function(
 
     # The complete rows of this Analysis's plots, as a list.
     full_plots <- function() {
-      lapply(plots()$id, function(i) analysis_store$get_plot(db_path(), i))
+      lapply(plots()$id, function(i) plot_of(plots(), i))
     }
 
     # ---------------------------------------------------------- finalize ---
@@ -347,6 +363,8 @@ server <- function(
     # Whether a finalized Analysis is still what was finalized.
     intact <- reactive({
       analysis_row()
+      # Any change is an occasion to look: the file may have been edited outside.
+      db_events$depend(db_rev, "analyses")
       guard_db_read(
         "Checking the Analysis",
         analysis_store$seal_intact(db_path(), analysis_id)
