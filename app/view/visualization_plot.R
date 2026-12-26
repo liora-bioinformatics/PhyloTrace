@@ -48,6 +48,7 @@ box::use(
     uiOutput,
     renderUI,
     outputOptions,
+    invalidateLater,
   ],
   bslib[
     sidebar,
@@ -423,7 +424,7 @@ plot_types <- names(.ENGINES)
     ),
     badges = list(
       c("shield-virus", "AMRFinder + abritamr"),
-      c("table-cells", "Gene & class heatmaps"),
+      c("table-cells", "Gene heatmap"),
       c("palette", "Variable strips"),
       c("sitemap", "Profile clustering")
     ),
@@ -431,10 +432,6 @@ plot_types <- names(.ENGINES)
       paste(
         "Gene heatmap — isolates against genes, cells shaded by call",
         "confidence, separated into Resistance / Virulence / Stress panels"
-      ),
-      paste(
-        "Drug-class grid — a coarser Match / Partial / Absent view, using",
-        "abritamr's curated classes or AMRFinderPlus's broader classes"
       ),
       "Prevalence bars — genes or drug classes ranked by isolate count",
       paste(
@@ -2499,7 +2496,38 @@ server <- function(
 
       # Booked as already-saved when the click below lands; see restore_pending.
       restore_pending(TRUE)
-      shinyjs::delay(500, click_generate())
+
+      # Wait until the updated controls have actually come back from the
+      # browser, rather than guessing how long that takes: a fixed delay can
+      # run out first on a slow machine and generate the plot from the settings
+      # the restore was about to replace (PB-116). The deadline is only there
+      # so a control the snapshot names but this tab does not show cannot hold
+      # the plot back for good.
+      want <- list(
+        na_handling = snap$na_handling,
+        algo = snap$algo,
+        imported_sets = snap$imported_sets %||% character(0)
+      )
+      want <- want[!vapply(want, is.null, logical(1))]
+      deadline <- Sys.time() + 5
+      restore_wait <- observe({
+        arrived <- all(vapply(
+          names(want),
+          function(k) {
+            identical(
+              as.character(input[[k]] %||% character(0)),
+              as.character(want[[k]])
+            )
+          },
+          logical(1)
+        ))
+        if (!arrived && Sys.time() < deadline) {
+          invalidateLater(50)
+          return()
+        }
+        restore_wait$destroy()
+        click_generate()
+      })
       invisible(NULL)
     }
 
