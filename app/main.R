@@ -66,9 +66,11 @@ box::use(
     session_restart[
       begin_session,
       end_session,
+      later_in_session,
       remember_open_db,
       remember_open_tab,
       restart_session,
+      return_open_db,
       take_open_db,
       take_start_tab,
       theme_restore_script
@@ -337,6 +339,10 @@ server <- function(id) {
     if (!is.null(reopen) && !isTRUE(check_db_loadable(reopen$path)$ok)) {
       reopen <- NULL
     }
+    # The connection dropped again before it was loaded: the next session's turn.
+    session$onSessionEnded(function() {
+      if (!is.null(reopen)) return_open_db(reopen)
+    })
     reopen_db <- reactiveVal(NULL)
     # Tells the page whether the database was reopened, once per session, so
     # its reconnect notice (app/js/reconnect.js) says what happened. A reopen
@@ -755,7 +761,7 @@ server <- function(id) {
       # from the loading_started observer above. withReactiveDomain()
       # restores the session so waiter/reactiveVal writes resolve; isolate()
       # supplies the reactive context bump_all()/ui_mounted() need.
-      later::later(function() {
+      later_in_session(session, function() {
         shiny::withReactiveDomain(session, shiny::isolate({
           # Fill in any missing allele hashes, then sync the metadata table - creating it and
           # backfilling a row for every isolate `mlst` already has (this is
@@ -908,11 +914,9 @@ server <- function(id) {
           # Database Browser menu, and nav_insert(select = TRUE) on a menu would
           # try to show every link in it, the menu's own toggle included. One
           # call, so a restored tab cannot be overridden by a second selection.
-          later::later(function() {
-            shiny::withReactiveDomain(session, {
-              nav_select(id = "tabs", selected = start_tab)
-              ui_mounted(shiny::isolate(ui_mounted()) + 1L)
-            })
+          later_in_session(session, function() {
+            nav_select(id = "tabs", selected = start_tab)
+            ui_mounted(ui_mounted() + 1L)
           })
 
           # The overlay has already been visible for the duration of the work
@@ -921,10 +925,7 @@ server <- function(id) {
           # rather than swapped out the instant it appears. Hidden
           # asynchronously via later() so this and the panel insertion above
           # land in separate flushes and both are actually painted.
-          later::later(
-            function() shiny::withReactiveDomain(session, w$hide()),
-            delay = 1
-          )
+          later_in_session(session, function() w$hide(), delay = 1)
         }))
       })
     })
@@ -1079,7 +1080,7 @@ server <- function(id) {
       # and this tick, before the watcher's next poll), which makes connect()
       # refuse - a reload that reports it cannot re-read the database is a far
       # better outcome than a dead session.
-      later::later(function() {
+      later_in_session(session, function() {
         shiny::withReactiveDomain(session, {
           shiny::isolate({
             reload_waiter$show()
@@ -1116,6 +1117,7 @@ server <- function(id) {
     # why a reset signal could not get there). `notice` is a modal for the new
     # session, explaining a return the user did not ask for.
     return_to_start <- function(notice = NULL) {
+      reopen <<- NULL
       restart_session(notice)
     }
 

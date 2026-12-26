@@ -6,7 +6,6 @@
 box::use(
   htmltools[htmlEscape],
   jsonlite[fromJSON],
-  later[later],
   rlang[`%||%`],
   shiny,
   shinyjs[disabled, toggleState, useShinyjs],
@@ -17,6 +16,7 @@ box::use(
   app / logic / functions[render_info],
   app / logic / logging[or_log],
   app / logic / paths[app_local_share_path],
+  app / logic / session_restart[later_in_session],
   app / logic / species[GENERIC_IMAGE, image_credit, species_image],
   app / logic / urls[WEBSITE],
   app / view / about,
@@ -343,14 +343,9 @@ server <- function(
       # Deferred one tick so the loading_started bump above reaches the
       # client - and the overlay it triggers actually paints - before
       # load_trigger changes db_path() and everything that cascades from it.
-      later(function() {
-        shiny$withReactiveDomain(
-          session,
-          shiny$isolate({
-            n <- load_trigger()
-            load_trigger(if (is.null(n)) 1L else n + 1L)
-          })
-        )
+      later_in_session(session, function() {
+        n <- load_trigger()
+        load_trigger(if (is.null(n)) 1L else n + 1L)
       })
     }
 
