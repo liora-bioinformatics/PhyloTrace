@@ -519,9 +519,12 @@ test_that("a timestamp's label is a badge filled with the plot background", {
   expect_identical(badges[[1]]$aes_params$fill, "#F2EFE6")
   expect_identical(badges[[1]]$aes_params$label, "Ward closed")
   # Borderless, or the badge reads as a box of its own rather than as backdrop.
-  # ggplot2 4 carries it as a fixed aesthetic, 3.5 as a geom parameter.
+  # ggplot2 4 renames label.size to linewidth and carries it as a fixed
+  # aesthetic; 3.5 keeps it as a geom parameter under the old name.
   expect_equal(
-    badges[[1]]$aes_params$linewidth %||% badges[[1]]$geom_params$linewidth,
+    badges[[1]]$aes_params$linewidth %||%
+      badges[[1]]$geom_params$linewidth %||%
+      badges[[1]]$geom_params$label.size,
     0
   )
 })
