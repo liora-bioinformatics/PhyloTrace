@@ -186,9 +186,12 @@ CLUSTER_SCHEMA_DDL <- c(
   policy
 }
 
-# How each policy reads in a caption. Named, not described: the caption is one
-# line and the card's hint carries what each one does to a distance.
-.NA_LABELS <- c(
+#' How each policy reads in a caption. Named, not described: the caption is one
+#' line and the card's hint carries what each one does to a distance. Exported
+#' so the panel's summary line and a stored run's caption cannot word the same
+#' policy differently.
+#' @export
+CLUSTER_NA_LABELS <- c(
   ignore_na = "missing ignored per pair",
   omit = "loci missing anywhere omitted",
   category = "missing treated as an allele"
@@ -463,13 +466,17 @@ cluster_scope <- function(
 #' @param threshold Integer allelic distance.
 #' @param min_completeness Percent of the scheme an isolate must have called.
 #' @param na_policy One of `CLUSTER_NA_POLICIES`.
+#' @param dist_fn Function with `phylo$compute_distance()`'s signature. Pass a
+#'   session distance cache's `get()` so the matrix the user was just shown is
+#'   the one that gets saved, rather than an identical one computed again.
 #' @return The run row, invisibly, as a one-row data frame.
 #' @export
 save_clusters <- function(
   db_path,
   threshold,
   min_completeness = CLUSTER_MIN_COMPLETENESS,
-  na_policy = CLUSTER_NA_POLICY
+  na_policy = CLUSTER_NA_POLICY,
+  dist_fn = compute_distance
 ) {
   stopifnot(.usable(db_path))
   thr <- as.integer(threshold)
@@ -480,7 +487,7 @@ save_clusters <- function(
   scope <- cluster_scope(db_path, NULL, gate)
   keys <- isolate_profile_hashes(db_path)
   dist <- if (length(scope$eligible) > 1L) {
-    compute_distance(db_path, policy, scope$eligible)
+    dist_fn(db_path, policy, scope$eligible)
   } else {
     NULL
   }
@@ -533,31 +540,47 @@ save_clusters <- function(
 #' move, so it owes the same separation: explore here, commit with
 #' `save_clusters()`.
 #'
+#' The Clusters panel calls this on every settings change, so everything it
+#' can be handed instead of re-reading, it takes as an argument.
+#'
 #' @param db_path Character path to the database.
 #' @param threshold Integer allelic distance.
 #' @param min_completeness Percent of the scheme an isolate must have called.
 #' @param na_policy One of `CLUSTER_NA_POLICIES`.
+#' @param dist_fn Function with `phylo$compute_distance()`'s signature, so a
+#'   caller holding a session distance cache can pass its `get()`. Under a
+#'   pairwise policy that makes a changed threshold free and a changed gate a
+#'   slice, which is what lets the panel recompute as the user types.
+#' @param overview An already-loaded cgMLST overview, as `cluster_scope()`.
+#' @param keys Named isolate -> profile hash vector for the anchors. NULL asks
+#'   the database for the hashes it already has; it never re-hashes, so a
+#'   database mid-import simply shows no anchors rather than stalling a redraw.
 #' @return List of `threshold`, `min_completeness`, `na_policy`, `clustered`,
-#'   `excluded`, `unclustered`, `clusters`, `largest`, and `redefines` - the
+#'   `excluded`, `unclustered`, `clusters`, `largest`, `table` (a frame of
+#'   `anchor` and `isolates`, largest cluster first) and `redefines` - the
 #'   sentence a save would log, or NULL when a save would simply update.
 #' @export
 cluster_preview <- function(
   db_path,
   threshold,
   min_completeness = CLUSTER_MIN_COMPLETENESS,
-  na_policy = CLUSTER_NA_POLICY
+  na_policy = CLUSTER_NA_POLICY,
+  dist_fn = compute_distance,
+  overview = NULL,
+  keys = NULL
 ) {
   thr <- as.integer(threshold)
   gate <- .gate(min_completeness)
   policy <- .policy(na_policy)
-  scope <- cluster_scope(db_path, NULL, gate)
+  scope <- cluster_scope(db_path, overview, gate)
   dist <- if (length(scope$eligible) > 1L) {
-    compute_distance(db_path, policy, scope$eligible)
+    dist_fn(db_path, policy, scope$eligible)
   } else {
     NULL
   }
   members <- cluster_components(dist, thr)
   sizes <- lengths(members)
+  keys <- keys %||% ready_profile_hashes(db_path) %||% character(0)
 
   runs <- cluster_runs(db_path)
   was <- runs[runs$threshold == thr, , drop = FALSE]
@@ -570,6 +593,13 @@ cluster_preview <- function(
     unclustered = length(scope$eligible) - sum(sizes),
     clusters = length(members),
     largest = if (length(sizes)) max(sizes) else 0L,
+    # Same shape and order as `cluster_table()`'s, minus the label and serial,
+    # which do not exist until a save issues them.
+    table = data.frame(
+      anchor = vapply(members, cluster_anchor, character(1), keys = keys),
+      isolates = as.integer(sizes),
+      stringsAsFactors = FALSE
+    ),
     redefines = .definition_change(was, list(
       min_completeness = gate,
       na_policy = policy
@@ -1100,7 +1130,7 @@ cluster_run_caption <- function(run, short = FALSE) {
   } else {
     paste("scheme version", run$scheme_version)
   }
-  policy <- .NA_LABELS[[run$na_policy]]
+  policy <- CLUSTER_NA_LABELS[[run$na_policy]]
   # Two isolates each at the gate can still share only 2 * gate - 100 percent
   # of the scheme, and a distance counted over fewer loci reads low. Saying so
   # costs a clause and is the difference between a number and an honest number.

@@ -545,6 +545,52 @@ test_that("a preview reports the assignment and writes nothing", {
   expect_equal(nrow(cluster_history(db, 5)), 1L)
 })
 
+test_that("a preview carries the rows the panel draws before anything is saved", {
+  # The panel's figures follow the controls, so the unsaved table is drawn from
+  # the preview alone. Same two columns and same order as a saved assignment -
+  # largest cluster first - so switching between saved and edited settings does
+  # not reorder the rows under the reader.
+  db <- fixture_db()
+  rows <- cluster_preview(db, 5)$table
+
+  expect_named(rows, c("anchor", "isolates"))
+  expect_equal(nrow(rows), 1L)
+  expect_equal(rows$isolates, 3L)
+  expect_true(grepl("^[0-9a-f]{16}$", rows$anchor))
+
+  # A threshold nothing joins at still gives a frame, not NULL: the panel asks
+  # it for nrow() before it asks it for anything else.
+  none <- cluster_preview(db, 0)$table
+  expect_equal(nrow(none), 0L)
+  expect_named(none, c("anchor", "isolates"))
+
+  # Largest first, as cluster_components() orders them.
+  wide <- cluster_preview(db, 10, min_completeness = 50)$table
+  expect_false(is.unsorted(rev(wide$isolates)))
+})
+
+test_that("the distance function can be supplied, and is what gets saved", {
+  # The panel hands in a session distance cache so that changing the threshold
+  # reuses the matrix instead of recomputing it. A cache that returned anything
+  # other than what compute_distance() gives would silently rename clusters, so
+  # the injection point is exercised here rather than trusted.
+  db <- fixture_db()
+  calls <- 0L
+  counting <- function(...) {
+    calls <<- calls + 1L
+    compute_distance(...)
+  }
+
+  seen <- cluster_preview(db, 5, dist_fn = counting)
+  expect_equal(calls, 1L)
+  expect_equal(seen$clusters, cluster_preview(db, 5)$clusters)
+
+  run <- save_clusters(db, 5, dist_fn = counting)
+  expect_equal(calls, 2L)
+  expect_equal(run$clusters, seen$clusters)
+  expect_setequal(cluster_table(db, 5)$anchor, seen$table$anchor)
+})
+
 test_that("cluster_table carries every column the Clusters panel renders", {
   # A column the panel asks for and the reader does not return makes
   # renderDT() throw, and a DT that never reaches initComplete never clears

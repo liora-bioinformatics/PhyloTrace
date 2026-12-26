@@ -7401,6 +7401,57 @@ table.dataTable thead>tr>th.sorting {
     line-height: 1.35;
 }
 
+// The Clusters tab's main column: the summary card over the cluster table,
+// spaced like the stacked cards of every other cgMLST panel (.scheme-info-main
+// sets the same gap) and the positioning context for the busy veil below.
+.cluster-results {
+    position: relative;
+    gap: var(--bs-gutter-x, 1.5rem);
+}
+
+// Shown by app/js/delayed-busy.js only once a recomputation runs past a short
+// delay, so following the controls with the mouse never flickers a spinner,
+// and a slow run never looks frozen. The figures underneath stay legible: the
+// veil says "being replaced", not "gone".
+.cluster-busy {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: grid;
+    place-items: center;
+    background-color: rgba(var(--bs-body-bg-rgb), 0.6);
+    opacity: 0;
+    visibility: hidden;
+    transition:
+        opacity 0.2s ease,
+        visibility 0s linear 0.2s;
+
+    .spinner-border {
+        width: 2.25rem;
+        height: 2.25rem;
+        border-width: 0.2rem;
+        color: var(--pt-brand-green);
+    }
+}
+
+.cluster-results.is-busy .cluster-busy {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.2s ease;
+}
+
+// Which definition the figures below belong to, and whether it is the one on
+// file. Above the tiles because it is what they are figures of.
+.cluster-identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.35;
+}
+
 // The note under a control explains that control, so it sits against it
 // rather than a field's width away from it.
 .cluster-settings .cluster-note {

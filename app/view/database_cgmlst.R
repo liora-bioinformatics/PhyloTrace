@@ -6,11 +6,11 @@
 
 box::use(
   DT[DTOutput, renderDT],
-  bslib[nav_panel, navset_card_tab],
+  bslib[as_fill_carrier, nav_panel, navset_card_tab],
   htmltools[htmlEscape],
   shiny,
   shinyjs[toggleState],
-  shinyWidgets[show_toast, updateVirtualSelect],
+  shinyWidgets[show_toast, updateVirtualSelect, virtualSelectInput],
   stats[median, setNames],
   utils[head],
 )
@@ -23,6 +23,7 @@ box::use(
     logic /
     clusters[
       CLUSTER_MIN_COMPLETENESS,
+      CLUSTER_NA_LABELS,
       CLUSTER_NA_POLICIES,
       CLUSTER_NA_POLICY,
       cluster_column,
@@ -48,6 +49,8 @@ box::use(
     ],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
+  app / logic / db_import[ready_profile_hashes],
+  app / logic / dist_cache[new_dist_cache],
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / overview_ui,
   app / logic / profile_io[write_delim_table],
@@ -61,6 +64,15 @@ TOP_ALLELES <- 6L
 TOP_MISSING <- 15L
 
 fmt <- overview_ui$fmt
+
+# Each cluster's share of the isolates that are in one at all - not of the
+# database, which would silently fold the below-gate isolates into the
+# denominator and make every cluster look smaller than it is.
+share_of <- function(n) sprintf("%.1f%%", 100 * n / sum(n))
+
+# A database whose hashes are not yet complete has no anchors to show. An empty
+# cell would read as "this cluster has none"; it means "not computed here yet".
+anchor_or_dash <- function(x) ifelse(is.na(x) | !nzchar(x), "\u2014", x)
 
 #' @export
 ui <- function(id) {
@@ -168,113 +180,121 @@ ui <- function(id) {
     nav_panel(
       "Clusters",
       overview_ui$split_layout(
-        list(
+        # Both result cards share one busy host: changing a setting recomputes
+        # the summary and the table together, and two overlays fading in over
+        # one another would read as two separate waits.
+        as_fill_carrier(shiny$div(
+          class = "cluster-results pt-delayed-busy",
+          shiny$div(
+            class = "cluster-busy",
+            shiny$div(class = "spinner-border", role = "status")
+          ),
           overview_ui$fill_card(
-            "This Assignment",
+            "Definition Summary",
             shiny$uiOutput(ns("cluster_summary")),
             body_class = "cluster-summary",
             grow = FALSE,
             hint = paste(
-              "What the settings beside this produce, and what is saved at this",
-              "distance. Previewing changes nothing: a label is only issued when",
-              "you save."
+              "What the definition beside this gives over the isolates in the",
+              "database now. The figures follow the controls as you change",
+              "them; nothing is written and no label is issued until you save."
             )
           ),
           overview_ui$table_card(
             ns,
             "cg_clusters",
-            "Stored Clusters",
+            "Clusters",
             "export_clusters",
             "Loading clusters ...",
+            controls = shiny$actionLink(
+              ns("show_history"),
+              "Label history",
+              icon = shiny$icon("clock-rotate-left"),
+              class = "small"
+            ),
             hint = paste(
-              "The clusters saved at this distance. The label is issued once per",
-              "distance and kept as the cluster grows or absorbs another, so it",
-              "does not change meaning between reports. The anchor is the",
-              "smallest allele-profile hash in the cluster: another laboratory",
-              "holding the same isolates computes the same anchor, which is what",
-              "makes a cluster citable outside this database."
+              "The clusters this definition gives. Once it is saved each one",
+              "carries a label, issued once per distance and kept as the",
+              "cluster grows or absorbs another, so it does not change meaning",
+              "between reports. The anchor is the smallest allele-profile hash",
+              "in the cluster: another laboratory holding the same isolates",
+              "computes the same anchor, which is what makes a cluster citable",
+              "outside this database. Label history records every label that",
+              "was issued, absorbed another, was split by a removal or stopped",
+              "being used, so a label quoted in an older report can be traced."
             )
           )
-        ),
-        list(
-          overview_ui$fill_card(
-            "Cluster Definition",
-            shiny$div(
-              class = "cluster-settings",
-              shiny$numericInput(
-                ns("cluster_threshold"),
-                "Allelic distance",
-                # scheme_cluster_distance()'s default, so the control and the
-                # per-database offer below cannot drift apart.
-                value = scheme_cluster_distance(NULL),
-                min = 0,
-                max = 10000,
-                step = 1
-              ),
-              shiny$uiOutput(ns("distance_source")),
-              shiny$numericInput(
-                ns("cluster_gate"),
-                "Completeness gate (% of loci called)",
-                value = CLUSTER_MIN_COMPLETENESS,
-                min = 0,
-                max = 100,
-                step = 1
-              ),
-              shiny$selectInput(
-                ns("cluster_na"),
-                "Missing values",
-                # The same three the plots offer, worded identically: it is the
-                # same decision, and a reader comparing a stored cluster with
-                # an MST should not have to work out which label means which.
-                choices = c(
-                  "Ignore for pairwise comparison" = "ignore_na",
-                  "Omit loci with missing values" = "omit",
-                  "Treat missing as allele variant" = "category"
-                ),
-                selected = CLUSTER_NA_POLICY
-              ),
-              shiny$div(
-                class = "cluster-actions",
-                shiny$actionButton(
-                  ns("preview_clusters"),
-                  "Preview",
-                  class = "btn-outline-secondary btn-sm",
-                  icon = shiny$icon("eye")
-                ),
-                shiny$actionButton(
-                  ns("save_clusters"),
-                  "Save clusters",
-                  class = "btn-primary btn-sm",
-                  icon = shiny$icon("object-group")
-                )
-              )
+        )),
+        overview_ui$fill_card(
+          "Cluster Definition",
+          shiny$div(
+            class = "cluster-settings",
+            virtualSelectInput(
+              ns("definition"),
+              label = "Definition",
+              choices = character(0),
+              hideClearButton = TRUE,
+              dropboxWrapper = "body",
+              width = "100%"
             ),
-            grow = FALSE,
-            # Three sentences, because this is a tooltip: the caveats a reader
-            # away from the app needs travel in the full caption, which every
-            # report carries, and are set out in docs/cgmlst-clusters.md.
-            hint = paste(
-              "Single linkage over every typed isolate in the database, never a",
-              "selection. The distance defaults to the scheme's published",
-              "complex-type distance and the gate to the 90% of loci cgMLST.org",
-              "calls good targets; the missing-value policy changes the",
-              "distances, so all three define the assignment and are stored with",
-              "it. Labels are local to this database and this distance - they",
-              "are not cgMLST.org complex types, EnteroBase HierCC codes or",
-              "BIGSdb LIN codes, and a threshold is a triage trigger, not",
-              "evidence of transmission."
+            shiny$uiOutput(ns("saved_definitions")),
+            shiny$numericInput(
+              ns("cluster_threshold"),
+              "Allelic distance",
+              # scheme_cluster_distance()'s default, so the control and the
+              # per-database offer below cannot drift apart.
+              value = scheme_cluster_distance(NULL),
+              min = 0,
+              max = 10000,
+              step = 1
+            ),
+            shiny$uiOutput(ns("distance_source")),
+            shiny$numericInput(
+              ns("cluster_gate"),
+              "Completeness gate (% of loci called)",
+              value = CLUSTER_MIN_COMPLETENESS,
+              min = 0,
+              max = 100,
+              step = 1
+            ),
+            shiny$selectInput(
+              ns("cluster_na"),
+              "Missing values",
+              # The same three the plots offer, worded identically: it is the
+              # same decision, and a reader comparing a stored cluster with
+              # an MST should not have to work out which label means which.
+              choices = c(
+                "Ignore for pairwise comparison" = "ignore_na",
+                "Omit loci with missing values" = "omit",
+                "Treat missing as allele variant" = "category"
+              ),
+              selected = CLUSTER_NA_POLICY
+            ),
+            shiny$uiOutput(ns("definition_state")),
+            shiny$div(
+              class = "cluster-actions",
+              shiny$actionButton(
+                ns("save_clusters"),
+                "Save definition",
+                class = "btn-primary btn-sm",
+                icon = shiny$icon("object-group")
+              )
             )
           ),
-          overview_ui$fill_card(
-            "Label History",
-            shiny$uiOutput(ns("cluster_log")),
-            hint = paste(
-              "Every time a label was issued, absorbed another, was split by a",
-              "removal or stopped being used. Changing the gate or the",
-              "missing-value policy redefines the assignment rather than",
-              "evolving it, and is logged as one line, not as a storm of splits.",
-              "A label quoted in an older report can be traced here."
-            )
+          grow = FALSE,
+          # Three sentences, because this is a tooltip: the caveats a reader
+          # away from the app needs travel in the full caption, which every
+          # report carries, and are set out in docs/cgmlst-clusters.md.
+          hint = paste(
+            "Single linkage over every typed isolate in the database, never a",
+            "selection. The distance defaults to the scheme's published",
+            "complex-type distance and the gate to the 90% of loci cgMLST.org",
+            "calls good targets; the missing-value policy changes the",
+            "distances, so all three define the assignment, are stored with it",
+            "and can be changed freely until you save. Labels are local to this",
+            "database and this distance - they are not cgMLST.org complex",
+            "types, EnteroBase HierCC codes or BIGSdb LIN codes, and a",
+            "threshold is a triage trigger, not evidence of transmission."
           )
         )
       )
@@ -737,6 +757,18 @@ diagnostics_server <- function(input, output, overview) {
 # a database write, and because this tab already owns completeness - which is
 # half of what decides a cluster. The MST keeps its own live, per-drawing
 # clustering; the two are deliberately named apart.
+#
+# A definition is identified by its allelic distance; the gate and the
+# missing-value policy are properties of it, not further axes to multiply it
+# by. That is how every established nomenclature is built - EnteroBase's
+# HC5/HC10/HC50, a SNP address's levels, a cgMLST.org complex-type distance -
+# and it is what lets one definition be one variable, `cluster_t10`. Holding
+# one distance at two gates at once would give an isolate two different names
+# at the same level, which is the one thing a nomenclature may not do.
+#
+# Everything shown is derived from the three controls: the picker only jumps
+# to a saved definition's settings and is then re-derived from them, so there
+# is no second copy of the state to fall out of step with the first.
 clusters_server <- function(
   input,
   output,
@@ -744,48 +776,179 @@ clusters_server <- function(
   db_path,
   db_rev,
   overview,
-  ui_mounted = shiny$reactive(0L)
+  ui_mounted = shiny$reactive(0L),
+  # One matrix cache per open module, as the visualization tabs have. It is
+  # what lets the figures follow the controls: under a pairwise policy a
+  # changed distance reuses the matrix outright and a changed gate slices it,
+  # so only a changed policy pays for a recomputation.
+  dists = new_dist_cache(db_rev)
 ) {
   ns <- session$ns
-  # The last Preview, cleared whenever a setting moves: a stale count beside a
-  # changed control is worse than no count.
-  preview <- shiny$reactiveVal(NULL)
+
+  # One debounced reactive for all three, so the picker - which sets all three
+  # at once - costs one run rather than three. 500ms because two of them are
+  # number inputs, whose steppers the input shield deliberately does not block
+  # (app/js/busy-shield.js): holding an arrow down must not queue a clustering
+  # run per frame.
+  settings <- shiny$debounce(
+    shiny$reactive({
+      thr <- suppressWarnings(as.integer(input$cluster_threshold))
+      value <- suppressWarnings(as.numeric(input$cluster_gate))
+      shiny$req(
+        length(thr) == 1L,
+        !is.na(thr),
+        thr >= 0L,
+        length(value) == 1L,
+        !is.na(value),
+        input$cluster_na %in% CLUSTER_NA_POLICIES
+      )
+      # The gate is clamped rather than rejected: a 9 typed on the way to 90 is
+      # a transient, not a choice to cluster everything.
+      list(
+        threshold = thr,
+        gate = min(max(value, 0), 100),
+        policy = input$cluster_na
+      )
+    }),
+    500
+  )
+
+  threshold <- shiny$reactive(settings()$threshold)
+  gate <- shiny$reactive(settings()$gate)
+  na_policy <- shiny$reactive(settings()$policy)
 
   # The gate needs per-isolate completeness, which is the heaviest read this
-  # tab does and which `overview()` has already done. The threshold control
-  # fires on every keystroke, so re-reading it here would make typing a
-  # number re-read the database once per digit.
+  # tab does and which `overview()` has already done.
   scope <- shiny$reactive({
     shiny$req(db_path())
     cluster_scope(db_path(), overview(), gate())
   })
 
-  # Debounced: cluster_stale() digests the whole profile table, so a distance
-  # typed digit by digit must not start a hash per keystroke.
-  threshold <- shiny$debounce(
-    shiny$reactive({
-      value <- suppressWarnings(as.integer(input$cluster_threshold))
-      shiny$req(length(value) == 1L, !is.na(value), value >= 0L)
-      value
-    }),
-    400
-  )
+  # Every saved definition, lowest distance first: they nest, so that order
+  # reads as the hierarchy it is.
+  definitions <- shiny$reactive({
+    shiny$req(db_path())
+    db_events$depend(db_rev, "clusters")
+    cluster_runs(db_path())
+  })
 
-  # Debounced for the same reason, and clamped rather than rejected: a gate
-  # typed as 9 on the way to 90 is a transient, not a choice to cluster
-  # everything.
-  gate <- shiny$debounce(
-    shiny$reactive({
-      value <- suppressWarnings(as.numeric(input$cluster_gate))
-      shiny$req(length(value) == 1L, !is.na(value))
-      min(max(value, 0), 100)
-    }),
-    400
-  )
+  # The definition stored at the distance the controls are on, if any.
+  run <- shiny$reactive({
+    runs <- definitions()
+    runs[runs$threshold == threshold(), , drop = FALSE]
+  })
 
-  na_policy <- shiny$reactive({
-    shiny$req(input$cluster_na %in% CLUSTER_NA_POLICIES)
-    input$cluster_na
+  stored <- shiny$reactive({
+    shiny$req(db_path())
+    db_events$depend(db_rev, "clusters")
+    cluster_table(db_path(), threshold())
+  })
+
+  # What a save would change about the definition stored here, or NULL when it
+  # would simply re-run the stored one over the current isolates.
+  redefines <- shiny$reactive({
+    this <- run()
+    if (!nrow(this)) {
+      return(NULL)
+    }
+    parts <- c(
+      if (!isTRUE(all.equal(this$min_completeness[[1]], gate()))) {
+        sprintf("the gate from %g%% to %g%%", this$min_completeness[[1]], gate())
+      },
+      if (!identical(this$na_policy[[1]], na_policy())) {
+        "the missing-value policy"
+      }
+    )
+    if (!length(parts)) NULL else paste(parts, collapse = " and ")
+  })
+
+  # "stored" when the controls describe exactly what is saved at this distance,
+  # so the saved labels are the answer. "live" otherwise - including every
+  # distance nothing is saved at - because no label has been issued for these
+  # settings and inventing one for a figure on screen is how a provisional
+  # number ends up in a report.
+  saved <- shiny$reactive(nrow(run()) > 0L && is.null(redefines()))
+
+  # The anchors are read from the profile hashes, which cost about a second on
+  # a few hundred isolates and change only when the isolates do - never when a
+  # setting moves. Held here rather than re-read inside each recomputation,
+  # which is what made a changed distance cost as much as a changed policy
+  # even with the matrix already in the cache.
+  keys <- shiny$reactive({
+    shiny$req(db_path())
+    db_events$depend(db_rev, "isolates", "schema", "staged")
+    got <- guard_db_read(
+      "Reading the isolate profile hashes",
+      ready_profile_hashes(db_path())
+    )
+    if (is.null(got)) character(0) else got
+  })
+
+  # Computed only when the settings are not the stored ones: browsing the saved
+  # definitions must not pay for a clustering run to produce figures that are
+  # already on the run row.
+  live <- shiny$reactive({
+    shiny$req(db_path(), !saved())
+    guard_db_read(
+      "Computing the cluster assignment",
+      cluster_preview(
+        db_path(),
+        threshold(),
+        gate(),
+        na_policy(),
+        dist_fn = dists$get,
+        overview = overview(),
+        keys = keys()
+      )
+    )
+  })
+
+  # The five figures, from whichever side is current, so the tiles never change
+  # shape between a saved definition and an edited one.
+  figures <- shiny$reactive({
+    if (!saved()) {
+      return(live()[c(
+        "clusters", "clustered", "unclustered", "excluded", "largest"
+      )])
+    }
+    sizes <- stored()$isolates
+    clustered <- sum(sizes)
+    list(
+      clusters = nrow(stored()),
+      clustered = clustered,
+      unclustered = max(0L, run()$isolates[[1]] - clustered),
+      excluded = run()$excluded[[1]],
+      largest = if (length(sizes)) max(sizes) else 0L
+    )
+  })
+
+  # The clusters as the table shows them. Saved ones lead with their label;
+  # unsaved ones are numbered by size for the row to be referred to on screen
+  # and nothing more - a "#1" is not a name and cannot be quoted as one.
+  rows <- shiny$reactive({
+    if (saved()) {
+      got <- stored()
+      shiny$req(!is.null(got), nrow(got) > 0L)
+      return(data.frame(
+        Label = got$label,
+        Anchor = anchor_or_dash(got$anchor),
+        Isolates = got$isolates,
+        Share = share_of(got$isolates),
+        `First seen` = got$created,
+        check.names = FALSE,
+        stringsAsFactors = FALSE
+      ))
+    }
+    got <- live()$table
+    shiny$req(!is.null(got), nrow(got) > 0L)
+    data.frame(
+      Cluster = sprintf("#%d", seq_len(nrow(got))),
+      Anchor = anchor_or_dash(got$anchor),
+      Isolates = got$isolates,
+      Share = share_of(got$isolates),
+      check.names = FALSE,
+      stringsAsFactors = FALSE
+    )
   })
 
   # The scheme's key/value table, which carries the cluster distance. Bumped on
@@ -815,6 +978,101 @@ clusters_server <- function(
       session,
       "cluster_threshold",
       value = scheme_cluster_distance(scheme())
+    )
+  })
+
+  # The picker follows the controls rather than driving them: whatever distance
+  # they are on, it shows the definition stored there, or the New entry when
+  # nothing is. That is also the overview of what this database holds - one
+  # entry per saved definition, with its size.
+  shiny$observe({
+    runs <- definitions()
+    here <- as.character(threshold())
+    updateVirtualSelect(
+      "definition",
+      session = session,
+      choices = setNames(
+        c("__new__", as.character(runs$threshold)),
+        c(
+          "New definition ...",
+          sprintf(
+            "\u2264 %d alleles - %d cluster(s)",
+            runs$threshold,
+            runs$clusters
+          )
+        )
+      ),
+      selected = if (here %in% as.character(runs$threshold)) here else "__new__"
+    )
+  })
+
+  shiny$observeEvent(input$definition, {
+    picked <- input$definition
+    shiny$req(nzchar(picked))
+    if (identical(picked, "__new__")) {
+      # Only meaningful when the controls are on a saved definition: the picker
+      # also lands on this entry whenever the distance has nothing saved, and
+      # resetting then would snap back the number being typed.
+      shiny$req(nrow(run()))
+      shiny$updateNumericInput(
+        session,
+        "cluster_threshold",
+        value = scheme_cluster_distance(scheme())
+      )
+      shiny$updateNumericInput(
+        session,
+        "cluster_gate",
+        value = CLUSTER_MIN_COMPLETENESS
+      )
+      shiny$updateSelectInput(session, "cluster_na", selected = CLUSTER_NA_POLICY)
+      return()
+    }
+    row <- definitions()
+    row <- row[as.character(row$threshold) == picked, , drop = FALSE]
+    shiny$req(nrow(row))
+    shiny$updateNumericInput(
+      session,
+      "cluster_threshold",
+      value = row$threshold[[1]]
+    )
+    shiny$updateNumericInput(
+      session,
+      "cluster_gate",
+      value = row$min_completeness[[1]]
+    )
+    shiny$updateSelectInput(session, "cluster_na", selected = row$na_policy[[1]])
+  })
+
+  # What the button will do, on the button itself: the summary card says the
+  # same thing, but it is on the other side of the tab and a destructive save
+  # should announce itself where the pointer already is.
+  shiny$observe({
+    shiny$updateActionButton(
+      session,
+      "save_clusters",
+      label = if (!nrow(run())) {
+        "Save definition"
+      } else if (!is.null(redefines())) {
+        "Redefine"
+      } else {
+        "Update"
+      }
+    )
+  })
+
+  output$saved_definitions <- shiny$renderUI({
+    render_info("output$saved_definitions")
+    runs <- definitions()
+    shiny$p(
+      class = "text-muted small cluster-note",
+      if (!nrow(runs)) {
+        "No definition saved in this database yet."
+      } else {
+        sprintf(
+          "Saved here: %s.",
+          paste(sprintf("\u2264 %d", runs$threshold), collapse = ", ")
+        )
+      }
     )
   })
 
@@ -896,65 +1154,6 @@ clusters_server <- function(
     }
   })
 
-  # A setting that moved invalidates the last Preview.
-  shiny$observeEvent(
-    list(threshold(), gate(), na_policy()),
-    preview(NULL),
-    ignoreInit = TRUE
-  )
-
-  shiny$observeEvent(input$preview_clusters, {
-    shiny$req(db_path())
-    if (length(scope()$eligible) < 2L) {
-      preview(NULL)
-      show_toast(
-        type = "warning",
-        title = "Nothing to cluster",
-        text = sprintf(
-          "At least two isolates with %g%% of the scheme called are needed.",
-          gate()
-        )
-      )
-      return()
-    }
-    out <- guard_db_read(
-      "Previewing the cluster assignment",
-      cluster_preview(db_path(), threshold(), gate(), na_policy())
-    )
-    preview(out)
-  })
-
-  stored <- shiny$reactive({
-    shiny$req(db_path())
-    db_events$depend(db_rev, "clusters")
-    cluster_table(db_path(), threshold())
-  })
-
-  run <- shiny$reactive({
-    shiny$req(db_path())
-    db_events$depend(db_rev, "clusters")
-    runs <- cluster_runs(db_path())
-    runs[runs$threshold == threshold(), , drop = FALSE]
-  })
-
-  # What a save would change about the definition, or NULL when it would
-  # simply re-run the stored one over the current isolates.
-  redefines <- shiny$reactive({
-    this <- run()
-    if (!nrow(this)) {
-      return(NULL)
-    }
-    parts <- c(
-      if (!isTRUE(all.equal(this$min_completeness[[1]], gate()))) {
-        sprintf("the gate from %g%% to %g%%", this$min_completeness[[1]], gate())
-      },
-      if (!identical(this$na_policy[[1]], na_policy())) {
-        "the missing-value policy"
-      }
-    )
-    if (!length(parts)) NULL else paste(parts, collapse = " and ")
-  })
-
   shiny$observeEvent(input$save_clusters, {
     shiny$req(db_path())
     if (length(scope()$eligible) < 2L) {
@@ -968,15 +1167,16 @@ clusters_server <- function(
       )
       return()
     }
-    # Re-running the same definition is the ordinary case and takes one click.
-    # Changing it retires every label at this distance, which a report may
-    # already cite, so that one is asked for.
+    # Saving a new definition, or re-running a stored one over changed data, is
+    # the ordinary case and takes one click. Changing a stored definition
+    # retires every label at this distance, which a report may already cite, so
+    # that one is asked for.
     change <- redefines()
     if (is.null(change)) {
       return(commit())
     }
     shiny$showModal(shiny$modalDialog(
-      title = "Redefine this assignment",
+      title = "Redefine this definition",
       shiny$div(
         class = "custom-modal",
         shiny$p(sprintf(
@@ -992,8 +1192,8 @@ clusters_server <- function(
           "They are retired and kept, so a label quoted in an older report",
           "still resolves, and the new clusters are numbered on from the",
           "highest label ever issued here - no number is ever reused for a",
-          "different cluster. Preview instead if you are still comparing",
-          "settings."
+          "different cluster. Cancel to keep comparing: the figures follow the",
+          "controls whether or not anything is saved."
         ))
       ),
       footer = shiny$tagList(
@@ -1015,17 +1215,22 @@ clusters_server <- function(
 
   commit <- function() {
     ok <- guard_db(
-      "Saving the cluster assignment",
-      save_clusters(db_path(), threshold(), gate(), na_policy())
+      "Saving the cluster definition",
+      save_clusters(
+        db_path(),
+        threshold(),
+        gate(),
+        na_policy(),
+        dist_fn = dists$get
+      )
     )
     if (db_failed(ok)) {
       return(invisible(NULL))
     }
-    preview(NULL)
     db_events$bump(db_rev, "clusters")
     show_toast(
       type = "success",
-      title = "Clusters saved",
+      title = "Definition saved",
       text = sprintf(
         "%d cluster(s) at \u2264 %d alleles, now available as the variable %s.",
         ok$clusters,
@@ -1036,71 +1241,90 @@ clusters_server <- function(
     invisible(NULL)
   }
 
-  output$cg_clusters <- renderDT({
-    render_info("output$cg_clusters")
-    rows <- stored()
-    if (is.null(rows) || !nrow(rows)) {
-      return(overview_ui$message_table(
-        "No assignment saved at this distance yet."
-      ))
-    }
-    overview_ui$data_table(data.frame(
-      Label = rows$label,
-      Anchor = rows$anchor,
-      Isolates = rows$isolates,
-      Share = sprintf("%.1f%%", 100 * rows$isolates / sum(rows$isolates)),
-      `First seen` = rows$created,
-      check.names = FALSE,
-      stringsAsFactors = FALSE
+  # Reference material, not a reading: consulted when a label quoted in an old
+  # report has to be traced, which is rare enough that it does not earn a card
+  # of its own beside the figures.
+  shiny$observeEvent(input$show_history, {
+    shiny$req(db_path())
+    log <- guard_db_read(
+      "Reading the label history",
+      cluster_history(db_path(), threshold())
+    )
+    shiny$showModal(shiny$modalDialog(
+      title = sprintf("Label history at \u2264 %d alleles", threshold()),
+      shiny$div(
+        class = "custom-modal",
+        if (!nrow(log)) {
+          shiny$p(
+            class = "text-muted small mb-0",
+            "No label has been issued or changed at this distance yet."
+          )
+        } else {
+          overview_ui$key_value_table(
+            paste(log$at, log$label),
+            htmlEscape(ifelse(
+              is.na(log$detail) | !nzchar(log$detail),
+              log$event,
+              log$detail
+            ))
+          )
+        }
+      ),
+      footer = shiny$modalButton("Close"),
+      easyClose = TRUE,
+      size = "l"
     ))
   })
 
-  # One card for both halves of the question: what the settings would give,
-  # and what is actually saved. Tiles rather than a paragraph, because every
+  output$cg_clusters <- renderDT({
+    render_info("output$cg_clusters")
+    if (saved()) {
+      shiny$req(!is.null(stored()))
+      if (!nrow(stored())) {
+        return(overview_ui$message_table("No cluster is stored at this distance."))
+      }
+    } else if (!nrow(live()$table)) {
+      return(overview_ui$message_table(
+        "No cluster at these settings: every isolate stands alone."
+      ))
+    }
+    overview_ui$data_table(rows())
+  })
+
+  # One card for both halves of the question: what the controls give, and
+  # whether that is what is saved. Tiles rather than a paragraph, because every
   # other panel in this tab answers "how many" with tiles.
   output$cluster_summary <- shiny$renderUI({
     render_info("output$cluster_summary")
     this <- run()
-    seen <- preview()
-    now <- scope()
+    seen <- figures()
+    state <- if (saved()) {
+      c("Saved", "text-bg-success")
+    } else if (nrow(this)) {
+      c("Modified", "text-bg-warning")
+    } else {
+      c("Unsaved", "text-bg-secondary")
+    }
 
-    tiles <- if (!is.null(seen)) {
+    shiny$tagList(
+      shiny$p(
+        class = "cluster-identity",
+        shiny$span(class = paste("badge", state[[2]]), state[[1]]),
+        shiny$span(sprintf(
+          "\u2264 %d alleles \u00b7 gate %g%% \u00b7 %s",
+          threshold(),
+          gate(),
+          CLUSTER_NA_LABELS[[na_policy()]]
+        ))
+      ),
       overview_ui$stat_grid(
         stat_tile("Clusters", fmt(seen$clusters), "object-group"),
         stat_tile("Clustered", fmt(seen$clustered), "vial"),
         stat_tile("Largest", fmt(seen$largest), "arrow-up-wide-short"),
         stat_tile("Unclustered", fmt(seen$unclustered), "circle-minus"),
         stat_tile("Below gate", fmt(seen$excluded), "circle-exclamation")
-      )
-    } else if (nrow(this)) {
-      overview_ui$stat_grid(
-        stat_tile("Clusters", fmt(this$clusters), "object-group"),
-        stat_tile("Clustered", fmt(this$isolates), "vial"),
-        stat_tile("Below gate", fmt(this$excluded), "circle-exclamation")
-      )
-    } else {
-      overview_ui$stat_grid(
-        stat_tile("Eligible", fmt(length(now$eligible)), "vial"),
-        stat_tile("Below gate", fmt(length(now$excluded)), "circle-exclamation")
-      )
-    }
-
-    notes <- shiny$tagList(
-      if (!is.null(seen)) {
-        shiny$p(
-          class = "cluster-note text-muted small",
-          shiny$icon("eye"),
-          sprintf(
-            paste(
-              " Preview of %d alleles, gate %g%%. Nothing has been written;",
-              "save to issue labels."
-            ),
-            seen$threshold,
-            seen$min_completeness
-          )
-        )
-      },
-      if (nrow(this) && isTRUE(cluster_stale(db_path(), threshold(), overview()))) {
+      ),
+      if (saved() && isTRUE(cluster_stale(db_path(), threshold(), overview()))) {
         shiny$div(
           class = "alert alert-warning p-2 mb-2 small",
           shiny$icon("triangle-exclamation"),
@@ -1117,47 +1341,49 @@ clusters_server <- function(
           shiny$icon("triangle-exclamation"),
           sprintf(
             paste(
-              " The settings change %s. Saving redefines this assignment and",
-              "retires its labels; previewing does not."
+              " Saving changes %s, which retires the %d label(s) stored at this",
+              "distance. Nothing is written until you do."
             ),
-            redefines()
+            redefines(),
+            nrow(stored())
           )
         )
       },
       shiny$p(
         class = "cluster-note text-muted small mb-0",
-        if (nrow(this)) {
+        if (saved()) {
           cluster_run_caption(this, short = TRUE)
+        } else if (nrow(this)) {
+          "These settings are not saved; the figures above are what a save would give."
         } else {
-          "Nothing saved at this distance yet."
+          sprintf(
+            paste(
+              "Nothing is saved at this distance. Saving issues labels and adds",
+              "the variable %s to the plots and Browse Entries."
+            ),
+            cluster_column(threshold())
+          )
         }
       )
     )
-    shiny$tagList(tiles, notes)
   })
 
-  output$cluster_log <- shiny$renderUI({
-    render_info("output$cluster_log")
-    shiny$req(db_path())
-    db_events$depend(db_rev, "clusters")
-    log <- cluster_history(db_path(), threshold())
-    if (!nrow(log)) {
-      return(overview_ui$empty_hint("No label has changed yet."))
-    }
-    overview_ui$key_value_table(
-      paste(log$at, log$label),
-      htmlEscape(
-        ifelse(is.na(log$detail) | !nzchar(log$detail), log$event, log$detail)
-      )
+  # Only beside the button, and only when the click is destructive: the summary
+  # card carries the ordinary state.
+  output$definition_state <- shiny$renderUI({
+    render_info("output$definition_state")
+    shiny$req(redefines())
+    shiny$p(
+      class = "text-warning small cluster-note mb-0",
+      shiny$icon("triangle-exclamation"),
+      sprintf(" Retires the %d label(s) saved here.", nrow(stored()))
     )
   })
 
   output$export_clusters <- shiny$downloadHandler(
     filename = function() sprintf("cgmlst_clusters_t%d.csv", threshold()),
     content = function(file) {
-      rows <- stored()
-      shiny$req(nrow(rows) > 0)
-      write_delim_table(rows, file, sep = ",")
+      write_delim_table(rows(), file, sep = ",")
     }
   )
 }

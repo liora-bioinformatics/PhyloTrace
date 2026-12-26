@@ -171,8 +171,19 @@ threshold belong next to every name.
 - `app/logic/clusters.R` — the whole feature: components, anchors, label
   inheritance, the four tables, the appender and the caption.
 - Database > cgMLST Overview > **Clusters** writes an assignment; it is the
-  only place that does. **Preview** there answers "what would these settings
-  give" without writing; **Save clusters** commits.
+  only place that does. The panel's figures and table follow the three
+  controls as they move and write nothing; **Save** commits. A definition is
+  identified by its distance: the picker lists one entry per saved distance,
+  and the gate and the missing-value policy are properties of that entry, not
+  further axes to multiply it by. That is the same shape as EnteroBase's
+  HC5/HC10/HC50 and a SNP address's levels, and it is what lets one saved
+  definition be exactly one variable. Holding one distance at two gates at
+  once would give an isolate two different names at the same level.
+- **Label history** is behind a button on the table rather than a card of its
+  own. It is reference material — the way a label quoted in an old report is
+  traced — not a reading anyone takes while working, and it earns its keep
+  only because the panel no longer logs anything for a parameter the user was
+  merely trying out (see *Exploring is not naming*).
 - The distance defaults to the scheme's published Complex Type Distance. A
   scheme that publishes none (most *Legionella* schemes, for one) can be given
   one in that panel; it is stored in `scheme_overview` under its own key, so
@@ -222,8 +233,12 @@ Every established nomenclature draws the line in the same place:
   nomenclature only inside one. Its nomenclature output then logs composition
   changes between runs — changes in the data, with the parameters held still.
 
-So PhyloTrace separates the two. The panel **previews** at any settings and
-writes nothing; **Save** commits. And because the threshold, the gate and the
+So PhyloTrace separates the two, and makes the exploring side the default: the
+panel recomputes at whatever the three controls say and writes nothing, and
+only **Save** issues a label. Exploring costs nothing to reach and leaves no
+trace, which is the point — a session spent sweeping thresholds should leave a
+history as empty as the one it started with. And because the threshold, the
+gate and the
 missing-value policy together *are* the cluster definition, changing any of
 them is a redefinition, not an evolution:
 
