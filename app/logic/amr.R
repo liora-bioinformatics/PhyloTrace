@@ -31,7 +31,7 @@ box::use(
 box::use(
   app / logic / db_connect[connect],
   app / logic / field_labels[amr_class_label],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
 )
 
 # Values accepted by abritamr --species.
@@ -182,7 +182,7 @@ db_amr_organism <- function(db_path) {
         params = list(AMR_ORGANISM_KEY)
       )$value
     },
-    error = function(e) character(0)
+    error = or_log("Reading the AMR organism", character(0))
   )
   if (length(stored) && !is.na(stored[1]) && stored[1] %in% SUPPORTED_AMR_SPECIES) {
     stored[1]
@@ -214,7 +214,7 @@ last_amr_versions <- function(db_path) {
          ORDER BY typed_at DESC LIMIT 1"
       )
     },
-    error = function(e) NULL
+    error = or_log("Reading the last AMR tool versions")
   )
   pick <- function(col) {
     if (is.null(row) || !nrow(row)) NA_character_ else as.character(row[[col]][1])
@@ -274,22 +274,21 @@ parse_amrfinder_out <- function(path) {
     ref_name = character(0),
     stringsAsFactors = FALSE
   )
-  if (is.null(path) || !file.exists(path)) {
+  if (is.null(path) || !file.exists(path) || file.size(path) == 0) {
     return(empty)
   }
-  df <- tryCatch(
-    read.delim(
-      path,
-      sep = "\t",
-      header = TRUE,
-      quote = "",
-      check.names = FALSE,
-      stringsAsFactors = FALSE,
-      na.strings = c("NA", "")
-    ),
-    error = function(e) NULL
+  # An unreadable file is an error: taken for an empty one, the isolate would
+  # be stored as screened with nothing found.
+  df <- read.delim(
+    path,
+    sep = "\t",
+    header = TRUE,
+    quote = "",
+    check.names = FALSE,
+    stringsAsFactors = FALSE,
+    na.strings = c("NA", "")
   )
-  if (is.null(df) || !nrow(df)) {
+  if (!nrow(df)) {
     return(empty)
   }
   data.frame(
@@ -328,21 +327,19 @@ parse_amrfinder_out <- function(path) {
     genes = character(0),
     stringsAsFactors = FALSE
   )
-  if (is.null(path) || !file.exists(path)) {
+  if (is.null(path) || !file.exists(path) || file.size(path) == 0) {
     return(empty)
   }
-  df <- tryCatch(
-    read.delim(
-      path,
-      sep = "\t",
-      header = TRUE,
-      quote = "",
-      check.names = FALSE,
-      stringsAsFactors = FALSE
-    ),
-    error = function(e) NULL
+  # Unreadable is an error here as well, see parse_amrfinder_out().
+  df <- read.delim(
+    path,
+    sep = "\t",
+    header = TRUE,
+    quote = "",
+    check.names = FALSE,
+    stringsAsFactors = FALSE
   )
-  if (is.null(df) || !nrow(df)) {
+  if (!nrow(df)) {
     return(empty)
   }
   cols <- setdiff(names(df), "Isolate")
@@ -395,8 +392,8 @@ parse_abritamr_summary <- function(dir) {
 # Write one strain's AMR hits and summary into the database.
 # Replaces any prior rows for the isolate. If amrfinder.out is missing the
 # screen never ran and existing rows are left unchanged. A clean screen with
-# zero hits stores zero rows. Failure rolls back and returns FALSE; other
-# typing results are unaffected.
+# zero hits stores zero rows. A failure rolls back and is raised to
+# the caller; other typing results are unaffected.
 #' @export
 store_amr_results <- function(
   db_path,
@@ -443,7 +440,7 @@ store_amr_results <- function(
 
   now <- as.character(Sys.time())
   dbBegin(con)
-  ok <- tryCatch(
+  tryCatch(
     {
       dbExecute(
         con,
@@ -508,26 +505,23 @@ store_amr_results <- function(
           )
         )
       }
-      TRUE
     },
-    error = function(e) FALSE
+    error = function(e) {
+      dbRollback(con)
+      stop(e)
+    }
   )
-  if (isTRUE(ok)) {
-    dbCommit(con)
-  } else {
-    dbRollback(con)
-  }
+  dbCommit(con)
 
   log_event(
     "DB",
     "amr_results/amr_summary",
     sprintf(
-      "%d result(s), %d summary row(s) %s",
+      "%d result(s), %d summary row(s) written",
       nrow(hits),
-      nrow(summary),
-      if (isTRUE(ok)) "written" else "failed (rolled back)"
+      nrow(summary)
     )
   )
 
-  invisible(ok)
+  invisible(TRUE)
 }

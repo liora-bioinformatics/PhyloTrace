@@ -23,7 +23,6 @@ box::use(
   ggplot2[
     aes,
     geom_text,
-    geom_label,
     geom_tile,
     geom_rect,
     geom_segment,
@@ -37,11 +36,9 @@ box::use(
     unit,
     labs,
     scale_color_gradientn,
-    scale_color_viridis_d,
     scale_color_distiller,
     scale_color_manual,
     scale_fill_gradientn,
-    scale_fill_viridis_d,
     scale_fill_distiller,
     scale_fill_manual,
     scale_shape_manual,
@@ -51,7 +48,7 @@ box::use(
   ],
   ape[node.depth.edgelength, root],
   stats[dist, hclust, median, quantile, setNames],
-  utils[head, tail],
+  utils[head],
   RColorBrewer[brewer.pal, brewer.pal.info],
   viridisLite[viridis],
   grDevices[colorRampPalette],
@@ -72,7 +69,7 @@ box::use(
     ],
   app / logic / date_bins[bin_date_values],
   app / logic / field_labels[field_labels_for],
-  app / logic / field_profile[field_levels],
+  app / logic / logging[or_log],
   app / logic / mapping_engine[crowded_tips],
   app / logic / viz_fit,
   app / logic / viz_legend,
@@ -518,13 +515,9 @@ LEGEND_FULL_MAX <- viz_legend$LEGEND_FULL_MAX
 #' @export
 LEGEND_GAP_KEY <- viz_legend$LEGEND_GAP_KEY
 
-LEGEND_GAP_COLOR <- viz_legend$LEGEND_GAP_COLOR
-
 #' Keys one guide may list, given the rows it has been budgeted.
 #' @export
 tree_legend_max_keys <- viz_legend$legend_max_keys
-
-.legend_guide_rows <- viz_legend$legend_guide_rows
 
 #' Keys each guide may list, sharing the rows the box has between them.
 #' @export
@@ -2158,15 +2151,6 @@ ELEMENT_POS_DEFAULT <- "top"
     return(25.4 * TIP_ROW_IN)
   }
   25.4 * height_in / (span_rows * (1 + top_frac + bottom_frac))
-}
-
-# Rows that a stack of `chars` rotated characters at `size` mm occupies, at the
-# pitch the plot is really drawn at.
-.rotated_text_rows <- function(chars, size, row_mm) {
-  if (!is.finite(row_mm) || row_mm <= 0) {
-    return(0)
-  }
-  HEADER_ROW_PACK * chars * TIP_CHAR_EM * size / row_mm
 }
 
 # Type size the element label is set at: fitted so the whole word fits across
@@ -4443,7 +4427,7 @@ tree_fitted_aspect <- function(aspect, opts, n_tip) {
   # The stack, the clear line over it, and the label's own line — all three sit
   # above the last tip in the range ggplot trains on.
   extra <- (header_mm +
-    ELEMENT_LABEL_GAP_ROWS * 25.4 * TIP_ROW_IN +
+    ELEMENT_LABEL_GAP_ROWS * 25.4 * TIP_ROW_IN + # nolint: indentation_linter
     (size %||% HEADER_SIZE_MAX)) /
     row_mm
   .drawn_row_mm(height_in, span + extra, top_frac, bottom_frac)
@@ -4807,7 +4791,7 @@ tree_header_drawn <- function(size, scale = 1) {
   )
   d <- dist(t(mat), method = distance)
   d[!is.finite(d)] <- 0
-  hc <- tryCatch(hclust(d, method = method), error = function(e) NULL)
+  hc <- tryCatch(hclust(d, method = method), error = or_log("Clustering the heatmap columns"))
   if (is.null(hc)) {
     return(heat)
   }

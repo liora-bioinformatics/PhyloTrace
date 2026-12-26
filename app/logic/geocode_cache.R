@@ -15,6 +15,7 @@ box::use(
   app / logic / db_connect[connect],
   app / logic / db_sources[db_uuid],
   app / logic / dialog_memory[config_dir, write_config],
+  app / logic / logging[or_log],
 )
 
 #' Name of the Geocode Cache Table
@@ -105,7 +106,7 @@ read_geocodes <- function(db_path) {
       }
       dbGetQuery(con, "SELECT place, latitude, longitude FROM phylotrace_geocodes")
     },
-    error = function(e) .empty()
+    error = or_log("Reading the geocode cache", .empty())
   )
 }
 
@@ -140,7 +141,7 @@ write_geocodes <- function(db_path, df) {
       })
       TRUE
     },
-    error = function(e) FALSE
+    error = or_log("Writing the geocode cache", FALSE)
   )
   invisible(ok)
 }
@@ -166,7 +167,7 @@ clear_geocodes <- function(db_path) {
       }
       TRUE
     },
-    error = function(e) FALSE
+    error = or_log("Emptying the geocode cache", FALSE)
   )
 }
 
@@ -186,7 +187,11 @@ CONSENT_FILE <- "geocode-consent.json"
   if (is.na(path) || !file.exists(path)) {
     return(list())
   }
-  data <- tryCatch(read_json(path), error = function(e) NULL, warning = function(w) NULL)
+  data <- tryCatch(
+    read_json(path),
+    error = or_log("Reading the geocoding consent"),
+    warning = function(w) NULL
+  )
   got <- if (is.list(data)) data$databases
   if (is.list(got)) got else list()
 }
@@ -220,7 +225,7 @@ read_geocode_consent <- function(db_path) {
   }
   tryCatch(
     !is.null(.read_consents()[[.consent_key(db_path)]]),
-    error = function(e) FALSE
+    error = or_log("Reading the geocoding consent", FALSE)
   )
 }
 
@@ -242,6 +247,6 @@ write_geocode_consent <- function(db_path, consent = TRUE) {
       }
       write_config(list(version = 1L, databases = given), .consent_path())
     },
-    error = function(e) FALSE
+    error = or_log("Storing the geocoding consent", FALSE)
   )
 }

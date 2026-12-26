@@ -42,20 +42,13 @@ box::use(
 
 box::use(
   app / logic / db_compat[REF_SOUCHE, connect_ro],
+  app / logic / fasta[fasta_records],
+  app / logic / locus_names[norm_locus],
 )
-
-#' Normalize Locus Names Across Formats
-#'
-#' Replaces hyphens and underscores with uniform hyphens (e.g., converts "PA0195_1" to "PA0195-1")[cite: 12].
-#'
-#' @param x Vector of locus/gene identifier strings[cite: 12].
-#' @return Vector with hyphens and underscores replaced by hyphens[cite: 12].
-#' @export
-norm_locus <- function(x) gsub("[-_]", "-", x)
 
 # Dialects of the same table. `missing` is what we WRITE for an absent call;
 # the parser accepts every sentinel in MISSING_TOKENS regardless of preset.
-#' Format specification presets for external typing export dialects[cite: 12].
+#' Format specification presets for external typing export dialects.
 #' @export
 PROFILE_PRESETS <- list(
   phylotrace = list(
@@ -87,7 +80,7 @@ PROFILE_PRESETS <- list(
 # Everything the ecosystem uses to say "no call". chewBBACA's codes describe *why*
 # the call failed; for a distance matrix the reason is irrelevant — all of them
 # mean "unknown allele". "0"/"-1"/"-" cover GrapeTree and pyMLST's grapetree form.
-#' Vector of standard missing-call missing tokens across external tools[cite: 12].
+#' Vector of standard missing-call missing tokens across external tools.
 #' @export
 MISSING_TOKENS <- c(
   "",
@@ -115,10 +108,10 @@ MISSING_TOKENS <- c(
 
 #' Retrieve Loci Order Defined by Reference Genome
 #'
-#' Returns all loci in the scheme in reference genome sequence order[cite: 12].
+#' Returns all loci in the scheme in reference genome sequence order.
 #'
-#' @param db_path File path to SQLite database[cite: 12].
-#' @return Vector of gene identifiers[cite: 12].
+#' @param db_path File path to SQLite database.
+#' @return Vector of gene identifiers.
 #' @export
 scheme_loci <- function(db_path) {
   con <- connect_ro(db_path)
@@ -133,13 +126,13 @@ scheme_loci <- function(db_path) {
 
 #' Construct Wide Profile Matrix Table for Selected Isolates
 #'
-#' Fetches allele profile identifiers for specified isolates across all scheme loci[cite: 12].
-#' Missing calls are populated as NA[cite: 12].
+#' Fetches allele profile identifiers for specified isolates across all scheme loci.
+#' Missing calls are populated as NA.
 #'
-#' @param db_path File path to SQLite database[cite: 12].
-#' @param isolates Vector of isolate identifiers[cite: 12].
-#' @param value_kind Identifier type: "hash" (sha256) or "index" (local sequence id)[cite: 12].
-#' @return Data frame with `isolate` column followed by scheme locus columns[cite: 12].
+#' @param db_path File path to SQLite database.
+#' @param isolates Vector of isolate identifiers.
+#' @param value_kind Identifier type: "hash" (sha256) or "index" (local sequence id).
+#' @return Data frame with `isolate` column followed by scheme locus columns.
 #' @export
 build_profile_table <- function(db_path, isolates, value_kind = "hash") {
   value_kind <- match.arg(value_kind, c("hash", "index"))
@@ -233,12 +226,12 @@ write_selection <- function(con, isolates) {
 
 #' Pivot Long-Format Profile Query Frame to Fixed-Width Grid
 #'
-#' Reshapes database long profile table to wide format aligned against loci and isolates[cite: 12].
+#' Reshapes database long profile table to wide format aligned against loci and isolates.
 #'
-#' @param long Data frame with columns `isolate`, `gene`, `value`[cite: 12].
-#' @param isolates Target isolate vector[cite: 12].
-#' @param loci Target locus vector[cite: 12].
-#' @return Reshaped wide data frame[cite: 12].
+#' @param long Data frame with columns `isolate`, `gene`, `value`.
+#' @param isolates Target isolate vector.
+#' @param loci Target locus vector.
+#' @return Reshaped wide data frame.
 #' @export
 long_to_wide <- function(long, isolates, loci) {
   mat <- matrix(
@@ -264,11 +257,11 @@ long_to_wide <- function(long, isolates, loci) {
 
 #' Extract Allele Sequences as FASTA Header Vector
 #'
-#' Queries distinct allele sequences for isolates using portable `>locus|sha256` headers[cite: 12].
+#' Queries distinct allele sequences for isolates using portable `>locus|sha256` headers.
 #'
-#' @param db_path File path to SQLite database[cite: 12].
-#' @param isolates Vector of isolate identifiers[cite: 12].
-#' @return Character vector of FASTA entries[cite: 12].
+#' @param db_path File path to SQLite database.
+#' @param isolates Vector of isolate identifiers.
+#' @return Character vector of FASTA entries.
 #' @export
 allele_fasta <- function(db_path, isolates) {
   con <- connect_ro(db_path)
@@ -307,11 +300,11 @@ allele_fasta <- function(db_path, isolates) {
 
 #' Extract Allele FASTA Records Grouped per Locus
 #'
-#' Organizes FASTA allele sequences into a named list split by locus[cite: 12].
+#' Organizes FASTA allele sequences into a named list split by locus.
 #'
-#' @param db_path File path to SQLite database[cite: 12].
-#' @param isolates Vector of isolate identifiers[cite: 12].
-#' @return Named list of locus -> FASTA character strings[cite: 12].
+#' @param db_path File path to SQLite database.
+#' @param isolates Vector of isolate identifiers.
+#' @return Named list of locus -> FASTA character strings.
 #' @export
 allele_fasta_per_locus <- function(db_path, isolates) {
   records <- allele_fasta(db_path, isolates)
@@ -328,11 +321,11 @@ allele_fasta_per_locus <- function(db_path, isolates) {
 
 #' Format Profile Grid into Tool Specification Preset
 #'
-#' Transforms wide profile matrix into target tool export format and handles transposing[cite: 12].
+#' Transforms wide profile matrix into target tool export format and handles transposing.
 #'
-#' @param profile Wide profile data frame[cite: 12].
-#' @param preset Target scheme dialect preset name[cite: 12].
-#' @return Formatted character data frame[cite: 12].
+#' @param profile Wide profile data frame.
+#' @param preset Target scheme dialect preset name.
+#' @return Formatted character data frame.
 #' @export
 format_profile <- function(profile, preset = "phylotrace") {
   spec <- PROFILE_PRESETS[[preset]]
@@ -438,11 +431,11 @@ XLSX_MAX_COLS <- 16384L
 
 #' Export Multi-Sheet Data Frames to Excel Workbook
 #'
-#' Writes named data frames into tabs while enforcing Excel column maximum limits[cite: 12].
+#' Writes named data frames into tabs while enforcing Excel column maximum limits.
 #'
-#' @param sheets Named list of data frames[cite: 12].
-#' @param path Destination xlsx file path[cite: 12].
-#' @return Invalidation path invisibly[cite: 12].
+#' @param sheets Named list of data frames.
+#' @param path Destination xlsx file path.
+#' @return Invalidation path invisibly.
 #' @export
 write_xlsx_sheets <- function(sheets, path) {
   wide <- vapply(sheets, ncol, integer(1))
@@ -472,11 +465,11 @@ write_xlsx_sheets <- function(sheets, path) {
 
 #' Fast Typing Profile Summary Statistics Calculation
 #'
-#' Calculates typing call counts and missing space metrics without building profile matrix[cite: 12].
+#' Calculates typing call counts and missing space metrics without building profile matrix.
 #'
-#' @param db_path File path to SQLite database[cite: 12].
-#' @param isolates Selected isolate identifier vector[cite: 12].
-#' @return List of typing call summary integers[cite: 12].
+#' @param db_path File path to SQLite database.
+#' @param isolates Selected isolate identifier vector.
+#' @return List of typing call summary integers.
 #' @export
 typing_preview <- function(db_path, isolates) {
   con <- connect_ro(db_path)
@@ -516,13 +509,13 @@ typing_preview <- function(db_path, isolates) {
 
 #' Resolve Target Export Filenames and Archival Bundle Strategy
 #'
-#' Determines output paths and whether multiple components require zip packaging[cite: 12].
+#' Determines output paths and whether multiple components require zip packaging.
 #'
-#' @param dest_path Base destination file path[cite: 12].
-#' @param format File format ("xlsx", "tsv", or "csv")[cite: 12].
-#' @param include_metadata Boolean flag for metadata inclusion[cite: 12].
-#' @param sequences FASTA output structure ("none", "fasta", or "per_locus")[cite: 12].
-#' @return Named list describing path structure, packaging mode, and included parts[cite: 12].
+#' @param dest_path Base destination file path.
+#' @param format File format ("xlsx", "tsv", or "csv").
+#' @param include_metadata Boolean flag for metadata inclusion.
+#' @param sequences FASTA output structure ("none", "fasta", or "per_locus").
+#' @return Named list describing path structure, packaging mode, and included parts.
 #' @export
 typing_export_target <- function(
   dest_path,
@@ -580,18 +573,18 @@ replace_ext <- function(path, ext) {
 
 #' Execute Typing Profile Export Pipeline
 #'
-#' Assembles profile, metadata, and FASTA files into staging directory and packages to destination[cite: 12].
+#' Assembles profile, metadata, and FASTA files into staging directory and packages to destination.
 #'
-#' @param db_path Path to SQLite database[cite: 12].
-#' @param dest_path Destination file path[cite: 12].
-#' @param isolates Target isolate identifiers[cite: 12].
-#' @param metadata Optional metadata data frame[cite: 12].
-#' @param format Export format ("xlsx", "tsv", "csv")[cite: 12].
-#' @param value_kind Identifier mode ("hash" or "index")[cite: 12].
-#' @param preset Format specification preset name[cite: 12].
-#' @param sequences FASTA output layout ("none", "fasta", "per_locus")[cite: 12].
-#' @param progress Progress callback function[cite: 12].
-#' @return Summary list detailing exported archive characteristics[cite: 12].
+#' @param db_path Path to SQLite database.
+#' @param dest_path Destination file path.
+#' @param isolates Target isolate identifiers.
+#' @param metadata Optional metadata data frame.
+#' @param format Export format ("xlsx", "tsv", "csv").
+#' @param value_kind Identifier mode ("hash" or "index").
+#' @param preset Format specification preset name.
+#' @param sequences FASTA output layout ("none", "fasta", "per_locus").
+#' @param progress Progress callback function.
+#' @return Summary list detailing exported archive characteristics.
 #' @export
 export_typing_results <- function(
   db_path,
@@ -730,10 +723,10 @@ export_typing_results <- function(
 
 #' Clean and Normalize Allele Cell Values
 #'
-#' Strips whitespace and prefixes (e.g. chewBBACA `INF-`) and converts tokens to NA[cite: 12].
+#' Strips whitespace and prefixes (e.g. chewBBACA `INF-`) and converts tokens to NA.
 #'
-#' @param x Vector of raw string values[cite: 12].
-#' @return Vector of cleaned allele identifiers with NAs[cite: 12].
+#' @param x Vector of raw string values.
+#' @return Vector of cleaned allele identifiers with NAs.
 #' @export
 clean_cell <- function(x) {
   x <- trimws(as.character(x))
@@ -744,10 +737,10 @@ clean_cell <- function(x) {
 
 #' Classify Allele Identifier Kind
 #'
-#' Evaluates whether allele values represent SHA256 hashes, integers, or mixed tokens[cite: 12].
+#' Evaluates whether allele values represent SHA256 hashes, integers, or mixed tokens.
 #'
-#' @param values Vector of non-missing allele identifier strings[cite: 12].
-#' @return Kind string: "empty", "hash", "index", "hash_other", or "mixed"[cite: 12].
+#' @param values Vector of non-missing allele identifier strings.
+#' @return Kind string: "empty", "hash", "index", "hash_other", or "mixed".
 #' @export
 detect_value_kind <- function(values) {
   v <- values[!is.na(values)]
@@ -768,11 +761,11 @@ detect_value_kind <- function(values) {
 
 #' Parse External Profile File into Long Format Table
 #'
-#' Auto-detects layout structure (loci as columns/rows) and standardizes profile entries[cite: 12].
+#' Auto-detects layout structure (loci as columns/rows) and standardizes profile entries.
 #'
-#' @param path Target input profile file path[cite: 12].
-#' @param loci Known scheme locus names for alignment[cite: 12].
-#' @return List describing parsed long data frame, value kinds, and locus stats[cite: 12];
+#' @param path Target input profile file path.
+#' @param loci Known scheme locus names for alignment.
+#' @return List describing parsed long data frame, value kinds, and locus stats;
 #'   `duplicate_isolates` names isolates the table lists more than once.
 #' @export
 parse_profile_file <- function(path, loci) {
@@ -841,11 +834,11 @@ parse_profile_file <- function(path, loci) {
 
 #' Generic Table Reader for TSV, CSV, and Excel Formats
 #'
-#' Sniffs table delimiter or loads Excel sheets while preserving character data types[cite: 12].
+#' Sniffs table delimiter or loads Excel sheets while preserving character data types.
 #'
-#' @param path Target table path[cite: 12].
-#' @param sheet Optional sheet identifier for Excel files[cite: 12].
-#' @return Character data frame of target table[cite: 12].
+#' @param path Target table path.
+#' @param sheet Optional sheet identifier for Excel files.
+#' @return Character data frame of target table.
 #' @export
 read_table_any <- function(path, sheet = NULL) {
   ext <- tolower(file_ext(path))
@@ -939,10 +932,10 @@ read_text_lines <- function(path) {
 
 #' Read Input FASTA File into Data Frame
 #'
-#' Parses FASTA file records into a data frame with header and sequence columns[cite: 12].
+#' Parses FASTA file records into a data frame with header and sequence columns.
 #'
-#' @param path Target FASTA file path[cite: 12].
-#' @return Data frame with `header` and `sequence` columns[cite: 12].
+#' @param path Target FASTA file path.
+#' @return Data frame with `header` and `sequence` columns.
 #' @export
 read_fasta <- function(path) {
   lines <- readLines(path, warn = FALSE)
@@ -955,37 +948,20 @@ read_fasta <- function(path) {
     ))
   }
 
-  is_hdr <- startsWith(lines, ">")
-  if (!is_hdr[[1]]) {
+  if (!startsWith(lines[[1]], ">")) {
     stop("Not a FASTA file: it does not begin with '>'.")
   }
-
-  idx <- cumsum(is_hdr)
-  headers <- sub("^>", "", lines[is_hdr])
-  seqs <- vapply(
-    split(lines[!is_hdr], idx[!is_hdr]),
-    function(x) paste(x, collapse = ""),
-    character(1)
-  )
-
-  # A record with a header but no sequence lines is dropped by `split`; realign
-  # by name so headers and sequences cannot drift apart.
-  out <- data.frame(
-    header = headers,
-    sequence = unname(seqs[as.character(seq_along(headers))]),
-    stringsAsFactors = FALSE
-  )
-  out$sequence[is.na(out$sequence)] <- ""
+  out <- fasta_records(lines)
   out[nzchar(out$sequence), , drop = FALSE]
 }
 
 #' Parse FASTA Header Annotations to Gene/Allele Pairs
 #'
-#' Extracts locus and allele identification details from standard FASTA headers[cite: 12].
+#' Extracts locus and allele identification details from standard FASTA headers.
 #'
-#' @param headers Character vector of FASTA line headers[cite: 12].
-#' @param locus_hint Optional locus name override (e.g., from filename)[cite: 12].
-#' @return Data frame containing normalized `gene` and `allele` columns[cite: 12].
+#' @param headers Character vector of FASTA line headers.
+#' @param locus_hint Optional locus name override (e.g., from filename).
+#' @return Data frame containing normalized `gene` and `allele` columns.
 #' @export
 parse_fasta_headers <- function(headers, locus_hint = NULL) {
   h <- sub("\\s.*$", "", headers) # drop anything after the first space

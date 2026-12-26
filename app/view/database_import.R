@@ -91,6 +91,7 @@ box::use(
       read_table_any,
       scheme_loci
     ],
+  app / logic / logging[or_log],
   app / logic / pymlst[existing_strains],
   app / view / file_dialog,
 )
@@ -112,16 +113,6 @@ SOURCE_TYPES <- c(
 # Helper function to render status badges
 .badge <- function(status) {
   span(class = paste0("compat-badge is-", status), status)
-}
-
-# Renders HTML template for reading database waiter screen
-import_waiter_html <- function() {
-  div(
-    class = "db-waiter",
-    spin_flower(),
-    div(class = "db-waiter_text", "Reading database"),
-    div(class = "db-waiter_hint", "Hashing alleles and comparing isolates …")
-  )
 }
 
 # Renders conflict notice for custom variables that cannot be imported
@@ -299,7 +290,7 @@ server <- function(
             reason <<- conditionMessage(e)
             NULL
           },
-          error = function(e) NULL
+          error = or_log("Reading the database to import")
         )
         if (is.null(staged)) {
           showNotification(reason, type = "error", duration = 10)
@@ -474,12 +465,12 @@ server <- function(
       }
       sheets <- tryCatch(
         getSheetNames(p),
-        error = function(e) character(0)
+        error = or_log("Listing the sheets of a workbook", character(0))
       )
       if (!"metadata" %in% sheets) {
         return(NULL)
       }
-      tryCatch(read_table_any(p, sheet = "metadata"), error = function(e) NULL)
+      tryCatch(read_table_any(p, sheet = "metadata"), error = or_log("Reading the metadata sheet"))
     })
 
     # Resolves profile allele links against database
@@ -631,7 +622,7 @@ server <- function(
     output$meta_picker_ui <- renderUI({
       cols <- tryCatch(
         if (typing()) typing_meta_cols() else ext_meta_cols(),
-        error = function(e) character(0)
+        error = or_log("Listing the metadata to import", character(0))
       )
       if (!length(cols)) {
         return(div(class = "dest-label is-empty", "No metadata to import"))
@@ -672,7 +663,7 @@ server <- function(
     })
 
     output$custom_picker_ui <- renderUI({
-      split <- tryCatch(custom_split(), error = function(e) NULL)
+      split <- tryCatch(custom_split(), error = or_log("Listing the variables to import"))
       if (is.null(split) || !length(split$importable)) {
         # A clash is the interesting case: say so rather than reporting nothing
         # to import and leaving the user to wonder where their variable went.
@@ -722,9 +713,9 @@ server <- function(
       }
       present <- tryCatch(
         available_result_tables(staged$path),
-        error = function(e) list(classical = FALSE, amr = FALSE)
+        error = or_log("Listing the results to import", list(classical = FALSE, amr = FALSE))
       )
-      scheme <- tryCatch(scheme_relation(), error = function(e) NULL)
+      scheme <- tryCatch(scheme_relation(), error = or_log("Comparing the MLST schemes"))
       adopt <- isTRUE(scheme$adopt_offer)
       classical_default <- !isFALSE(scheme$classical_default)
       if (!present$classical && !present$amr && !adopt) {
@@ -1125,7 +1116,7 @@ server <- function(
             !typing_blocked() &&
             length(resolved()$isolates) > 0 &&
             nzchar(trimws(input$set_name %||% "")),
-          error = function(e) FALSE
+          error = or_log("Checking the typing results", FALSE)
         )
         if (isTRUE(ok)) {
           enable("stage_btn")
@@ -1137,7 +1128,7 @@ server <- function(
 
       ok <- tryCatch(
         !isTRUE(typing_active()) && !is.null(selected()) && !blocked() && accepted() > 0,
-        error = function(e) FALSE
+        error = or_log("Checking the import", FALSE)
       )
       if (isTRUE(ok)) enable("merge_btn") else disable("merge_btn")
     })
@@ -1202,7 +1193,10 @@ server <- function(
           strong("Typing results added."),
           tags$br(),
           sprintf(
-            "%d isolate(s) added as '%s'. Select the set in Visualization to show them in a Tree or MST.",
+            paste(
+              "%d isolate(s) added as '%s'. Select the set in Visualization",
+              "to show them in a Tree or MST."
+            ),
             length(resolved()$isolates),
             trimws(input$set_name)
           )
@@ -1266,7 +1260,10 @@ server <- function(
       res <- resolutions()
       acc <- res[res$action != "skip", , drop = FALSE]
       adopt <- isTRUE(input$adopt_mlst_scheme) &&
-        isTRUE(tryCatch(scheme_relation()$adopt_offer, error = function(e) FALSE))
+        isTRUE(tryCatch(
+          scheme_relation()$adopt_offer,
+          error = or_log("Comparing the MLST schemes", FALSE)
+        ))
 
       showModal(modalDialog(
         title = "Merge database",
@@ -1346,7 +1343,10 @@ server <- function(
           include_amr = isTRUE(input$include_amr),
           custom_fields = input$custom_fields %||% character(0),
           adopt_mlst_scheme = isTRUE(input$adopt_mlst_scheme) &&
-            isTRUE(tryCatch(scheme_relation()$adopt_offer, error = function(e) FALSE)),
+            isTRUE(tryCatch(
+              scheme_relation()$adopt_offer,
+              error = or_log("Comparing the MLST schemes", FALSE)
+            )),
           backup = TRUE,
           progress = step,
           # `staged$path` can be a temp copy; the label written into
@@ -1462,9 +1462,9 @@ server <- function(
         tags$p(
           class = "dest-label is-empty",
           paste(
-              "A backup of the current database is created first, in the same",
-              "folder. It is not deleted automatically."
-            )
+            "A backup of the current database is created first, in the same",
+            "folder. It is not deleted automatically."
+          )
         ),
         footer = tagList(
           modalButton("Cancel"),
@@ -1497,7 +1497,9 @@ server <- function(
 
       ok <- tryCatch(
         {
-          stopifnot("Not a backup of this database" = input$backup_pick %in% list_backups(db_path()))
+          stopifnot(
+            "Not a backup of this database" = input$backup_pick %in% list_backups(db_path())
+          )
           restore_backup(db_path(), input$backup_pick)
           TRUE
         },

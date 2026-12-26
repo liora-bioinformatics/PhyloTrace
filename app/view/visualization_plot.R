@@ -55,7 +55,6 @@ box::use(
     accordion,
     accordion_panel,
     accordion_panel_open,
-    input_switch,
     as_fill_carrier,
   ],
   shinyWidgets[
@@ -64,13 +63,16 @@ box::use(
     pickerInput,
     updatePickerInput,
     pickerOptions,
-    updateRadioGroupButtons,
     virtualSelectInput,
     updateVirtualSelect,
   ],
   shinyjs[runjs],
   DT[DTOutput, renderDT, datatable, dataTableProxy, selectRows, JS],
   rlang[`%||%`],
+)
+box::use(
+  jsonlite[toJSON],
+  base64enc[base64encode],
 )
 box::use(
   app / logic / date_bins[date_extent, in_date_range],
@@ -93,12 +95,12 @@ box::use(
       export_release_js,
       export_save_button,
       export_size,
-      export_sizes,
       export_widget_px,
       write_data_uri
     ],
   app / logic / analysis_data[record_data],
   app / logic / analysis_store,
+  app / logic / logging[or_log],
   app / logic / ui_hold[hold_on_click, hold_until, release_ui],
   app / logic / viz_fit[PLOT_RES],
   app / logic / viz_layers[default_save_name],
@@ -107,8 +109,6 @@ box::use(
   app / view / visualization_map,
   app / view / visualization_epi,
   app / view / visualization_amr,
-  jsonlite[toJSON],
-  base64enc[base64encode],
 )
 
 # The engines, keyed by the plot-type values the creator form offers.
@@ -1624,7 +1624,7 @@ server <- function(
       size <- export_size(input$export_size) %||% export_size("double")
       quality <- input$export_quality
       width_cm <- if (export_fixed_size) {
-        tryCatch(exporter$width_cm(), error = function(e) size$width_cm)
+        tryCatch(exporter$width_cm(), error = or_log("Reading the plot's width", size$width_cm))
       } else {
         size$width_cm
       }
@@ -1706,7 +1706,7 @@ server <- function(
       aspect <- if (is.null(exporter$aspect)) {
         0.62
       } else {
-        tryCatch(exporter$aspect(), error = function(e) 0.62)
+        tryCatch(exporter$aspect(), error = or_log("Reading the plot's proportions", 0.62))
       }
       opts <- export_opts()
       hint <- export_hint(
@@ -1720,7 +1720,7 @@ server <- function(
       # know — the tree reports when the figure's smallest type would print
       # below what a journal accepts.
       note <- if (is.function(exporter$note)) {
-        tryCatch(exporter$note(opts$width_cm), error = function(e) NULL)
+        tryCatch(exporter$note(opts$width_cm), error = or_log("Checking the plot's print size"))
       }
       tagList(
         span(hint),
@@ -1989,7 +1989,7 @@ server <- function(
     default_name <- reactive({
       default_save_name(
         plot_type,
-        tryCatch(eng$snapshot(), error = function(e) list())
+        tryCatch(eng$snapshot(), error = or_log("Reading the plot's settings", list()))
       )
     })
 
@@ -2172,7 +2172,7 @@ server <- function(
         db_events$bump(db_rev, "analyses")
         group <- tryCatch(
           analysis_store$get_analysis(db_path(), p$analysis_id)$name,
-          error = function(e) NULL
+          error = or_log("Reading the Analysis name")
         )
         showNotification(
           .save_message(p$name, group, overwrite = !is.null(p$plot_id)),
@@ -2288,7 +2288,7 @@ server <- function(
         na_handling = input$na_handling,
         imported_sets = input$imported_sets,
         algo = input$algo,
-        engine = tryCatch(eng$snapshot(), error = function(e) list())
+        engine = tryCatch(eng$snapshot(), error = or_log("Reading the plot's settings", list()))
       )
       inputs_json <- toJSON(
         snap,
@@ -2324,7 +2324,7 @@ server <- function(
               write(f)
               if (file.exists(f)) base64encode(f) else NA_character_
             },
-            error = function(e) NA_character_
+            error = or_log("Drawing the plot's preview", NA_character_)
           )
         }
         finalize_save(

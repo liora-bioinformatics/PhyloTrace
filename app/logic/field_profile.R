@@ -6,7 +6,6 @@
 
 box::use(
   rlang[`%||%`],
-  stats[setNames],
 )
 
 box::use(

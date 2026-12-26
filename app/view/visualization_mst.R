@@ -37,7 +37,6 @@ box::use(
   igraph[V, vcount],
   shiny,
   shinyWidgets[pickerInput, updatePickerInput, updateVirtualSelect],
-  stats[setNames],
   visNetwork[
     renderVisNetwork,
     visNetworkOutput,
@@ -85,6 +84,7 @@ box::use(
       mst_threshold_default,
       save_mst_html,
     ],
+  app / logic / logging[or_log],
   app / logic / phylo[distance_summary, mst_from_distance],
   app / logic / viz_export[FIGURE_PX, THUMB_PX],
   app /
@@ -855,7 +855,7 @@ server <- function(
       }
       overview <- tryCatch(
         load_db_scheme_overview(path),
-        error = function(e) NULL
+        error = or_log("Reading the cgMLST scheme")
       )
       if (is.null(overview) || !nrow(overview)) {
         return(NULL)

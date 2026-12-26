@@ -42,7 +42,7 @@ box::use(
   app / logic / db_staging[staged_isolate_names],
   app / logic / db_sources[SOURCE_COL, db_uuid, register_source],
   app / logic / genome_hash[GENOME_HASHES_DDL],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
   app / logic / mlst_scheme[write_mlst_scheme],
   app / logic / provenance[PROVENANCE_DDL],
   app / logic / pymlst[CLASSICAL_MLST_DDL, hash_database],
@@ -69,7 +69,8 @@ CUSTOM_TABLES <- c("phylotrace_custom_fields", "phylotrace_custom_values")
 
 # Temporary indexes applied during import processing and removed prior to finalize.
 .TRANSIENT_INDEXES <- c(
-  pt_import_ix_sequences_id = "CREATE INDEX IF NOT EXISTS pt_import_ix_sequences_id ON sequences(id)",
+  pt_import_ix_sequences_id =
+    "CREATE INDEX IF NOT EXISTS pt_import_ix_sequences_id ON sequences(id)",
   pt_import_ix_hashes_id = "CREATE INDEX IF NOT EXISTS pt_import_ix_hashes_id ON hashes(id)"
 )
 
@@ -109,7 +110,7 @@ CUSTOM_TABLES <- c("phylotrace_custom_fields", "phylotrace_custom_values")
 #' @export
 prepare_source <- function(path) {
   con <- connect_ro(path)
-  complete <- tryCatch(.hashes_complete(con), error = function(e) FALSE)
+  complete <- tryCatch(.hashes_complete(con), error = or_log("Checking the allele hashes", FALSE))
   DBI$dbDisconnect(con)
 
   if (complete) {
@@ -183,7 +184,8 @@ isolate_profile_hashes <- function(db_path) {
 #'
 #' @param local_path Character path to local SQLite database file.
 #' @param ext_path Character path to external SQLite database file.
-#' @return A data frame containing isolate identifiers and collision classifications (`new`, `identical_duplicate`, `name_clash`).
+#' @return A data frame containing isolate identifiers and collision
+#'   classifications (`new`, `identical_duplicate`, `name_clash`).
 #' @export
 classify_isolate_collisions <- function(local_path, ext_path) {
   local <- isolate_profile_hashes(local_path)
@@ -226,7 +228,8 @@ classify_isolate_collisions <- function(local_path, ext_path) {
 
 #' Generate Default Resolution Mapping
 #'
-#' Creates an initial import resolution table, selecting novel isolates for import and skipping duplicates or clashes by default.
+#' Creates an initial import resolution table, selecting novel isolates for
+#' import and skipping duplicates or clashes by default.
 #'
 #' @param classification Data frame output from `classify_isolate_collisions()`.
 #' @return Data frame detailing planned resolution actions (`add`, `skip`).
@@ -614,7 +617,8 @@ import_preview <- function(
 
 #' Inspect Custom Field Import Eligibility
 #'
-#' Identifies external custom metadata fields compatible with the local schema and highlights datatype conflicts.
+#' Identifies external custom metadata fields compatible with the local schema
+#' and highlights datatype conflicts.
 #'
 #' @param local_path Character path to local SQLite database.
 #' @param ext_path Character path to external SQLite database.
@@ -848,7 +852,8 @@ list_backups <- function(db_path) {
 
 #' Restore Database Backup
 #'
-#' Replaces the active database file atomically with a designated backup file, capturing a safety backup prior to swap.
+#' Replaces the active database file atomically with a designated backup file,
+#' capturing a safety backup prior to swap.
 #'
 #' @param db_path Character path to active database file.
 #' @param backup_path Character path to source backup file.

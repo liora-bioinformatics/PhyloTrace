@@ -26,6 +26,9 @@
 # Pure: no shiny, no database, no ggplot.
 
 box::use(
+  rlang[`%||%`],
+)
+box::use(
   app / logic / date_bins[
     binned_levels,
     DATE_TYPES,
@@ -33,7 +36,6 @@ box::use(
     mapped_granularity
   ],
   app / logic / field_profile[MAX_QUAL_LEVELS, MAX_SHAPE_LEVELS],
-  rlang[`%||%`],
 )
 
 #' Most tips a tree can draw before the per-tip channels stop being readable.

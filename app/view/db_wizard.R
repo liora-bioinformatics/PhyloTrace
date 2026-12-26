@@ -1667,6 +1667,7 @@ server <- function(id) {
     shiny$observeEvent(input$cancel_build, {
       shiny$req(!is.null(state$build))
       state$build$cancelled <- TRUE
+      # expected: the process may have ended by itself
       tryCatch(state$build$build$proc$kill_tree(), error = function(e) NULL)
     })
 

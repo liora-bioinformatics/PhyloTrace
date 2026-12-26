@@ -87,6 +87,8 @@ test_that("only sequences missing from the hashes table are hashed and appended"
   # Exactly one row added: the new id, hashed correctly.
   expect_setequal(after$id, c(before$id, new_id))
   expect_identical(after$hash[match(new_id, after$id)], sha_hex(new_seq))
+  # A table from an earlier version got its key.
+  expect_identical(q1(db, "SELECT pk FROM pragma_table_info('hashes') WHERE name = 'id'"), 1L)
   # Pre-existing hashes are preserved verbatim.
   expect_identical(
     after$hash[match(before$id, after$id)],

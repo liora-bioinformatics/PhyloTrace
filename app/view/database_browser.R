@@ -11,7 +11,6 @@ box::use(
     isolate,
     div,
     h5,
-    h2,
     reactiveValues,
     showNotification,
     actionButton,
@@ -30,13 +29,12 @@ box::use(
   shinyjs[disabled, disable, enable, addClass, removeClass],
   shinyWidgets[radioGroupButtons, virtualSelectInput],
   stats[setNames],
-  waiter[Waiter, spin_flower, useWaiter, autoWaiter],
+  waiter[Waiter, spin_flower, autoWaiter],
   htmltools[tags],
   DT[
     DTOutput,
     renderDT,
     datatable,
-    editData,
     dataTableProxy,
     selectColumns,
     selectRows
@@ -1111,6 +1109,7 @@ server <- function(
       if (has_amr || has_new || has_imported) {
         parts <- character(0)
         if (has_amr) {
+          # nolint start: line_length_linter.
           parts <- c(
             parts,
             paste0(
@@ -1118,9 +1117,10 @@ server <- function(
               '<span class="amr-call amr-call-match" title="Match — reported without abritamr&#39;s * flag: an exact allele, or a gene outside an AMRFinderPlus gene family (point mutations are never flagged)">&#10003;</span> match&ensp;',
               '<span class="amr-call amr-call-inexact" title="Inexact — flagged * by abritamr: a gene-family hit with no exact allele match, named after its closest reference allele">&#10003;*</span> inexact&ensp;',
               '<span class="amr-call amr-call-partial" title="Partial — one of abritamr&#39;s partial matches: cut at a contig end, interrupted (e.g. an internal stop codon) or a bare HMM motif; the gene may be truncated or non-functional">~</span> partial',
-              '</span>'
+              "</span>"
             )
           )
+          # nolint end
         }
         # Two separate entries rather than one "added this session": the two
         # tints mean different things (typed here vs merged in from a peer), and
@@ -1139,7 +1139,7 @@ server <- function(
                 paste0(length(new_isolates), " isolates")
               },
               " typed this session",
-              '</span>'
+              "</span>"
             )
           )
         }
@@ -1160,14 +1160,14 @@ server <- function(
                 paste0(length(imported_isolates), " isolates")
               },
               " imported this session",
-              '</span>'
+              "</span>"
             )
           )
         }
         legend_html <- paste0(
           '<span class="dt-legend-group">',
           paste(parts, collapse = ""),
-          '</span>'
+          "</span>"
         )
       }
 
@@ -1181,6 +1181,7 @@ server <- function(
         list(className = "col-readonly", targets = readonly_idx)
       )
       if (length(gene_idx)) {
+        # nolint start: line_length_linter.
         column_defs <- c(
           column_defs,
           list(list(
@@ -1203,6 +1204,7 @@ server <- function(
             )
           ))
         )
+        # nolint end
       }
       # Give every date column a wider floor than the rest (see col-date in
       # main.scss): a native date input is wider than the 6rem general floor, so
@@ -1296,7 +1298,10 @@ server <- function(
                   if (!selOn()) return;
                   // Never swallow a click meant for the filter row's inputs.
                   if (e.target.closest('input, select, textarea, label')) return;
-                  var th = e.target.closest('.dataTables_scrollHead thead th.dt-hdr-leaf, .dataTables_scrollHead thead th.dt-hdr-ungrouped');
+                  var th = e.target.closest(
+                    '.dataTables_scrollHead thead th.dt-hdr-leaf, ' +
+                    '.dataTables_scrollHead thead th.dt-hdr-ungrouped'
+                  );
                   if (!th) return;
                   e.stopPropagation();
                   e.preventDefault();
@@ -1418,14 +1423,7 @@ server <- function(
           )),
           initComplete = DT::JS(sprintf(
             "function(settings) {
-              var api = this.api();
-              var tableNode = api.table().node();
-
-              // The rows are drawn: lift the loading overlay (table_ui).
-              $(tableNode).closest('.db-page_body').find('.loci-table-loading').remove();
-
-              // Only the rows in view are drawn (app/js/dt-grid-window.js).
-              App.attachGridWindow(api);
+              %s
 
               // The scroll position, kept per grid so that a re-render of the
               // same data (an AMR group's genes joining it) puts the user
@@ -1447,34 +1445,6 @@ server <- function(
               }
 
               %s
-
-              // A native date input only accepts YYYY-MM-DD, so a stored value
-              // in any other shape (legacy rows, an import) lands in the editor
-              // blank — and blurring that blank would commit it, wiping the
-              // date. Recover it from the cell's own data, which DT has not
-              // touched yet, and offer it in the form the input can hold.
-              $(tableNode).on('focusin', 'input[type=date]', function() {
-                // Native date inputs have no format option; the displayed
-                // component order/separator follows the browser locale of the
-                // element's `lang`. ja renders yyyy/mm/dd, matching the rest
-                // of the app's date display.
-                this.setAttribute('lang', 'ja');
-                if (this.value) return;
-                var td = $(this).closest('td');
-                if (!td.length) return;
-                var raw = api.cell(td[0]).data();
-                raw = (raw === null || raw === undefined) ? '' : String(raw).trim();
-                if (!raw) return;
-                // A date known only to the month or year has no native-input
-                // form; edit it as text rather than invent a day for it.
-                if (/^\\d{4}(-\\d{1,2})?$/.test(raw)) {
-                  this.type = 'text';
-                  this.value = raw;
-                  return;
-                }
-                var d = new Date(raw);
-                if (!isNaN(d.getTime())) this.value = d.toISOString().split('T')[0];
-              });
 
               // Re-measure once the picker has finished changing columns.
               //
@@ -1511,6 +1481,7 @@ server <- function(
                 .children('.dataTables_info')
                 .addClass('session-legend-row');
             }",
+            sheet_grid$GRID_INIT_JS,
             jsonlite::toJSON(ns("metadata_table"), auto_unbox = TRUE),
             if (fresh_read) "false" else "true",
             selection_js

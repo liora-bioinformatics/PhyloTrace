@@ -25,7 +25,7 @@ box::use(
     logic /
     field_labels[AMR_COL_PREFIX, CUSTOM_COL_PREFIX, field_labels_for, MLST_COL_PREFIX],
   app / logic / geo[coerce_coordinates, coerce_country],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
 )
 
 #' Mapping of Allowed Custom Variable Types
@@ -167,7 +167,7 @@ field_levels <- function(levels_json) {
   out <- tryCatch(
     # Not fromJSON(), which opens text that is no JSON as a URL or file.
     as.character(parse_json(levels_json, simplifyVector = TRUE)),
-    error = function(e) character(0)
+    error = or_log("Reading a variable's categories", character(0))
   )
   out[!is.na(out) & nzchar(out)]
 }
@@ -760,7 +760,8 @@ append_custom <- function(meta, db_path, fields = NULL) {
 
 #' Save Custom Field Isolate Values
 #'
-#' Writes a batch of edited custom field values back to long database storage within a single transaction.
+#' Writes a batch of edited custom field values back to long database storage
+#' within a single transaction.
 #' Clears rows with NA or empty string values.
 #'
 #' @param db_path Character path to the SQLite database file.

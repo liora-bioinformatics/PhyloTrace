@@ -15,6 +15,7 @@ box::use(
 box::use(
   app / logic / db_compat[check_db_loadable, describe_db],
   app / logic / functions[render_info],
+  app / logic / logging[or_log],
   app / logic / paths[app_local_share_path],
   app / logic / species[GENERIC_IMAGE, image_credit, species_image],
   app / logic / urls[WEBSITE],
@@ -421,7 +422,7 @@ server <- function(
         state_file <- file.path(app_local_share_path, "state.json")
         disk_stat <- tryCatch(
           if (file.exists(state_file)) fromJSON(state_file) else NULL,
-          error = function(e) NULL
+          error = or_log("Reading state.json")
         )
         if (
           !is.null(disk_stat) &&

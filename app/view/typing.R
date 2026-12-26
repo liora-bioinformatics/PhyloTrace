@@ -78,9 +78,9 @@ box::use(
     logic /
     database_functions[load_db_scheme_overview, sync_metadata_table],
   app / logic / functions[render_info],
-  app / logic / logging[typing_log_file, log_event],
+  app / logic / logging[typing_log_file, log_event, or_log],
   app / logic / provenance[overview_value, scheme_provenance, store_provenance],
-  app / logic / ui_hold[hold_on_click, hold_ui, release_ui],
+  app / logic / ui_hold[hold_on_click, release_ui],
   app /
     logic /
     mlst_scheme[
@@ -100,8 +100,10 @@ box::use(
       conda_env,
       db_species,
       existing_strains,
+      new_log_reader,
       parse_tool_meta,
       parse_typing_log,
+      read_new_lines,
       scheme_size,
       start_typing,
       store_clamlst_results,
@@ -1143,6 +1145,7 @@ server <- function(
       persisted$missing <- character(0)
       # parse_typing_log()'s memo of the log sections already classified.
       persisted$parsed <- new.env(parent = emptyenv())
+      persisted$log <- new_log_reader()
     }
     reset_persisted()
 
@@ -1228,7 +1231,7 @@ server <- function(
       if (length(unconfirmed)) {
         found <- tryCatch(
           strains_with_calls(db_path(), unconfirmed),
-          error = function(e) NULL
+          error = or_log("Confirming stored allele calls")
         )
         if (!is.null(found)) {
           persisted$calls <- union(persisted$calls, found)
@@ -1294,7 +1297,7 @@ server <- function(
               pymlst_version = pymlst_version,
               refs = refs
             ),
-            error = function(e) FALSE
+            error = or_log("Storing classical MLST results", FALSE)
           )
           record("cla", results$strain[i], stored)
           touched <- union(touched, results$strain[i])
@@ -1333,7 +1336,7 @@ server <- function(
               point_mutations = !is.na(organism),
               identity = NA_real_
             ),
-            error = function(e) FALSE
+            error = or_log("Storing AMR results", FALSE)
           )
           record("amr", strain, stored)
           touched <- union(touched, strain)
@@ -1362,7 +1365,7 @@ server <- function(
         } else {
           tryCatch(
             store_genome_hash(db_path(), strain, file, digest = cached),
-            error = function(e) FALSE
+            error = or_log("Storing the genome hash", FALSE)
           )
         }
         record("hash", strain, stored)
@@ -1488,7 +1491,7 @@ server <- function(
                 )
               )
             ),
-            error = function(e) FALSE
+            error = or_log("Storing the typing provenance", FALSE)
           )
           if (isTRUE(stored)) {
             persisted$done$prov <- union(persisted$done$prov, strain)
@@ -1514,6 +1517,7 @@ server <- function(
       stop_genome_check(chk$job)
       if (!is.null(live_proc) && live_proc$is_alive()) {
         log_typing("Session ended: killing orphaned typing process")
+        # expected: the process may have ended by itself
         tryCatch(live_proc$kill_tree(), error = function(e) NULL)
       }
       cleanup_cla_db(live_cla_db)
@@ -1527,6 +1531,7 @@ server <- function(
         if (!is.null(Typing$proc) && Typing$proc$is_alive()) {
           log_typing("Killing live process on reset")
           Typing$terminated <- TRUE
+          # expected: the process may have ended by itself
           tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
         }
         stop_genome_check(chk$job)
@@ -1892,7 +1897,7 @@ server <- function(
         "cgMLST",
         tags$dt("Scheme"),
         {
-          overview <- tryCatch(cg_overview(), error = function(e) NULL)
+          overview <- tryCatch(cg_overview(), error = or_log("Reading the cgMLST scheme"))
           total <- scheme_total()
           detail_lines(
             "Name" = cg_label(overview),
@@ -1935,7 +1940,7 @@ server <- function(
         "Classical MLST",
         tags$dt("Scheme"),
         {
-          info <- tryCatch(cla_scheme_stored(), error = function(e) NULL)
+          info <- tryCatch(cla_scheme_stored(), error = or_log("Reading the MLST scheme"))
           if (is.null(info)) {
             tags$dd("None stored in this database yet.")
           } else {
@@ -1989,9 +1994,10 @@ server <- function(
         "AMR screening",
         tags$dt("Reference database"),
         {
-          organism <- tryCatch(amr_organism(), error = function(e) {
-            NA_character_
-          })
+          organism <- tryCatch(
+            amr_organism(),
+            error = or_log("Reading the AMR organism", NA_character_)
+          )
           versions <- last_amr_versions(db_path())
           detail_lines(
             "Database" = "NCBI AMRFinderPlus (via abritamr)",
@@ -3486,6 +3492,7 @@ server <- function(
       req(identical(Typing$status, "running"), !is.null(Typing$proc))
       log_typing("Terminate requested: killing typing process")
       Typing$terminated <- TRUE
+      # expected: the process may have ended by itself
       tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
     })
 
@@ -3509,10 +3516,10 @@ server <- function(
       proc <- Typing$proc
       alive <- !is.null(proc) && proc$is_alive()
 
-      lines <- if (!is.null(Typing$log_file) && file.exists(Typing$log_file)) {
-        readLines(Typing$log_file, warn = FALSE)
-      } else {
+      lines <- if (is.null(Typing$log_file)) {
         character(0)
+      } else {
+        read_new_lines(persisted$log, Typing$log_file)
       }
 
       log_text(paste(
@@ -3760,7 +3767,8 @@ server <- function(
         # The killed screen produced nothing, so drop its marker rather than let
         # the AMR column keep advertising work in progress.
         results$amr_status[screening] <- NA_character_
-        results$detail[frozen & results$cg_done] <- "Run terminated before classical MLST / AMR finished."
+        results$detail[frozen & results$cg_done] <-
+          "Run terminated before classical MLST / AMR finished."
         results$detail[frozen & !results$cg_done] <- "Run terminated."
         Typing$results <- results
       }
