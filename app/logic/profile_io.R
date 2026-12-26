@@ -832,6 +832,79 @@ parse_profile_file <- function(path, loci) {
   )
 }
 
+#' Decode XML Character References in Workbook Text
+#'
+#' A spreadsheet may store a non-ASCII character as an XML character reference
+#' (`&#252;` for `ü`). Excel shows the character, but openxlsx hands the
+#' reference back verbatim, so `Zürich` would be stored as `Z&#252;rich` and
+#' then shown, filtered, exported and geocoded that way (PB-102). Decoded here,
+#' where a workbook is read, rather than where a value is displayed.
+#'
+#' Only the references XML itself defines: decimal, hexadecimal and the five
+#' named entities. Anything else is left exactly as it stands, so a value that
+#' genuinely reads "&#252;" in the file survives a round trip through the few
+#' writers that produce it.
+#'
+#' @param x Character vector.
+#' @return Character vector of the same length.
+#' @export
+decode_xml_refs <- function(x) {
+  x <- as.character(x)
+  hit <- !is.na(x) & grepl("&(#[0-9]+|#[xX][0-9a-fA-F]+|lt|gt|amp|quot|apos);", x)
+  if (!any(hit)) {
+    return(x)
+  }
+  named <- c(lt = "<", gt = ">", amp = "&", quot = "\"", apos = "'")
+  one <- function(ref) {
+    body <- substr(ref, 2L, nchar(ref) - 1L)
+    if (startsWith(body, "#")) {
+      code <- if (grepl("^#[xX]", body)) {
+        strtoi(substring(body, 3L), 16L)
+      } else {
+        suppressWarnings(as.integer(substring(body, 2L)))
+      }
+      # Not a character anyone can type: leave the reference as it was.
+      # intToUtf8() answers NA for a surrogate or a value past U+10FFFF, and
+      # an NA replacement would abort the whole import, so it is checked too.
+      if (is.na(code) || code < 1L) {
+        return(ref)
+      }
+      decoded <- intToUtf8(code)
+      return(if (is.na(decoded)) ref else decoded)
+    }
+    named[[body]]
+  }
+  out <- x
+  refs <- regmatches(
+    x[hit],
+    gregexpr("&(#[0-9]+|#[xX][0-9a-fA-F]+|lt|gt|amp|quot|apos);", x[hit])
+  )
+  regmatches(out[hit], gregexpr("&(#[0-9]+|#[xX][0-9a-fA-F]+|lt|gt|amp|quot|apos);", out[hit])) <-
+    lapply(refs, function(r) vapply(r, one, character(1), USE.NAMES = FALSE))
+  out
+}
+
+#' Pick the Delimiter of a Delimited File
+#'
+#' The one that splits the header line into the most fields, out of tab,
+#' semicolon and comma. A European Excel export is separated by `;`, which a
+#' tab/comma-only guess read as a single column (PB-116 L5).
+#'
+#' @param first The file's header line.
+#' @return The delimiter, as a one-character string.
+#' @export
+sniff_sep <- function(first) {
+  if (!length(first)) {
+    stop("The file is empty.")
+  }
+  counts <- vapply(
+    c("\t", ";", ","),
+    function(s) lengths(regmatches(first, gregexpr(s, first, fixed = TRUE))),
+    integer(1)
+  )
+  if (all(counts == 0L)) "\t" else names(counts)[which.max(counts)]
+}
+
 #' Generic Table Reader for TSV, CSV, and Excel Formats
 #'
 #' Sniffs table delimiter or loads Excel sheets while preserving character data types.
@@ -860,25 +933,16 @@ read_table_any <- function(path, sheet = NULL) {
       colNames = TRUE,
       check.names = FALSE
     )
-    df[] <- lapply(df, as.character)
+    names(df) <- decode_xml_refs(names(df))
+    df[] <- lapply(df, function(col) decode_xml_refs(as.character(col)))
     return(df)
   }
 
   lines <- read_text_lines(path)
-  first <- lines[1]
-  sep <- if (
-    length(first) &&
-      lengths(regmatches(first, gregexpr("\t", first))) >=
-        lengths(regmatches(first, gregexpr(",", first)))
-  ) {
-    "\t"
-  } else {
-    ","
-  }
 
   df <- read.table(
     text = lines,
-    sep = sep,
+    sep = sniff_sep(lines[1]),
     header = TRUE,
     quote = "\"",
     comment.char = "",

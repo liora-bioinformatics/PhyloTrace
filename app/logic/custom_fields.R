@@ -16,6 +16,7 @@ box::use(
   ],
   jsonlite[parse_json, toJSON],
   rlang[`%||%`],
+  stats[setNames],
 )
 
 box::use(
@@ -403,6 +404,53 @@ create_custom_field <- function(
   .last_id(con)
 }
 
+#' Stored Values a New Set of Allowed Values Would Invalidate
+#'
+#' Taking a level away from a category variable used to leave every isolate
+#' carrying it with a value the variable no longer allows; editing such a cell
+#' then only offered "Allowed values: ..." (PB-116). Counted before the update
+#' so the user can be asked.
+#'
+#' @param db_path Character path to the SQLite database file.
+#' @param id Integer identifier of the field.
+#' @param levels Character vector of the allowed values after the edit.
+#' @return Named integer vector: how many isolates hold each value that would
+#'   no longer be allowed, empty when none would.
+#' @export
+values_losing_levels <- function(db_path, id, levels) {
+  empty <- integer(0)
+  if (!.usable(db_path) || is.null(levels)) {
+    return(empty)
+  }
+  fields <- list_custom_fields(db_path)
+  current <- fields[fields$id == id, , drop = FALSE]
+  if (!nrow(current) || !identical(current$type[[1]], "category")) {
+    return(empty)
+  }
+
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
+  if (!"phylotrace_custom_values" %in% dbListTables(con)) {
+    return(empty)
+  }
+  held <- dbGetQuery(
+    con,
+    "SELECT value, COUNT(*) AS n FROM phylotrace_custom_values
+      WHERE field_id = ? AND value IS NOT NULL AND value != ''
+      GROUP BY value",
+    params = list(as.integer(id))
+  )
+  if (!nrow(held)) {
+    return(empty)
+  }
+  allowed <- trimws(as.character(levels))
+  lost <- !held$value %in% allowed
+  if (!any(lost)) {
+    return(empty)
+  }
+  setNames(as.integer(held$n[lost]), held$value[lost])
+}
+
 #' Update Custom Variable Metadata
 #'
 #' Modifies the display name, description, or categorical options of an existing custom field.
@@ -593,12 +641,24 @@ coerce_custom_value <- function(value, type, levels = NULL) {
       if (!grepl("^[+-]?[0-9]+$", v)) {
         bad("Whole numbers only, e.g. 42.")
       } else {
-        ok(as.character(as.integer(v)))
+        # as.integer() overflows to NA above 2,147,483,647, which used to be
+        # returned as a valid value and erased whatever the cell held (PB-109).
+        num <- suppressWarnings(as.integer(v))
+        if (is.na(num)) {
+          bad("Whole numbers must be between -2147483647 and 2147483647.")
+        } else {
+          ok(as.character(num))
+        }
       }
     },
     numeric = {
       num <- suppressWarnings(as.numeric(v))
-      if (is.na(num)) {
+      # as.numeric() also accepts "Inf", "NaN" and hexadecimal ("0x1F" -> 31),
+      # none of which is a measurement anyone typed (PB-109).
+      if (!grepl("^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$", v)) {
+        num <- NA_real_
+      }
+      if (is.na(num) || !is.finite(num)) {
         bad("Numbers only, e.g. 12.5.")
       } else {
         # 15 significant digits: format()'s default of 7 would round away

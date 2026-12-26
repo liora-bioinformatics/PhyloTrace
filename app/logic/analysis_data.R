@@ -259,6 +259,30 @@ describe_changes <- function(changes) {
   )
 }
 
+#' The Isolate Set a Saved Plot Was Narrowed To
+#'
+#' The restriction the plot itself carries, as "Choose isolates" set it, rather
+#' than the isolates that restriction resolved to. `NULL` means the plot was
+#' drawn from whatever its Analysis stands for, so new isolates belong in it.
+#'
+#' @param plot A plot from `analysis_store$get_plot()`.
+#' @return Character vector, or `NULL`.
+#' @export
+plot_selection <- function(plot) {
+  json <- plot$inputs_json
+  if (!is.character(json) || length(json) != 1 || is.na(json)) {
+    return(NULL)
+  }
+  snap <- tryCatch(
+    parse_json(json, simplifyVector = TRUE),
+    error = or_log("Reading a plot's settings")
+  )
+  if (!is.list(snap) || is.null(snap$selection)) {
+    return(NULL)
+  }
+  as.character(unlist(snap$selection, use.names = FALSE))
+}
+
 #' The Isolates a Saved Plot Shows
 #'
 #' @param plot A plot from `analysis_store$get_plot()`.
@@ -291,13 +315,31 @@ plot_isolates <- function(plot) {
 #' @param current Character vector of the isolates its Analysis stands for now.
 #' @param state Function returning the result of [read_state()], or `NULL`. Only
 #'   called for a plot that has a data record.
+#' @param fixed_selection `TRUE` when the Analysis fixes which isolates its
+#'   plots are about. Without one it stands for the whole database, and a plot
+#'   the user narrowed by hand with "Choose isolates" is then compared with its
+#'   own stored selection instead: it was never about the isolates it leaves
+#'   out, so counting them as "added" marked it out of date the moment it was
+#'   saved (PB-122). A plot of all isolates is unaffected, so newly typed
+#'   isolates still count as added.
 #' @return Character vector, one phrase per kind of change; empty when the plot
 #'   is up to date, or nothing is known about its data.
 #' @export
-plot_changes <- function(plot, current, state = function() NULL) {
+plot_changes <- function(
+  plot,
+  current,
+  state = function() NULL,
+  fixed_selection = FALSE
+) {
   shown <- plot_isolates(plot)
   if (is.null(shown) || is.null(current)) {
     return(character(0))
+  }
+  # Narrowed to what the plot showed, not to the stored restriction itself:
+  # the two can disagree (a restriction that resolved to more than it names),
+  # and only the isolates the plot actually drew can go missing from it.
+  if (!isTRUE(fixed_selection) && !is.null(plot_selection(plot))) {
+    current <- intersect(current, shown)
   }
   rec <- parse_record(plot$data_json)
   changes <- if (!is.null(rec)) data_changes(rec, state())

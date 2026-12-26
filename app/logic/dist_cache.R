@@ -128,7 +128,11 @@ new_dist_cache <- function(
 
 # Helper: Restrict a labelled distance matrix to `isolates`, keeping the matrix's
 # own row order - the order a fresh computation over that subset would produce,
-# so a cached and an uncached tree are built from identical input.
+# so a cached and an uncached tree are built from identical input. The count of
+# loci behind each distance (`shared_loci`, see phylo::compute_dist_matrix) is
+# cut to the same isolates: subsetting a matrix drops its attributes, and a
+# reader that lost them falls back to reading a distance of 0 as "identical",
+# which is what PB-105 was about.
 .slice <- function(dist, isolates) {
   keep <- rownames(dist) %in% isolates
   if (!any(keep)) {
@@ -137,5 +141,12 @@ new_dist_cache <- function(
   if (all(keep)) {
     return(dist)
   }
-  dist[keep, keep, drop = FALSE]
+  out <- dist[keep, keep, drop = FALSE]
+  for (name in c("shared_loci", "identical_profile")) {
+    carried <- attr(dist, name)
+    if (!is.null(carried)) {
+      attr(out, name) <- carried[keep, keep, drop = FALSE]
+    }
+  }
+  out
 }

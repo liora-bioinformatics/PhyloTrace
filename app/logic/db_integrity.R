@@ -190,10 +190,47 @@ orphans_of <- function(sets) {
   sort(setdiff(unique(unlist(others)), sets$mlst))
 }
 
+# Copies a table in one scan, reporting whether the scan ran out of readable
+# rows before the end. The only way to copy a WITHOUT ROWID table, which has no
+# rowid to page by.
+scan_copy <- function(src, dst, table) {
+  res <- tryCatch(
+    dbSendQuery(src, sprintf("SELECT * FROM %s", quote_ident(table))),
+    # expected: a damaged table the scan cannot even start on
+    error = function(e) NULL
+  )
+  if (is.null(res)) {
+    return(list(lost = NA, partial = TRUE))
+  }
+  # expected: clearing a result the damage already ended
+  on.exit(tryCatch(dbClearResult(res), error = function(e) NULL))
+  stopped <- FALSE
+  repeat {
+    chunk <- tryCatch(
+      dbFetch(res, n = 10000),
+      # expected: the scan ends where the damage begins
+      error = function(e) {
+        stopped <<- TRUE
+        NULL
+      }
+    )
+    if (is.null(chunk) || !nrow(chunk)) break
+    dbAppendTable(dst, table, chunk)
+  }
+  if (stopped) list(lost = NA, partial = TRUE) else list(lost = 0, partial = FALSE)
+}
+
 # Copies every row of `table` that reads cleanly, by rowid range. A range that
 # fails is halved until the unreadable rows are isolated, so one bad page costs
 # its own rows rather than everything after it.
-copy_rows <- function(src, dst, table, indexes = character(0)) {
+#
+# `without_rowid` tables (the two classical MLST scheme tables) have no rowid to
+# page by, so paging reported every one of them as partly lost even when every
+# row had been copied (PB-113). They are scanned in one go instead.
+copy_rows <- function(src, dst, table, indexes = character(0), without_rowid = FALSE) {
+  if (isTRUE(without_rowid)) {
+    return(scan_copy(src, dst, table))
+  }
   from <- quote_ident(table)
   q <- sprintf("SELECT * FROM %s WHERE rowid BETWEEN ? AND ?", from)
   q_one <- sprintf("SELECT * FROM %s WHERE rowid = ?", from)
@@ -286,7 +323,11 @@ rebuild <- function(src, dst_path, master) {
   dbExecute(dst, "BEGIN")
   lost <- list()
   for (t in tables) {
-    r <- copy_rows(src, dst, t, user$name[user$type == "index" & user$tbl_name == t])
+    r <- copy_rows(
+      src, dst, t,
+      user$name[user$type == "index" & user$tbl_name == t],
+      without_rowid = grepl("without\\s+rowid", user$sql[user$name == t][1], ignore.case = TRUE)
+    )
     if (isTRUE(r$partial)) lost[[t]] <- r$lost
   }
   if ("sqlite_sequence" %in% master$name) {
@@ -294,10 +335,17 @@ rebuild <- function(src, dst_path, master) {
       dbGetQuery(src, "SELECT name, seq FROM sqlite_sequence"),
       error = or_log("Repair: reading the row counters")
     )
-    if (!is.null(seq) && nrow(seq)) dbAppendTable(dst, "sqlite_sequence", seq)
+    if (!is.null(seq) && nrow(seq)) {
+      # SQLite writes this table itself as the AUTOINCREMENT tables are filled,
+      # so appending the originals on top of that doubled every row (PB-113).
+      dbExecute(dst, "DELETE FROM sqlite_sequence")
+      dbAppendTable(dst, "sqlite_sequence", seq)
+    }
   }
   dbExecute(dst, "COMMIT")
-  # Indexes only: a trigger or view is never the app's own.
+  # Indexes only. The app's own triggers (app/logic/pymlst.R keeps the allele
+  # hashes in step with one) are restored by the hash maintenance that runs
+  # whenever a database is opened, so they do not need recreating here.
   for (sql in user$sql[user$type == "index"]) {
     tryCatch(dbExecute(dst, sql), error = function(e) {
       log_event("DB", "Repair: could not recreate an index", conditionMessage(e))

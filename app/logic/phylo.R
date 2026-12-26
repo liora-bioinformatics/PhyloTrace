@@ -16,9 +16,12 @@ box::use(
   Matrix[sparseMatrix, tcrossprod],
   ape[as.phylo, nj],
   igraph[
-    components,
+    ecount,
+    vcount,
+    edge_attr,
     graph_from_adjacency_matrix,
     mst,
+    set_edge_attr,
     set_vertex_attr,
   ],
   jsonlite[toJSON],
@@ -231,40 +234,86 @@ hamming_dist_category <- function(x, y) {
 #' @return Integer matrix of pairwise distances, labelled by isolate on both axes.
 #' @export
 compute_dist_matrix <- function(profile, na_handling = "ignore_na") {
-  mat <- as.matrix(profile)
-  n <- nrow(mat)
-  labels <- rownames(mat)
-  if (identical(na_handling, "omit")) {
-    mat <- mat[, colSums(is.na(mat)) == 0, drop = FALSE]
+  full <- as.matrix(profile)
+  n <- nrow(full)
+  labels <- rownames(full)
+  mat <- if (identical(na_handling, "omit")) {
+    full[, colSums(is.na(full)) == 0, drop = FALSE]
+  } else {
+    full
   }
 
   called <- !is.na(mat)
-  shared <- matrix(0, n, n)
-  if (any(called)) {
-    idx <- which(called)
-    vals <- as.double(mat[idx])
-    low <- min(vals)
-    # Offset by locus so an allele code reused by two loci is never mistaken
-    # for a shared allele.
-    allele <- ((idx - 1) %/% n) * (max(vals) - low + 1) + (vals - low)
-    codes <- unique(allele)
-    indicator <- sparseMatrix(
-      i = (idx - 1) %% n + 1,
-      j = match(allele, codes),
-      x = 1,
-      dims = c(n, length(codes))
-    )
-    shared <- as.matrix(tcrossprod(indicator))
-  }
-
+  shared <- .shared_alleles(mat, called)
+  co_called <- tcrossprod(called * 1)
   dist_mat <- if (identical(na_handling, "category")) {
     ncol(mat) - shared - tcrossprod((!called) * 1)
   } else {
-    tcrossprod(called * 1) - shared
+    co_called - shared
   }
   storage.mode(dist_mat) <- "integer"
   dimnames(dist_mat) <- list(labels, labels)
+
+  # Two things every reader of a distance needs, and which the distance alone
+  # cannot say (PB-105):
+  #
+  # `shared_loci`, the loci a pair was actually compared at. Under "ignore_na"
+  # a distance of 0 between isolates with missing calls means "no difference
+  # was seen", not "identical", and between isolates sharing no locus at all it
+  # means nothing was looked at.
+  #
+  # `identical_profile`, whether the two carry the same allele at the same loci
+  # and are missing the same loci. That is what justifies drawing two isolates
+  # as one node, and it is the same question whichever policy is chosen - so it
+  # is answered over the whole profile, including the loci "omit" drops.
+  storage.mode(co_called) <- "integer"
+  dimnames(co_called) <- list(labels, labels)
+  attr(dist_mat, "shared_loci") <- co_called
+  attr(dist_mat, "identical_profile") <- .identical_profiles(full, labels)
   dist_mat
+}
+
+# Helper: for every pair of isolates, the number of loci at which both carry
+# the same allele. Each called cell becomes a 1 in an isolates x (locus,
+# allele) indicator matrix, whose cross product counts them.
+.shared_alleles <- function(mat, called) {
+  n <- nrow(mat)
+  if (!any(called)) {
+    return(matrix(0, n, n))
+  }
+  idx <- which(called)
+  vals <- as.double(mat[idx])
+  low <- min(vals)
+  # Offset by locus so an allele code reused by two loci is never mistaken
+  # for a shared allele.
+  allele <- ((idx - 1) %/% n) * (max(vals) - low + 1) + (vals - low)
+  codes <- unique(allele)
+  indicator <- sparseMatrix(
+    i = (idx - 1) %% n + 1,
+    j = match(allele, codes),
+    x = 1,
+    dims = c(n, length(codes))
+  )
+  as.matrix(tcrossprod(indicator))
+}
+
+# Helper: pairs whose profiles agree at every locus, a missing locus counting
+# as a value of its own - the "category" reading, which is the only one under
+# which a distance of 0 cannot have come from data that was never compared.
+# Always over every locus, never the subset a policy compares, because whether
+# two isolates are the same isolate profile is not a question the policy gets
+# to answer differently.
+#
+# Two isolates with no call in common are not identical, whatever the arithmetic
+# says: a pair of empty profiles has nothing to be identical about.
+.identical_profiles <- function(full, labels) {
+  called <- !is.na(full)
+  differing <- ncol(full) -
+    .shared_alleles(full, called) -
+    tcrossprod((!called) * 1)
+  same <- differing == 0 & tcrossprod(called * 1) > 0
+  dimnames(same) <- list(labels, labels)
+  same
 }
 
 # --- 4. Phylogenetic Tree Construction --------------------------------------
@@ -347,18 +396,29 @@ compute_distance <- function(
 #'   is passed through.
 #' @param expected Isolate ids the selection asked for, or NULL.
 #' @return A list of `n`, `missing` (ids in `expected` without a row), `mean`
-#'   (NA below two isolates) and `all_identical`; NULL when `dist_mat` is NULL.
+#'   (NA below two isolates), `all_identical` and `uncompared` (isolates in a
+#'   pair that shares no called locus, so their distance of 0 says nothing);
+#'   NULL when `dist_mat` is NULL.
 #' @export
 distance_summary <- function(dist_mat, expected = NULL) {
   if (is.null(dist_mat)) {
     return(NULL)
   }
   pairs <- dist_mat[upper.tri(dist_mat)]
+  shared <- attr(dist_mat, "shared_loci")
+  uncompared <- if (is.null(shared)) {
+    character(0)
+  } else {
+    blind <- shared == 0
+    diag(blind) <- FALSE
+    rownames(dist_mat)[rowSums(blind) > 0]
+  }
   list(
     n = nrow(dist_mat),
     missing = setdiff(expected, rownames(dist_mat)),
     mean = if (length(pairs)) mean(pairs) else NA_real_,
-    all_identical = length(pairs) > 0L && all(pairs == 0)
+    all_identical = length(pairs) > 0L && all(pairs == 0),
+    uncompared = uncompared
   )
 }
 
@@ -427,7 +487,24 @@ compute_mst <- function(
 
 #' Build a Minimum Spanning Tree Graph From a Distance Matrix
 #'
-#' Zero-distance isolates are merged into single representative nodes.
+#' Isolates carrying the same allele profile are merged into single
+#' representative nodes.
+#'
+#' Merging used to follow the connected components of the zero-distance edges.
+#' That reads a distance of 0 as "identical", which only the "NA as category"
+#' policy makes it: with the default "ignore for pairwise comparison" an
+#' isolate missing exactly the loci at which two others differ is at distance 0
+#' from both, and all three were drawn as a single node reading "identical"
+#' (PB-105). "Omit" has the same gap, since the loci it drops are never
+#' compared at all.
+#'
+#' So identity is asked of the profiles rather than of the distances, over
+#' every locus and whatever the policy: a node groups isolates with the same
+#' allele at the same loci and the same loci missing. Two isolates a policy
+#' puts at distance 0 without that are drawn as separate nodes joined by a
+#' zero-length edge - which is what the data supports, and for outbreak work
+#' the difference that matters. Isolates with no call in common are never
+#' merged, having nothing to be identical about.
 #'
 #' @param dist_mat Labelled distance matrix, as from [compute_distance()].
 #' @return An `igraph` object, or NULL for fewer than 2 isolates.
@@ -438,14 +515,7 @@ mst_from_distance <- function(dist_mat) {
   }
 
   labels <- rownames(dist_mat)
-
-  # Collapse zero-distance samples into groups (transitive: chained identical
-  # profiles merge into one node).
-  zero_adj <- dist_mat == 0
-  diag(zero_adj) <- FALSE
-  membership <- components(
-    graph_from_adjacency_matrix(zero_adj, mode = "undirected", diag = FALSE)
-  )$membership
+  membership <- .identical_groups(dist_mat)
 
   groups <- split(seq_along(labels), membership)
   rep_idx <- vapply(groups, `[`, integer(1), 1L)
@@ -462,16 +532,59 @@ mst_from_distance <- function(dist_mat) {
   # slicing it gives exactly what recomputing them from their profiles would.
   rep_dist <- dist_mat[rep_idx, rep_idx, drop = FALSE]
 
+  # Shifted by one while the graph is built, because a weighted graph reads a
+  # weight of 0 as "no edge": two nodes a policy puts at distance 0 without
+  # their profiles being identical would otherwise be left unconnected, and an
+  # MST over a graph with no edges at all has no weights to read (PB-105). Every
+  # spanning tree has the same edge count, so a constant added to all of them
+  # shifts each total equally and leaves the minimum the same tree.
   graph <- graph_from_adjacency_matrix(
-    rep_dist,
+    rep_dist + 1,
     mode = "undirected",
     weighted = TRUE,
     diag = FALSE
   )
-  tree <- mst(graph)
+  # Every isolate identical leaves one node, and igraph's MST has no weights to
+  # read on a graph with no edges.
+  tree <- if (vcount(graph) < 2) graph else mst(graph)
+  if (ecount(tree)) {
+    tree <- set_edge_attr(tree, "weight", value = edge_attr(tree, "weight") - 1)
+  }
   tree <- set_vertex_attr(tree, "name", value = group_names)
   tree <- set_vertex_attr(tree, "n", value = group_sizes)
   tree
+}
+
+# Helper: group ids of the isolates each node is drawn for. Members are added
+# greedily in the matrix's own row order, and only to a group every one of
+# whose members they are identical to, so a group holds what it claims however
+# the relation behind it behaves. (Profile identity is an equivalence, so this
+# yields its classes; a distance matrix handed in without the attributes falls
+# back to zero distance, which is not transitive - that is the case this guards
+# against, and the one PB-105 was about.)
+.identical_groups <- function(dist_mat) {
+  n <- nrow(dist_mat)
+  identical_to <- attr(dist_mat, "identical_profile") %||% (dist_mat == 0)
+  membership <- integer(n)
+  group <- 0L
+  for (i in seq_len(n)) {
+    if (membership[[i]] != 0L) {
+      next
+    }
+    group <- group + 1L
+    membership[[i]] <- group
+    members <- i
+    for (j in seq_len(n)) {
+      if (j <= i || membership[[j]] != 0L) {
+        next
+      }
+      if (all(identical_to[j, members])) {
+        membership[[j]] <- group
+        members <- c(members, j)
+      }
+    }
+  }
+  membership
 }
 
 # Everything about *drawing* an MST — layout, colour, clustering, legend — is

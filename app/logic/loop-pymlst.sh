@@ -88,6 +88,7 @@ process_genome() {
     # nothing for it. Classical MLST and AMR results would only be shown, not
     # kept, and the AMR screen can take minutes: skip both.
     if (( cg_rc != 0 )); then
+        failed=$(( failed + 1 ))
         echo "Strain elapsed: $(( $(date +%s) - strain_start ))"
         echo "Strain finished: $(date +%H:%M:%S)"
         return
@@ -248,13 +249,22 @@ fi
 # Main Processing Loop
 # ==============================================================================
 
+# How many genomes pyMLST would not add. The app reads the log and knows this
+# already; the exit code is for every other caller (PB-116).
+failed=0
+
 for genome_file in "$@"; do
     if [[ -f "$genome_file" ]]; then
         process_genome "$DB_PATH" "$genome_file" "$IDENTITY" "$COVERAGE"
     else
+        failed=$(( failed + 1 ))
         echo "Error: File $genome_file not found."
     fi
 done
 
 echo "------------------------------------------------"
 echo "Done!"
+if (( failed > 0 )); then
+    echo "Failed genomes: $failed"
+    exit 1
+fi

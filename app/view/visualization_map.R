@@ -2403,9 +2403,14 @@ format_daterange_label <- function(rng) {
 tile_error_script <- paste(
   "function(el, x) {",
   "  var map = this, failed = 0, note = null;",
+  # A redraw replaces the map but not a notice appended beside it, and the
+  # script starts again knowing nothing about that one, so it could never be
+  # hidden again (PB-123). Its own class is what makes it findable here.
+  "  el.querySelectorAll('.pt-tile-note').forEach(function(n) { n.remove(); });",
   "  function show() {",
   "    if (note) { note.style.display = ''; return; }",
   "    note = document.createElement('div');",
+  "    note.className = 'pt-tile-note';",
   "    note.setAttribute('data-html2canvas-ignore', 'true');",
   "    note.setAttribute('role', 'status');",
   "    note.style.cssText = 'position:absolute;top:10px;left:50%;' +",

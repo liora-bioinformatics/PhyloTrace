@@ -375,10 +375,12 @@ server <- function(
             dom = "t",
             ordering = FALSE,
             # Drawn like the real grid would be: lift the loading overlay.
+            # Hidden, not removed, for the same reason as in sheet_grid.R.
             initComplete = DT$JS(
               "function() {",
               "  $(this.api().table().node())",
-              "    .closest('.db-page_body').find('.loci-table-loading').remove();",
+              "    .closest('.db-page_body').find('.loci-table-loading')",
+              "    .css('display', 'none');",
               "}"
             )
           )
@@ -665,7 +667,28 @@ server <- function(
     # -- New / edit variable -------------------------------------------------
 
     # Displays modal dialog to create a new custom variable or edit an existing definition.
+    # Changing a definition re-reads the store, and the pending cell edits live
+    # only in this panel, so they would go without a word (PB-108). Blocked
+    # rather than asked: the edits are one Save click away, and the Import
+    # panel is already gated on the same flag.
+    blocked_by_pending <- function(what) {
+      if (!isTRUE(State$pending)) {
+        return(FALSE)
+      }
+      shiny$showNotification(
+        paste0(
+          "Save or discard the pending value edits before ", what, "."
+        ),
+        type = "warning",
+        duration = 6
+      )
+      TRUE
+    }
+
     show_field_modal <- function(def = NULL) {
+      if (blocked_by_pending("changing the variables")) {
+        return(invisible(NULL))
+      }
       editing <- !is.null(def)
       type <- if (editing) def$type[[1]] else "text"
 
@@ -822,7 +845,58 @@ server <- function(
       )
     })
 
+    # Taking an allowed value away leaves every isolate holding it with a value
+    # the variable no longer allows, which only shows up when that cell is
+    # edited. Say how many and ask first, as the removals do (PB-116).
     shiny$observeEvent(input$confirm_edit, {
+      id <- editing_id()
+      shiny$req(!is.null(id))
+
+      lost <- guard_db_read(
+        "Checking the allowed values",
+        custom_fields$values_losing_levels(
+          db_path(),
+          id,
+          .split_levels(input$var_levels)
+        )
+      )
+      if (length(lost)) {
+        shiny$showModal(shiny$modalDialog(
+          title = "Values would no longer be allowed",
+          shiny$tags$p(sprintf(
+            "%d stored value(s) use %s you are taking away:",
+            sum(lost),
+            if (length(lost) == 1) "a value" else "values"
+          )),
+          shiny$tags$ul(lapply(
+            names(lost),
+            function(v) shiny$tags$li(sprintf("%s (%d)", v, lost[[v]]))
+          )),
+          shiny$tags$p(
+            class = "text-muted small mb-0",
+            paste(
+              "They stay in the database but can no longer be chosen, so the",
+              "next edit of such a cell has to replace them."
+            )
+          ),
+          footer = shiny$tagList(
+            shiny$modalButton("Cancel"),
+            shiny$actionButton(
+              ns("confirm_edit_lossy"),
+              "Save anyway",
+              class = "btn-danger"
+            )
+          ),
+          easyClose = TRUE
+        ))
+        return()
+      }
+      save_edit()
+    })
+
+    shiny$observeEvent(input$confirm_edit_lossy, save_edit())
+
+    save_edit <- function() {
       id <- editing_id()
       shiny$req(!is.null(id))
 
@@ -848,7 +922,7 @@ server <- function(
       shiny$removeModal()
       editing_id(NULL)
       reload()
-    })
+    }
 
     help$server("help", topic = "custom_variables")
 
@@ -916,6 +990,9 @@ server <- function(
     shiny$observeEvent(input$remove_btn, {
       selected <- input$remove_picker
       shiny$req(length(selected) > 0)
+      if (blocked_by_pending("removing variables")) {
+        return()
+      }
       defs <- fields()
       names_sel <- defs$name[defs$id %in% as.integer(selected)]
 

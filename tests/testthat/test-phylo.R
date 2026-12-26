@@ -106,10 +106,19 @@ awkward_profile <- function() {
   mat
 }
 
+# compute_dist_matrix() carries two matrices alongside the distances (the loci
+# behind each one, and which profiles are identical; see PB-105). The kernels
+# below define the distances themselves, so they are compared against those.
+distances_only <- function(x) {
+  attr(x, "shared_loci") <- NULL
+  attr(x, "identical_profile") <- NULL
+  x
+}
+
 test_that("ignore_na matches the pairwise kernel exactly", {
   mat <- awkward_profile()
   expect_identical(
-    compute_dist_matrix(mat, "ignore_na"),
+    distances_only(compute_dist_matrix(mat, "ignore_na")),
     pairwise_reference(mat, hamming_dist_ignore)
   )
 })
@@ -117,7 +126,7 @@ test_that("ignore_na matches the pairwise kernel exactly", {
 test_that("category matches the pairwise kernel exactly", {
   mat <- awkward_profile()
   expect_identical(
-    compute_dist_matrix(mat, "category"),
+    distances_only(compute_dist_matrix(mat, "category")),
     pairwise_reference(mat, hamming_dist_category)
   )
 })
@@ -128,7 +137,7 @@ test_that("omit matches the plain kernel over the loci called everywhere", {
   complete <- mat[, colSums(is.na(mat)) == 0, drop = FALSE]
   expect_true(ncol(complete) > 0)
   expect_identical(
-    compute_dist_matrix(mat, "omit"),
+    distances_only(compute_dist_matrix(mat, "omit")),
     pairwise_reference(complete, hamming_dist)
   )
 })
@@ -140,7 +149,10 @@ test_that("an allele code shared by two loci is not a shared allele", {
 
 test_that("degenerate profiles give an all-zero matrix of the right shape", {
   one <- matrix(1:3, 1, 3, dimnames = list("A", NULL))
-  expect_identical(compute_dist_matrix(one), matrix(0L, 1, 1, dimnames = list("A", "A")))
+  expect_identical(
+    distances_only(compute_dist_matrix(one)),
+    matrix(0L, 1, 1, dimnames = list("A", "A"))
+  )
 
   all_missing <- matrix(NA_integer_, 3, 2, dimnames = list(c("A", "B", "C"), NULL))
   expect_true(all(compute_dist_matrix(all_missing, "ignore_na") == 0L))
@@ -184,8 +196,50 @@ test_that("compute_mst still works end to end from the database", {
   db <- file.path(local_tempdir(), "paralog.db")
   build_db(db, paralog_alleles())
 
-  # A and D sit at distance zero once the ambiguous locus is scored missing.
-  expect_equal(igraph::vcount(compute_mst(db, "ignore_na")), 3L)
+  # A and D sit at distance zero once D's ambiguous locus is scored missing -
+  # which is not the same as carrying the same profile, so they stay two nodes
+  # joined by a zero-length edge rather than being drawn as one isolate
+  # (PB-105). Every isolate keeps a node of its own here.
+  graph <- compute_mst(db, "ignore_na")
+  expect_equal(igraph::vcount(graph), 4L)
+  expect_setequal(igraph::vertex_attr(graph, "name"), c("A", "B", "C", "D"))
+  expect_true(0 %in% igraph::edge_attr(graph, "weight"))
+})
+
+test_that("only isolates with the same profile share a node", {
+  mat <- rbind(
+    X = c(1L, 1L, 1L, 1L),
+    Y = c(2L, 2L, 2L, 1L),
+    Z = c(NA, NA, NA, 1L),
+    W = c(1L, 1L, 1L, 1L)
+  )
+  colnames(mat) <- paste0("g", 1:4)
+
+  # Z is missing exactly the loci X and Y differ at, so it is at distance 0
+  # from both while they are 3 apart. Merging transitively drew all three as one
+  # "identical" node (PB-105); X and W, which really do carry the same profile,
+  # are the only pair that shares one - under every missing-value policy.
+  for (policy in c("ignore_na", "category", "omit")) {
+    nodes <- igraph::vertex_attr(
+      mst_from_distance(compute_dist_matrix(mat, policy)),
+      "name"
+    )
+    expect_setequal(nodes, c("X\nW", "Y", "Z"))
+  }
+
+  expect_equal(compute_dist_matrix(mat, "ignore_na")["X", "Z"], 0L)
+})
+
+test_that("isolates with no locus in common are never one node", {
+  mat <- rbind(A = c(1L, NA), B = c(NA, 1L))
+  colnames(mat) <- c("g1", "g2")
+
+  expect_equal(compute_dist_matrix(mat, "ignore_na")["A", "B"], 0L)
+  expect_setequal(
+    igraph::vertex_attr(mst_from_distance(compute_dist_matrix(mat)), "name"),
+    c("A", "B")
+  )
+  expect_setequal(distance_summary(compute_dist_matrix(mat))$uncompared, c("A", "B"))
 })
 
 test_that("a clean database is untouched by the ambiguity check", {

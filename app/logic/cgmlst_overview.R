@@ -8,6 +8,7 @@
 
 box::use(
   DBI[dbDisconnect, dbGetQuery, dbListTables, dbReadTable],
+  rlang[`%||%`],
   stats[median],
   utils[head],
 )
@@ -75,14 +76,24 @@ load_cgmlst_overview <- function(db_path) {
   locus_counts <- if (has_mlst) {
     dbGetQuery(
       con,
-      "SELECT gene, COUNT(DISTINCT seqid) AS alleles, COUNT(*) AS calls
+      "SELECT gene, COUNT(DISTINCT seqid) AS alleles, COUNT(*) AS calls,
+              COUNT(DISTINCT souche) AS isolates
          FROM mlst GROUP BY gene"
     )
   } else {
     NULL
   }
+  # Distinct loci, not stored rows: a locus found twice in one assembly has two
+  # allele rows, which used to count as two loci and report an incomplete
+  # profile as complete (PB-106). The difference is worth seeing on its own,
+  # because that is what a contaminated assembly looks like.
   per_isolate <- if (has_mlst) {
-    dbGetQuery(con, "SELECT souche, COUNT(*) AS loci FROM mlst GROUP BY souche")
+    dbGetQuery(
+      con,
+      "SELECT souche, COUNT(DISTINCT gene) AS loci,
+              COUNT(*) - COUNT(DISTINCT gene) AS duplicated
+         FROM mlst GROUP BY souche"
+    )
   } else {
     NULL
   }
@@ -116,8 +127,10 @@ load_cgmlst_overview <- function(db_path) {
 #' @param scheme Data frame of `scheme_overview` (`key`, `value`), or `NULL`.
 #' @param targets Data frame of `targets`, or `NULL`.
 #' @param locus_counts Data frame with `gene`, `alleles` (distinct, reference
-#'   included) and `calls` (rows, reference included), or `NULL`.
-#' @param per_isolate Data frame with `souche` and `loci`, or `NULL`.
+#'   included), `calls` (rows, reference included) and optionally `isolates`
+#'   (distinct isolates calling the locus, reference included), or `NULL`.
+#' @param per_isolate Data frame with `souche`, `loci` (distinct loci) and
+#'   optionally `duplicated` (allele rows beyond one per locus), or `NULL`.
 #' @param prov Data frame of `typing_provenance` rows, or `NULL`.
 #' @param hashes Data frame of `genome_hashes` rows, or `NULL`.
 #'
@@ -139,6 +152,11 @@ build_cg_overview <- function(
   }
   if (is.null(per_isolate)) {
     per_isolate <- data.frame(souche = character(0), loci = integer(0))
+  }
+  # Optional, so a caller (and a stored overview) from before this existed
+  # still reads as "no locus found twice" rather than failing.
+  if (is.null(per_isolate$duplicated)) {
+    per_isolate$duplicated <- rep(0L, nrow(per_isolate))
   }
   ref <- per_isolate$souche == REF_SOUCHE
   ref_loci <- if (any(ref)) per_isolate$loci[ref][1] else NA_integer_
@@ -199,8 +217,11 @@ isolate_table <- function(isolates, per_isolate, prov, hashes, locus_count, sche
     out
   }
 
-  loci <- per_isolate$loci[match(universe, per_isolate$souche)]
+  at_iso <- match(universe, per_isolate$souche)
+  loci <- per_isolate$loci[at_iso]
   loci[is.na(loci)] <- 0L
+  duplicated_loci <- as_int(per_isolate$duplicated[at_iso])
+  duplicated_loci[is.na(duplicated_loci)] <- 0L
   typed <- loci > 0
   completeness <- if (is.na(locus_count) || locus_count <= 0) {
     rep(NA_real_, length(universe))
@@ -219,6 +240,7 @@ isolate_table <- function(isolates, per_isolate, prov, hashes, locus_count, sche
       as.integer(pmax(locus_count - loci, 0))
     },
     completeness = completeness,
+    duplicated_loci = duplicated_loci,
     alleles_added = as_int(from_prov("cg_alleles_added")),
     partial = as_int(from_prov("cg_partial_genes")),
     filled = as_int(from_prov("cg_filled_genes")),
@@ -272,8 +294,11 @@ locus_table <- function(targets, locus_counts, ref_present, n_typed) {
       out[[col]] <- suppressWarnings(as.numeric(value))
     }
   }
-  # The reference's own row is a scheme allele but not a call.
-  calls <- locus_counts$calls[at] - as.integer(ref_present)
+  # The reference's own row is a scheme allele but not a call. Isolates, where
+  # the query counted them: a locus found twice in one assembly is one isolate
+  # calling it, not two (PB-106).
+  called_by <- locus_counts$isolates %||% locus_counts$calls
+  calls <- called_by[at] - as.integer(ref_present)
   calls[is.na(calls)] <- 0L
   calls <- pmax(as.integer(calls), 0L)
   alleles <- locus_counts$alleles[at]
@@ -361,13 +386,33 @@ cg_checks <- function(iso, scheme_version) {
       "warning",
       sprintf(
         paste(
-          "%d isolate(s) have fewer than %s%% of the scheme's loci called, which",
-          "inflates their allele distances to every other isolate."
+          "%d isolate(s) have fewer than %s%% of the scheme's loci called. With",
+          "the default \"ignore for pairwise comparison\" setting a locus either",
+          "side is missing is not compared, so their allele distances to every",
+          "other isolate come out lower than the data supports."
         ),
         sum(typed$low_completeness),
         format(LOW_COMPLETENESS)
       ),
       sum(typed$low_completeness)
+    )
+  }
+
+  if (any(typed$duplicated_loci > 0L)) {
+    affected <- typed$isolate[typed$duplicated_loci > 0L]
+    add(
+      "Loci found more than once",
+      "warning",
+      sprintf(
+        paste(
+          "%d isolate(s) carry a second allele for at least one locus (%d in",
+          "all), which points to a contaminated or mixed assembly. Such a locus",
+          "is ambiguous and is left out of every distance."
+        ),
+        length(affected),
+        sum(typed$duplicated_loci)
+      ),
+      length(affected)
     )
   }
 

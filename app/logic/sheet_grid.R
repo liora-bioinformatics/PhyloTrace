@@ -529,8 +529,25 @@ GRID_INIT_JS <- "
 var api = this.api();
 var tableNode = api.table().node();
 
-// The rows are drawn: lift the loading overlay.
-$(tableNode).closest('.db-page_body').find('.loci-table-loading').remove();
+// The rows are drawn: lift the loading overlay. Hidden rather than removed,
+// so the redraw that follows a write (isolates removed, database reloaded)
+// can put it back instead of flashing the bare container (PB-117).
+$(tableNode).closest('.db-page_body').find('.loci-table-loading').css('display', 'none');
+
+if (!window.__ptGridOverlay) {
+  window.__ptGridOverlay = true;
+  $(document).on('shiny:recalculating', function(e) {
+    if (!$(e.target).hasClass('datatables')) return;
+    var overlay = $(e.target).closest('.db-page_body').find('.loci-table-loading');
+    overlay.css('display', '');
+    // The overlay is lifted by the initComplete above. A render that ends
+    // without one - req() stopping it, an error - must not leave it up.
+    clearTimeout(overlay.data('ptTimer'));
+    overlay.data('ptTimer', setTimeout(function() {
+      overlay.css('display', 'none');
+    }, 20000));
+  });
+}
 
 // Only the rows in view are drawn (app/js/dt-grid-window.js).
 App.attachGridWindow(api);

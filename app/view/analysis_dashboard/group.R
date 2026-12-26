@@ -170,6 +170,13 @@ server <- function(
       }
     })
 
+    # Whether this Analysis fixes which isolates its plots are about. Without
+    # one it stands for the whole database, and a plot narrowed by hand is then
+    # judged against its own selection (PB-122, see analysis_data$plot_changes).
+    analysis_fixed <- steady(function() {
+      !is.na(analysis_row()$isolate_selection %||% NA)
+    })
+
     # Isolates added to (or removed from) the database since this Analysis was
     # set up. Only meaningful once a universe was recorded.
     #
@@ -212,6 +219,7 @@ server <- function(
               db_rev = db_rev,
               on_open = on_open_plot,
               analysis_isolates = current_isolates,
+              analysis_fixed = analysis_fixed,
               data_state = store$state,
               locked = locked,
               report_toggle = function() {
@@ -282,7 +290,11 @@ server <- function(
       outdated <- guard_db("Loading saved plots", {
         sum(vapply(
           full_plots(),
-          function(p) length(plot_changes(p, current_isolates(), store$state)) > 0L,
+          function(p) {
+            length(plot_changes(
+              p, current_isolates(), store$state, analysis_fixed()
+            )) > 0L
+          },
           logical(1)
         ))
       })
@@ -404,7 +416,7 @@ server <- function(
     # names were taken out of the plots are neither.
     covered_isolates <- function(saved) {
       shown <- lapply(saved, plot_isolates)
-      fixed <- !is.na(analysis_row()$isolate_selection %||% NA)
+      fixed <- analysis_fixed()
       wanted <- unique(c(
         unlist(shown),
         if (fixed || !length(shown) || any(lengths(shown) == 0L)) {
@@ -499,7 +511,7 @@ server <- function(
               missing = isolates$missing,
               metadata = meta[meta$isolate %in% isolates$here, fields, drop = FALSE],
               changes = lapply(saved, function(p) {
-                plot_changes(p, current_isolates(), store$state)
+                plot_changes(p, current_isolates(), store$state, analysis_fixed())
               })
             ),
             selected
