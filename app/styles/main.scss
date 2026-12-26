@@ -7448,6 +7448,86 @@ table.dataTable thead>tr>th.sorting {
     display: none;
 }
 
+// Cluster-alert dialog (app/logic/cluster_watch.R) ---------------------------
+//
+// Put up after an import, so it has to read at a glance and it has to hold a
+// large import without growing: the dialog is a .scroll-modal, and the rows
+// per definition and the names per row are capped in R. Nothing here may
+// reintroduce an unbounded dimension - no nowrap on the detail cell, no
+// min-width on the table.
+.cluster-alert_lead {
+    font-size: 1rem;
+    line-height: 1.4;
+    margin-bottom: 1rem;
+}
+
+// One saved definition. Separated by a rule rather than a card, because the
+// dialog is a list of findings, not a dashboard.
+.cluster-alert_group + .cluster-alert_group {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+}
+
+.cluster-alert_head {
+    margin-bottom: 0.4rem;
+    font-size: 0.9rem;
+}
+
+.cluster-alert_table {
+    font-size: 0.85rem;
+    // Fixed, so one long isolate name cannot push the "Which isolates" column
+    // past the dialog; the cell below wraps instead.
+    table-layout: fixed;
+
+    th,
+    td {
+        vertical-align: top;
+    }
+
+    th:first-child,
+    td:first-child {
+        width: 7.5rem;
+    }
+
+    th:nth-child(2),
+    td:nth-child(2) {
+        width: 6.5rem;
+    }
+
+    th:nth-child(3),
+    td:nth-child(3) {
+        width: 5rem;
+    }
+}
+
+// Isolate names are arbitrary text from a database file: let them wrap
+// anywhere rather than widen the column or spill out of it.
+.cluster-alert_detail {
+    overflow-wrap: anywhere;
+}
+
+// One colour per event, worst first, matching the summary card's badges.
+.cluster-alert_event {
+    font-weight: 500;
+
+    &.is-new {
+        color: var(--bs-danger-text-emphasis);
+        background-color: var(--bs-danger-bg-subtle);
+    }
+
+    &.is-merged,
+    &.is-grown {
+        color: var(--bs-warning-text-emphasis);
+        background-color: var(--bs-warning-bg-subtle);
+    }
+
+    &.is-retired {
+        color: var(--bs-secondary-color);
+        background-color: var(--bs-secondary-bg);
+    }
+}
+
 // Which definition the figures below belong to, and whether it is the one on
 // file. Above the tiles because it is what they are figures of.
 .cluster-identity {

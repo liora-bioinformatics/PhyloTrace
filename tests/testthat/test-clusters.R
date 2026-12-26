@@ -162,7 +162,7 @@ test_that("the anchor is the smallest member hash and nothing else", {
   expect_identical(cluster_anchor(c("X", "Y"), keys), NA_character_)
 })
 
-test_that("a cluster that only grows keeps its label", {
+test_that("a cluster that only grows keeps its label and records the growth", {
   previous <- c(A = "PT-0001", B = "PT-0001")
   out <- assign_cluster_labels(
     list(c("A", "B", "Z")),
@@ -171,8 +171,23 @@ test_that("a cluster that only grows keeps its label", {
     c("PT-0001" = 1L)
   )
   expect_identical(out$labels, "PT-0001")
-  expect_equal(nrow(out$events), 0L)
   expect_length(out$retired, 0L)
+  # Growth is data, not a parameter the user was trying out, so it is recorded
+  # - and it is what a cluster alert reports. The count is of isolates the
+  # cluster did not have, so a merge's renamed members never show up here.
+  expect_equal(nrow(out$events), 1L)
+  expect_identical(out$events$event, "grown")
+  expect_identical(out$events$label, "PT-0001")
+  expect_identical(out$events$detail, "1 isolate joined")
+  # Nothing joined means nothing to say, which is what keeps an unchanged
+  # re-run silent.
+  same <- assign_cluster_labels(
+    list(c("A", "B")),
+    "aaaaaaaaaaaaaaaa",
+    previous,
+    c("PT-0001" = 1L)
+  )
+  expect_equal(nrow(same$events), 0L)
 })
 
 test_that("a merge keeps the oldest label and retires the rest", {

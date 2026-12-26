@@ -69,6 +69,7 @@ box::use(
   htmltools[htmlEscape],
 )
 box::use(
+  app / logic / cluster_watch[watch_clusters, watch_modal, watch_summary],
   app / logic / db_connect[LIVE_BUSY_TIMEOUT_MS],
   app / logic / db_events,
   app / logic / db_guard[guard_db_read],
@@ -2900,6 +2901,42 @@ server <- function(
       start_checking_phase()
     })
 
+    # Cluster alerts (app/logic/cluster_watch.R). Run once the finalize above
+    # has announced the new isolates, which is the first moment the database
+    # is both changed and consistent - a clustering begun any earlier would be
+    # reading a half-written `mlst`.
+    #
+    # Not deferred to the next tick and not put behind a button: the point of
+    # an alert is that nobody has to go and look for it, and the run is over,
+    # so the few seconds this costs are seconds the user is reading the
+    # results table anyway. A database with no saved definition returns
+    # immediately and shows nothing, which is most databases.
+    #
+    # Wrapped whole: an alert is an addition to a typing run, and no failure
+    # of it may take down the run's own reporting. `watch_clusters()` already
+    # catches a single definition's failure and reports it in the dialog; this
+    # catches the rest - an unreadable runs table, a database locked by
+    # another window.
+    raise_cluster_alerts <- function() {
+      watch <- tryCatch(
+        watch_clusters(db_path()),
+        error = function(e) {
+          log_typing("Cluster alert failed", conditionMessage(e))
+          list()
+        }
+      )
+      if (!length(watch)) {
+        return(invisible(NULL))
+      }
+      log_event(
+        "CLUSTER",
+        "phylotrace_cluster_runs",
+        paste(watch_summary(watch), collapse = "; ")
+      )
+      showModal(watch_modal(watch))
+      invisible(NULL)
+    }
+
     # The confirmation gate raised when a selection is mostly already-named
     # files. Cancel abandons the click entirely; confirming drops through to the
     # hashing phase, so the queue it acts on is the one already narrowed above.
@@ -3737,6 +3774,7 @@ server <- function(
         }
         do.call(db_events$bump, c(list(db_rev), as.list(domains)))
         db_updated(db_updated() + 1L)
+        raise_cluster_alerts()
       }
 
       # A killed run freezes its table mid-flight: the genome that was being

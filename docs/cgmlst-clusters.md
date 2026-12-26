@@ -217,7 +217,73 @@ threshold belong next to every name.
   itself exports the stored table as CSV.
 - The MST tab keeps its own live clustering, now labelled **Cluster (this
   plot)**. It follows the slider over whatever the plot shows and is numbered
-  by size. It is not stored and is not a name.
+  by size. It is not stored and is not a name. Its sidebar has a **Cluster
+  definition** picker that bridges the two: picking a saved definition sets
+  the threshold *and* the missing-value policy to that definition's, so the
+  shaded regions are the assignment that was named rather than something near
+  it. Moving either control drops the picker back to *This plot*. Both halves
+  must match for the picker to claim a definition — the same distance under a
+  different policy is a different partition, and saying otherwise is the one
+  claim the picker exists not to make. Exploring thresholds there is the
+  point of the slider; what the picker adds is knowing when you have stopped.
+
+## Cluster alerts
+
+A stored assignment describes the collection as it was when it was saved.
+Nothing in the panel notices that isolates have arrived since — `cluster_t10`
+just goes quietly out of date, and the user has to remember to open the panel
+and press Save. Every established platform closes that gap the same way, and
+the name is theirs: SeqSphere raises a **cluster alert** by comparing each
+newly imported sample against the whole database; MIMOSA and SIEGA do the same
+with configurable triggers.
+
+`app/logic/cluster_watch.R` runs after new isolates land — at the end of a
+typing run and after a profile merge, at the same moment `db_events` announces
+them, which is the first point the database is both changed and consistent. It
+re-runs every saved definition, diffs the assignment and puts up a dialog when
+there is something to say.
+
+- **A saved definition is the opt-in.** There is no separate watch switch:
+  saving a definition already declares the distance this laboratory works at,
+  which is exactly what an alert needs, and a second switch would only let the
+  two drift. A database with no saved definition is watched for nothing and
+  pays nothing, which is most databases.
+- **The run is saved, not only reported.** Re-running a definition over new
+  isolates is the ordinary case the nomenclature was built for — labels
+  inherit, a grown cluster keeps its name. Reporting without saving would
+  leave the variable stale and put the fix behind the step that gets skipped.
+  Nothing here can retire a cited label on its own, because the definition's
+  own parameters are re-used unchanged; only a user changing the gate or the
+  policy can, and that still asks first.
+- **Four events, worst first:** a cluster that did not exist (`new`), two that
+  joined (`merged`), one that gained isolates it did not have (`grown`), one
+  no longer in use (`retired`). `grown` is new to the history too — a label
+  that merely gained members used to keep its name and leave no trace, which
+  is the single most common way an outbreak announces itself.
+- **`joined` counts isolates that were in no cluster before**, never ones
+  renamed by a merge. An isolate moving from PT-0012 to PT-0007 because the
+  two joined is a renaming; one entering from outside is a case the cluster
+  did not have.
+- **A dialog, not a toast, and not a badge.** A toast cannot hold several
+  definitions' worth of changes, and anything behind a button is a thing to
+  overlook — which for an alert is the whole failure mode. It is shown only
+  when something changed, so an import that moved no cluster is silent.
+- **Bounded by construction.** The dialog is a `.scroll-modal`, at most twelve
+  rows per definition and six isolate names per row, with a count of the rest;
+  the full detail is in the Clusters panel and the label history. It is built
+  from htmltools tags rather than a DT, so every label and isolate name — text
+  read back out of a file that may be a colleague's — is escaped without
+  anyone having to remember `escape`.
+- **Cost.** One single-linkage run per saved definition over every typed
+  isolate. On a 299-isolate *Legionella* set with two definitions that is
+  about six seconds, after a typing run that took minutes. It is O(n²) in
+  isolates, so a much larger collection will feel it; the alternative is not
+  checking. Nothing can be shown while it runs — R is blocked, so a progress
+  message could not reach the browser — but the client-side busy shield is
+  already up for the whole flush.
+- **Not after a restore.** A restore puts back a file carrying its own stored
+  assignment; re-running the definitions over it would report the difference
+  between two points in history as if it were news.
 
   It is the *same computation*: single linkage at a distance, connected
   components. At the same distance, the same missing-value policy and the same

@@ -48,6 +48,7 @@ box::use(
 )
 
 box::use(
+  app / logic / cluster_watch[watch_clusters, watch_modal, watch_summary],
   app / logic / custom_fields[CUSTOM_TYPES],
   app / logic / database_functions[metadata_columns],
   app / logic / db_compat[check_import_compatibility],
@@ -82,6 +83,7 @@ box::use(
     ],
   app / logic / field_labels[field_labels_for],
   app / logic / functions[panel_card, stat_tile, transfer_cards],
+  app / logic / logging[log_event],
   app /
     logic /
     profile_io[
@@ -1407,6 +1409,22 @@ server <- function(
         type = "message",
         duration = 10
       )
+
+      # Cluster alerts, as after a typing run: a merge is the other way new
+      # isolates reach the collection, and a saved definition has to answer
+      # for them the same. Only after a merge, never after a restore - a
+      # restore puts back a file that carries its own stored assignment, and
+      # re-running the definitions over it would report the difference between
+      # two points in history as if it were news.
+      watch <- tryCatch(watch_clusters(db_path()), error = function(e) list())
+      if (length(watch)) {
+        log_event(
+          "CLUSTER",
+          "phylotrace_cluster_runs",
+          paste(watch_summary(watch), collapse = "; ")
+        )
+        showModal(watch_modal(watch))
+      }
     })
 
     # -- Rollback ------------------------------------------------------------

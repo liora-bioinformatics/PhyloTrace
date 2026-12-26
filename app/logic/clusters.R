@@ -354,6 +354,25 @@ assign_cluster_labels <- function(
           paste("absorbed", paste(absorbed, collapse = ", "))
         )
       }
+      # Isolates the cluster did not have: newly typed, or previously in no
+      # cluster at all. Recorded separately from the merge above, because an
+      # isolate arriving from outside and one renamed by a merge are different
+      # facts and a reader filtering the history for one should not find the
+      # other hidden in its detail. This is what a cluster alert reports, and
+      # until now it was the one thing a run did that left no trace: a label
+      # that simply gained members kept its name and said nothing.
+      joined <- setdiff(members[[i]], names(previous))
+      if (length(joined)) {
+        events[[length(events) + 1L]] <- c(
+          "grown",
+          labels[[i]],
+          sprintf(
+            "%d isolate%s joined",
+            length(joined),
+            if (length(joined) == 1L) "" else "s"
+          )
+        )
+      }
       next
     }
     labels[[i]] <- .label_for(next_serial)
