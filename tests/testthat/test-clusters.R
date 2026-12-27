@@ -38,6 +38,7 @@ box::use(
       cluster_run_caption,
       cluster_runs,
       cluster_scope,
+      cluster_setup_pending,
       cluster_stale,
       cluster_table,
       delete_clusters,
@@ -46,6 +47,8 @@ box::use(
     ],
   app / logic / mst_plot[mst_clusters],
   app / logic / phylo[compute_distance, mst_from_distance],
+  DBI[dbConnect, dbDisconnect, dbExecute],
+  RSQLite[SQLite],
 )
 
 LOCI <- sprintf("g%02d", 1:20)
@@ -328,8 +331,9 @@ test_that("re-saving after a merge keeps the older label and logs it", {
   save_clusters(db, 11)
   again <- load_clusters(db)[[cluster_column(11)]]
   expect_identical(first, again)
-  # A second identical run must not invent anything to write.
-  expect_equal(nrow(cluster_history(db, 11)), 1L)
+  # A second identical run must not invent anything to write: the two rows are
+  # the definition's own "defined" line and the one label it issued.
+  expect_equal(nrow(cluster_history(db, 11)), 2L)
 })
 
 test_that("staleness is reported, never repaired behind the user", {
@@ -578,8 +582,9 @@ test_that("a preview reports the assignment and writes nothing", {
     "missing ignore_na to omit",
     cluster_preview(db, 5, na_policy = "omit")$redefines
   ))
-  # Still nothing written by asking.
-  expect_equal(nrow(cluster_history(db, 5)), 1L)
+  # Still nothing written by asking: the save left the "defined" line and the
+  # one label it issued, and the previews added nothing.
+  expect_equal(nrow(cluster_history(db, 5)), 2L)
 })
 
 test_that("a preview carries the rows the panel draws before anything is saved", {
@@ -657,11 +662,14 @@ test_that("deleting a definition removes the variable and keeps the labels", {
   expect_setequal(kept$label, before$label)
   expect_true(all(!is.na(kept$retired)))
 
-  # One line in the history, and one that survives the reader's whitelist.
+  # One line in the history, and one that survives the reader's whitelist. The
+  # column's other line is the "defined" row the save wrote; the two together
+  # are the definition's whole life.
   log <- cluster_history(db, 5)
-  deletion <- log[log$label == cluster_column(5), , drop = FALSE]
+  column <- log[log$label == cluster_column(5), , drop = FALSE]
+  expect_setequal(column$event, c("defined", "retired"))
+  deletion <- column[column$event == "retired", , drop = FALSE]
   expect_equal(nrow(deletion), 1L)
-  expect_identical(deletion$event, "retired")
   expect_true(grepl("definition deleted", deletion$detail, fixed = TRUE))
 })
 
@@ -700,4 +708,55 @@ test_that("cluster_table carries every column the Clusters panel renders", {
     check.names = FALSE,
     stringsAsFactors = FALSE
   ))
+})
+
+test_that("a definition's history opens with the settings it was created under", {
+  # Without this row the history was a list of PT- numbers with nothing
+  # saying what question they answer: the settings lived only on the run row,
+  # which the next redefinition overwrites.
+  db <- fixture_db()
+  save_clusters(db, 5, min_completeness = 0)
+
+  log <- cluster_history(db, 5)
+  birth <- log[log$event == "defined", , drop = FALSE]
+  expect_equal(nrow(birth), 1L)
+  expect_identical(birth$label, cluster_column(5))
+  expect_true(grepl("distance 5", birth$detail, fixed = TRUE))
+  expect_true(grepl("gate 0%", birth$detail, fixed = TRUE))
+  expect_true(grepl("missing ignore_na", birth$detail, fixed = TRUE))
+  # It survives the reader's whitelist, which is what decides whether a row
+  # written here is ever shown again.
+  expect_true(grepl("^[A-Za-z0-9 ,.%_-]{0,200}$", birth$detail))
+
+  # Only ever once: a re-run of the same definition is not a second birth.
+  save_clusters(db, 5, min_completeness = 0)
+  expect_equal(sum(cluster_history(db, 5)$event == "defined"), 1L)
+
+  # And a change of settings is a redefinition, not another one.
+  save_clusters(db, 5, min_completeness = 50)
+  events <- cluster_history(db, 5)$event
+  expect_equal(sum(events == "defined"), 1L)
+  expect_equal(sum(events == "redefined"), 1L)
+})
+
+test_that("the setup prompt fires only where there is something to cluster", {
+  # Both halves of the question the prompt asks on opening a database.
+  db <- fixture_db()
+  expect_true(cluster_setup_pending(db))
+
+  save_clusters(db, 5, min_completeness = 0)
+  expect_false(cluster_setup_pending(db))
+
+  delete_clusters(db, 5)
+  expect_true(cluster_setup_pending(db))
+
+  # Nothing typed is not the same question: a database created a moment ago
+  # has nothing to define a cluster over.
+  empty <- tempfile("empty", fileext = ".db")
+  con <- dbConnect(SQLite(), empty)
+  dbExecute(con, "CREATE TABLE mlst (souche TEXT, gene TEXT, allele TEXT)")
+  dbDisconnect(con)
+  expect_false(cluster_setup_pending(empty))
+
+  expect_false(cluster_setup_pending(tempfile("missing", fileext = ".db")))
 })

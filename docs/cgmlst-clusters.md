@@ -145,12 +145,15 @@ licence it was computed under.
 ## What a threshold means
 
 The default is the scheme's own published *Complex Type Distance*, read from
-the database's `scheme_overview` table, not a round number: cgMLST.org's values
-range from 1 for *F. tularensis* to 24 for *S. aureus* (6 *C. difficile*,
-7 *S. enterica*, 9 *A. baumannii*, 10 *L. monocytogenes* and *E. coli*,
-12 *P. aeruginosa* and MTBC, 15 *K. pneumoniae*). The number lives in the
-database because it belongs to the scheme, which travels with it; nothing is
-shipped in the app and nothing is fetched at runtime.
+the database's `scheme_overview` table, and it is a per-scheme figure rather
+than a round number - cgMLST.org publishes a different one for each organism,
+on the scheme's own page. No table of those values is reproduced here or
+shipped with the app: `robots.txt` closes `/ncs/schema/` to scripts, so every
+figure would have to be transcribed by hand, and a stale hand-copied number
+that disagrees with the scheme page is worse than no number. The value reaches
+PhyloTrace the way the scheme does - the user enters it once, into the
+database, where it belongs to the scheme and travels with it. Nothing is
+fetched at runtime.
 
 Two things the UI says once, so a bare number does not imply them:
 
@@ -165,6 +168,44 @@ institutes running comparable schemes, only about 79–88 % of outbreak-level
 clusters had identical composition between allele-based pipelines
 (doi:10.1038/s41467-025-59246-8). The scheme version, the caller and the
 threshold belong next to every name.
+
+### Do the other providers publish one?
+
+They all publish thresholds; only cgMLST.org publishes *one* per scheme, which
+is why PhyloTrace's single `Complex Type Distance` field maps onto that
+provider and nothing else.
+
+- **cgMLST.org / Ridom.** One clustering distance threshold per cgMLST task
+  template, fixed by Ridom and not editable for a public template, plus a
+  separate clustering *quality* threshold (90 % good targets — the figure
+  `CLUSTER_MIN_COMPLETENESS` takes). The distance serves as the default for
+  MST clusters, Early Warning alerts and local single-linkage cluster ids —
+  the same three uses PhyloTrace puts it to. It travels inside the template
+  rather than in a consolidated table, so a value has to be read off the
+  scheme's own page and transcribed; `robots.txt` disallows `/ncs/schema/`,
+  so it is never scraped.
+- **EnteroBase.** No single number: HierCC assigns every genome at ten to
+  thirteen fixed levels at once (HC0, HC2, HC5, HC10, HC20, HC50, HC100,
+  HC200, HC400 and up), and which level is the outbreak level is a matter of
+  the question — Zhou *et al.* give HC2/HC5/HC10 for epidemic outbreaks, and
+  ECDC's own rapid outbreak assessments define a *Salmonella* cluster at HC5
+  with HC2 as the finer sub-cluster. The companion `HCCeval` scores which
+  levels are cohesive rather than nominating one.
+- **BIGSdb (PubMLST and Institut Pasteur).** A threshold is a named
+  *classification scheme* sitting on a cgMLST scheme, and a database carries
+  several: `auto_cgclust_4/7/10/30/150/500/1000/1500` for Pasteur *Listeria*,
+  `Aba_cgc_25 … 1500` for PubMLST *A. baumannii*, nineteen of them for
+  *Klebsiella*. Single linkage only, which is the same operation PhyloTrace
+  performs. Pasteur additionally publishes LIN codes: twelve ordered bins
+  (1660, 1500, 1342, 1182, 1020, 200, 50, 7, 4, 2, 1, 0 mismatches for
+  *L. monocytogenes*), where bin 8 — no more than 7 mismatches — is the
+  former cgMLST-type definition for epidemiologically related isolates.
+
+What this means for the field here: it holds *this scheme's* clustering
+distance, a single number, and it is only ever a default. A laboratory
+following EnteroBase or BIGSdb practice will save several definitions at
+several distances, which is what the panel is built for; the pinned default
+says which one the app opens on, not which one is right.
 
 ## Where it lives
 
@@ -204,15 +245,30 @@ threshold belong next to every name.
   own. It is reference material — the way a label quoted in an old report is
   traced — not a reading anyone takes while working, and it earns its keep
   only because the panel no longer logs anything for a parameter the user was
-  merely trying out (see *Exploring is not naming*).
-- The distance defaults to the number cgMLST.org publishes per scheme. That
-  number is imported under the provider's own key, `Complex Type Distance`,
-  and the key keeps that spelling — but **nothing in the interface calls what
-  PhyloTrace makes a complex type**, because it is not one. See *One word for
-  one thing* below. A scheme that publishes no distance (most *Legionella*
-  schemes, for one) can be given one in that panel; it is stored under a
-  separate key, so the published value is never written over, and the MST
-  picks it up too.
+  merely trying out (see *Exploring is not naming*). It opens on the
+  definition's own birth — a `defined` row carrying the distance, the gate,
+  the policy and what the first run produced — and then every label event
+  after it, so a reader tracing an old label finds the question it answers
+  and not only the answer. It is a plain table, built from htmltools tags:
+  a DT handed to `showModal()` as a static tag is never initialised, which
+  is how a history with entries once opened empty. Copy and Download hand
+  back the same four columns as tab-separated text.
+- **One definition is the database's default**, and it is the one the
+  Clusters panel and every new MST open on. The first definition saved in a
+  database takes it; after that, *Make this the default* — under the picker,
+  where the definition is chosen — moves it, and the picker's own options
+  mark which one holds it. Deleting the last definition gives it back.
+- Until a definition exists there is no default *definition*, only a default
+  *distance*: the number cgMLST.org publishes per scheme, imported under the
+  provider's own key, `Complex Type Distance`. The key keeps that spelling —
+  but **nothing in the interface calls what PhyloTrace makes a complex
+  type**, because it is not one. See *One word for one thing* below. A pin
+  set here is stored under a separate key and wins over the published one, so
+  the published value is never written over and clearing the pin puts it
+  back. A database with no definition at all says so once, when it is opened,
+  with a button that leads to the panel: the distance is the one setting that
+  decides what this app will call an outbreak, and nothing else on the screens
+  a user actually opens says that it has not been made.
 - The cluster table lists each cluster's **members** — the isolate names,
   comma-separated, truncated on screen with the whole list on hover and in
   full in the CSV. Without it the panel answers "how many" and never "who",
@@ -221,7 +277,8 @@ threshold belong next to every name.
   *Clustering*: it colours a tree, a map or an epi curve, groups a dashboard,
   shows read-only in Browse Entries and reaches a report, through the same
   derived-column path as the `mlst_` and `amr_` columns. The Clusters panel
-  itself exports the stored table as CSV.
+  itself exports the stored table, as a workbook or as CSV, through the same
+  pair of buttons every overview table carries.
 - The MST tab keeps its own live clustering, labelled **Cluster (this plot)**.
   It follows the slider over whatever the plot shows and is numbered by size.
   It is not stored and is not a name.
@@ -278,7 +335,10 @@ there is something to say.
   joined (`merged`), one that gained isolates it did not have (`grown`), one
   no longer in use (`retired`). `grown` is new to the history too — a label
   that merely gained members used to keep its name and leave no trace, which
-  is the single most common way an outbreak announces itself.
+  is the single most common way an outbreak announces itself. Two more are
+  about the assignment rather than a label and carry the column name instead
+  of a `PT-` one: `defined`, written once when a definition is created, and
+  `redefined`, written when its gate or policy changes.
 - **`joined` counts isolates that were in no cluster before**, never ones
   renamed by a merge. An isolate moving from PT-0012 to PT-0007 because the
   two joined is a renaming; one entering from outside is a case the cluster

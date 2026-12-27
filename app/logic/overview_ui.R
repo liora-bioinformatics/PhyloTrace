@@ -20,11 +20,13 @@ box::use(
   shiny,
   shinyWidgets[virtualSelectInput],
   shinyjs[disabled, runjs],
+  stats[setNames],
   utils[head],
 )
 box::use(
   app / logic / db_import[kept_copies],
   app / logic / functions[color_sequence, table_loading],
+  app / logic / profile_io[write_delim_table, write_xlsx_sheets],
 )
 
 #' Name the Copies of a Database That May Still Hold What Is Deleted
@@ -214,15 +216,99 @@ table_header <- function(title, button_id, controls = NULL, hint = NULL) {
     shiny$div(
       class = "overview-header-end",
       if (!is.null(controls)) shiny$div(class = "overview-header-controls", controls),
-      shiny$downloadButton(
-        button_id,
-        "Export CSV",
-        icon = shiny$icon("file-csv"),
-        class = "btn-sm loci-export-btn"
-      ),
+      export_buttons(button_id),
       hint_icon(title, hint)
     )
   )
+}
+
+#' Export Suffix of the Workbook Download
+#'
+#' @description The id of the XLSX half of a pair of export buttons, derived
+#'   from the id of the CSV half so a caller names one id, not two.
+#'
+#' @param button_id Character id of the CSV download.
+#' @return Character id.
+#' @export
+xlsx_id <- function(button_id) paste0(button_id, "_xlsx")
+
+#' The Two Export Buttons of a Table
+#'
+#' @description A workbook and a plain text file, in that order: a reader
+#'   opening the table in Excel is the common case and a reader piping it into
+#'   something else the deliberate one.
+#'
+#'   Labelled with the format alone. The pair sits in a card header beside the
+#'   table it belongs to, so "Export" twice over said only that both buttons
+#'   were buttons, and the two words it cost were the width the header did not
+#'   have on a narrow window.
+#'
+#' @param button_id Character id of the CSV download, namespaced by the
+#'   caller. The workbook's id is [xlsx_id()] of it.
+#'
+#' @return A tag list of two download buttons.
+#' @export
+export_buttons <- function(button_id) {
+  shiny$tagList(
+    shiny$downloadButton(
+      xlsx_id(button_id),
+      "XLSX",
+      icon = shiny$icon("file-excel"),
+      class = "btn-sm loci-export-btn",
+      title = "Download this table as an Excel workbook"
+    ),
+    shiny$downloadButton(
+      button_id,
+      "CSV",
+      icon = shiny$icon("file-csv"),
+      class = "btn-sm loci-export-btn",
+      title = "Download this table as a comma-separated text file"
+    )
+  )
+}
+
+# Excel rejects these in a sheet name, and caps one at 31 characters.
+.sheet_name <- function(x) {
+  substr(gsub("[\\\\/?*\\[\\]:]", "-", x), 1L, 31L)
+}
+
+#' Register a Table's CSV and XLSX Downloads
+#'
+#' @description Both halves of an [export_buttons()] pair from one description
+#'   of the table, so the two can never come to disagree about what they are
+#'   exporting or what it is called.
+#'
+#'   Every cell goes out through `profile_io`'s writers: a PhyloTrace database
+#'   is exchanged between laboratories and its text is untrusted, so a value
+#'   that would be read back as a formula is neutralised there rather than at
+#'   each of the twelve call sites. (A workbook needs no such guard: openxlsx
+#'   writes a character column as text, which Excel will not evaluate.)
+#'
+#' @param output The module's `output`.
+#' @param button_id Character id of the CSV download, unnamespaced.
+#' @param stem Function returning the file name without its extension.
+#' @param data Function returning the data frame to write.
+#'
+#' @return Nothing, called for the handlers it registers.
+#' @export
+table_exports <- function(output, button_id, stem, data) {
+  output[[button_id]] <- shiny$downloadHandler(
+    filename = function() paste0(stem(), ".csv"),
+    content = function(file) {
+      rows <- data()
+      shiny$req(nrow(rows) > 0)
+      write_delim_table(rows, file, sep = ",")
+    }
+  )
+  output[[xlsx_id(button_id)]] <- shiny$downloadHandler(
+    filename = function() paste0(stem(), ".xlsx"),
+    content = function(file) {
+      rows <- data()
+      shiny$req(nrow(rows) > 0)
+      write_xlsx_sheets(setNames(list(rows), .sheet_name(stem())), file)
+    }
+  )
+  invisible(NULL)
 }
 
 #' Table Card

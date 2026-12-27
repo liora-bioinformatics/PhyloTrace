@@ -75,7 +75,7 @@ box::use(
     MLST_COL_PREFIX
   ],
   app / logic / field_types[date_fields, FIXED_FIELD_TYPES],
-  app / logic / overview_ui[copies_note, hint_icon],
+  app / logic / overview_ui,
   app / logic / functions[table_loading],
   app / logic / geo[country_names, GEO_TYPE_LABELS],
   app / logic / db_sources[SOURCE_COL, SOURCE_LOCAL],
@@ -311,6 +311,15 @@ ui <- function(id) {
                     icon = icon("floppy-disk")
                   )
                 )
+              ),
+              # In the sidebar, not a card header: this grid has no card to
+              # put a header on. The same two buttons as every overview
+              # table's, so the gesture is the one the rest of the app
+              # teaches.
+              div(
+                class = "sidebar-control-group",
+                div(class = "control-group-label", "Export"),
+                div(class = "browse-export", overview_ui$export_buttons(ns("export_entries")))
               ),
               div(
                 class = "sidebar-control-group",
@@ -875,6 +884,41 @@ server <- function(
         hide = c(setdiff(optional, picked_cols), setdiff(gene_cols, shown_genes))
       )
     }
+
+    # What the grid is showing, as a plain frame: the edits not saved yet
+    # included, and the columns the picker has hidden left out. An export
+    # that quietly differed from the screen - either by dropping the pending
+    # edits or by carrying columns the reader had put away - would be the
+    # harder of the two surprises to notice. Values go out raw: the AMR call
+    # marks and the date formatting are how the grid draws a cell, not what
+    # the cell holds, and a spreadsheet wants the latter.
+    visible_entries <- reactive({
+      current <- State$data
+      source <- if (is.data.frame(current)) current else metadata_base()
+      req(is.data.frame(source), nrow(source) > 0)
+      df <- grid_frame(source)
+      cols <- names(df)
+      # Read outside the branch so the dependency is taken either way:
+      # `picker_reported` is a plain flag, and a reactive that only looked at
+      # the picker once it was TRUE would never be told that it had turned.
+      picked <- input$col_picker
+      # Before the picker has reported, the grid hides the derived columns and
+      # nothing else - exactly as the render does, and not what
+      # picker_visibility() makes of an empty selection, which is everything.
+      hidden <- if (picker_reported) {
+        picker_visibility(picked, cols)$hide
+      } else {
+        c(mlst_cols(), amr_cols(), cluster_cols())
+      }
+      df[, setdiff(cols, hidden), drop = FALSE]
+    })
+
+    overview_ui$table_exports(
+      output,
+      "export_entries",
+      function() "database_entries",
+      visible_entries
+    )
 
     output$col_picker_ui <- renderUI({
       # This output reruns on every metadata_base() refresh - including a
@@ -2122,7 +2166,7 @@ server <- function(
           },
           div(
             "Also delete their cgMLST allele sequences?",
-            hint_icon(
+            overview_ui$hint_icon(
               "allele sequences",
               paste(
                 "Kept sequences are reused when isolates with the same alleles",
@@ -2150,7 +2194,7 @@ server <- function(
                   if (nrow(named) == 1L) "s" else "",
                   if (length(isolates) == 1L) "this isolate" else "these isolates"
                 ),
-                hint_icon(
+                overview_ui$hint_icon(
                   "names in saved Analyses",
                   paste(
                     "Kept names record what a plot was drawn from. Removing them",
@@ -2176,7 +2220,7 @@ server <- function(
               )
             )
           },
-          copies_note(db_path())
+          overview_ui$copies_note(db_path())
         ),
         footer = tagList(
           modalButton("Cancel"),

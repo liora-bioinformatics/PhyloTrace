@@ -34,7 +34,6 @@ box::use(
     ],
   app / logic / mlst_scheme[mlst_scheme_info, store_mlst_scheme],
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
   app / logic / setup_ui[setup_card, setup_note, stat_row],
   app / view / mlst_import,
 )
@@ -506,13 +505,11 @@ loci_info_server <- function(
     }
   )
 
-  output$export_loci <- shiny$downloadHandler(
-    filename = function() "mlst_loci.csv",
-    content = function(file) {
-      li <- overview()$loci
-      shiny$req(nrow(li) > 0)
-      write_delim_table(display_cols(li), file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_loci",
+    function() "mlst_loci",
+    function() display_cols(overview()$loci)
   )
 
   shiny$outputOptions(output, "allele_sequence", suspendWhenHidden = FALSE)
@@ -578,13 +575,11 @@ distribution_server <- function(input, output, overview, reason) {
     )
   })
 
-  output$export_sts <- shiny$downloadHandler(
-    filename = function() "mlst_sequence_types.csv",
-    content = function(file) {
-      sts <- overview()$sts
-      shiny$req(nrow(sts) > 0)
-      write_delim_table(sts, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_sts",
+    function() "mlst_sequence_types",
+    function() overview()$sts
   )
 }
 
@@ -699,13 +694,11 @@ diagnostics_server <- function(input, output, overview) {
     release_list(rel)
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() "mlst_isolate_provenance.csv",
-    content = function(file) {
-      rows <- isolates()
-      shiny$req(nrow(rows) > 0)
-      write_delim_table(rows, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_isolates",
+    function() "mlst_isolate_provenance",
+    isolates
   )
 }
 

@@ -104,9 +104,13 @@ CLUSTER_INCOMPLETE <- "Not clustered (incomplete)"
 .LABEL_RE <- "^PT-[0-9]{4,9}$"
 .ANCHOR_RE <- "^[0-9a-f]{16}$"
 .STATUSES <- c("clustered", "unclustered", "excluded")
-# `redefined` is the one event that is about the assignment rather than a
-# label, so its row carries the column name instead of a PT- label.
-.EVENTS <- c("new", "grown", "split", "merged", "retired", "redefined")
+# `defined` and `redefined` are the two events about the assignment rather
+# than about a label, so their rows carry the column name instead of a PT-
+# label: the first says what the definition was created as, the second what
+# about it changed.
+.EVENTS <- c(
+  "new", "grown", "split", "merged", "retired", "defined", "redefined"
+)
 .HISTORY_SUBJECT_RE <- paste0(
   "(", .LABEL_RE, ")|(^", CLUSTER_COL_PREFIX, "t[0-9]{1,9}$)"
 )
@@ -718,6 +722,22 @@ cluster_preview <- function(
   )
 }
 
+# The settings a definition was created under, as the sentence its first
+# history row carries. Kept inside `.clean_history()`'s whitelist - no angle
+# brackets, no entities - because the history renders unescaped.
+.run_detail <- function(run) {
+  sprintf(
+    "distance %d, gate %g%%, missing %s, %d cluster%s over %d isolate%s",
+    as.integer(run$threshold),
+    run$min_completeness,
+    run$na_policy,
+    run$clusters,
+    if (identical(as.integer(run$clusters), 1L)) "" else "s",
+    run$isolates,
+    if (identical(as.integer(run$isolates), 1L)) "" else "s"
+  )
+}
+
 # What changed between the stored definition and the one being written, as the
 # sentence the history row carries - or NULL when nothing did, which is the
 # ordinary case of re-running the same definition over changed data.
@@ -804,6 +824,18 @@ cluster_preview <- function(
         named$events <- .events_frame(list(
           c("redefined", cluster_column(thr), change)
         ))
+      } else if (!nrow(was)) {
+        # The definition's own birth, ahead of the labels it issued. Without
+        # it the history opened on a list of PT- numbers with nothing saying
+        # what question they answer, and the settings they were drawn under -
+        # the thing a reader tracing an old label actually needs - were
+        # recorded nowhere but the run row, which a later redefinition
+        # overwrites. `.definition_change()` covers every change after this
+        # one; this is the only event that states the starting point.
+        named$events <- rbind(
+          .events_frame(list(c("defined", cluster_column(thr), .run_detail(run)))),
+          named$events
+        )
       }
 
       dbExecute(
@@ -1050,6 +1082,54 @@ cluster_runs <- function(db_path) {
       "isolates_digest", "created"
     )
   ))
+}
+
+#' Whether a database has isolates to cluster and nothing saved that does.
+#'
+#' The question the prompt shown on opening a database asks. Both halves
+#' matter: a database with no definition and no typed isolate has nothing to
+#' define a cluster over, and telling its owner to go and set one up before
+#' they have typed anything is noise. One connection and two counts, because
+#' this runs on every open; `cluster_scope()` answers a richer version of the
+#' same question but loads the whole cgMLST overview to do it.
+#'
+#' @param db_path Character path to the database.
+#' @return TRUE when at least one isolate is typed and no run is stored.
+#' @export
+cluster_setup_pending <- function(db_path) {
+  if (!.usable(db_path)) {
+    return(FALSE)
+  }
+  con <- tryCatch(connect(db_path), error = function(e) NULL)
+  if (is.null(con)) {
+    return(FALSE)
+  }
+  on.exit(dbDisconnect(con))
+  tables <- tryCatch(dbListTables(con), error = function(e) character(0))
+  if (!"mlst" %in% tables) {
+    return(FALSE)
+  }
+  # The reference strain is a row in `mlst` like any other and is not an
+  # isolate anyone clusters, so a database holding only it is empty here.
+  typed <- tryCatch(
+    dbGetQuery(
+      con,
+      "SELECT COUNT(DISTINCT souche) AS n FROM mlst WHERE souche IS NOT ?",
+      params = list(REF_SOUCHE)
+    )$n,
+    error = function(e) 0L
+  )
+  if (!length(typed) || is.na(typed) || typed < 1L) {
+    return(FALSE)
+  }
+  if (!"phylotrace_cluster_runs" %in% tables) {
+    return(TRUE)
+  }
+  runs <- tryCatch(
+    dbGetQuery(con, "SELECT COUNT(*) AS n FROM phylotrace_cluster_runs")$n,
+    error = function(e) NA_integer_
+  )
+  isTRUE(length(runs) == 1L && !is.na(runs) && runs == 0L)
 }
 
 #' The clusters stored at one threshold, with their anchors.

@@ -341,3 +341,104 @@ test_that("the variable name is on the badge line and nothing repeats it", {
     expect_false(grepl("Not saved:", summary, fixed = TRUE))
   })
 })
+
+test_that("the picker marks the default and lines its separators up", {
+  # Saved straight through `save_clusters()`, so nothing is pinned and the
+  # default falls back to the first saved definition - the case a database
+  # written by an earlier release is in.
+  db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+
+    sent <- recorder(session)
+    mounted(1L)
+    settle(session)
+
+    choices <- as.character(sent()[["definition"]]$options)
+    # Exactly one definition is the default, and it is named as such.
+    expect_equal(lengths(regmatches(choices, gregexpr("default", choices))), 1L)
+    expect_true(grepl("5 alleles", choices, fixed = TRUE))
+    # The one-digit distance is padded to the width of the two-digit one with
+    # a figure space, so both separators stand in the same column.
+    expect_true(grepl("5 alleles\u2007 -", choices, fixed = TRUE))
+    expect_true(grepl("20 alleles -", choices, fixed = TRUE))
+  })
+})
+
+test_that("the default line says which of the four states the panel is in", {
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+
+    # Definitions exist and none is picked: the line names the default rather
+    # than offering to pin a distance that is not a definition.
+    line <- links(output$distance_source)
+    expect_true(grepl("cluster_t5 is this database", line, fixed = TRUE))
+    expect_false(grepl("set_local_distance", line, fixed = TRUE))
+    # The sentence that used to appear under every definition.
+    expect_false(grepl("No distance is published", line, fixed = TRUE))
+
+    # The default definition, picked: a statement, no link.
+    session$setInputs(definition = "5")
+    settle(session)
+    line <- links(output$distance_source)
+    expect_true(grepl("This is the database's default", line, fixed = TRUE))
+    expect_false(grepl("set_local_distance", line, fixed = TRUE))
+
+    # Another saved definition: the one way to change the default.
+    session$setInputs(definition = "20")
+    settle(session)
+    expect_true(grepl(
+      "set_local_distance",
+      links(output$distance_source),
+      fixed = TRUE
+    ))
+  })
+})
+
+test_that("a database with nothing saved is told where its distance comes from", {
+  db <- fixture(thresholds = integer(0))
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 10,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+    # The mock scheme publishes a Complex Type Distance, so the line names
+    # that as where the opening distance comes from - and says plainly that
+    # no definition stands behind it yet.
+    line <- links(output$distance_source)
+    expect_true(grepl("No definition is saved yet", line, fixed = TRUE))
+    expect_true(grepl("published with the scheme", line, fixed = TRUE))
+    expect_false(grepl("set_local_distance", line, fixed = TRUE))
+  })
+})
+
+test_that("the retire warning renders after the buttons, never above them", {
+  # Position is the point of the slot: above the pair it changed height as
+  # the distance was typed and walked both buttons down the card.
+  ui <- as.character(database_cgmlst$ui("cg"))
+  body <- paste(ui, collapse = "")
+  expect_true(grepl("cg-definition_state", body, fixed = TRUE))
+  expect_true(
+    regexpr("cg-save_clusters", body, fixed = TRUE) <
+      regexpr("cg-definition_state", body, fixed = TRUE)
+  )
+  # The default line is under the picker, above the distance.
+  expect_true(
+    regexpr("cg-distance_source", body, fixed = TRUE) <
+      regexpr("cg-cluster_threshold", body, fixed = TRUE)
+  )
+})

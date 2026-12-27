@@ -7518,24 +7518,12 @@ table.dataTable thead>tr>th.sorting {
     margin-bottom: 0.9rem;
 }
 
-// A note followed by a link is one unit: the note loses its bottom margin so
-// the link sits with it, and the link carries the gap to the next control
-// instead. Without this the link ended up against the label below it and read
-// as that control's caption.
-.cluster-settings .cluster-note:has(+ .cluster-link) {
-    margin-bottom: 0.2rem;
-}
-
-.cluster-settings .cluster-link,
+// Sits under the picker and above the default line, so it needs the gap of a
+// control rather than of a caption.
 .cluster-settings .cluster-edit {
     display: inline-block;
-    margin-bottom: 1.1rem;
-}
-
-// Sits under the picker and above the first control it unlocks, so it needs
-// the gap of a control rather than of a caption.
-.cluster-settings .cluster-edit {
     margin-top: -0.4rem;
+    margin-bottom: 0.6rem;
 }
 
 .cluster-settings .shiny-input-container {
@@ -7557,9 +7545,6 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// The warning that a save would retire labels is the consequence of the
-// button under it, not a caption on the control above, so it is set apart
-// from both.
 // Answers the three controls above it, so it keeps a control's gap to them
 // and a wider one to the save/delete pair, which it is not part of.
 .cluster-settings .cluster-compute {
@@ -7567,14 +7552,100 @@ table.dataTable thead>tr>th.sorting {
     margin-bottom: 0.4rem;
 }
 
+// The warning that a save would retire labels now sits under the buttons it
+// is about. Above them it changed height as the distance was typed and walked
+// the pair down the card; below, nothing it does can move them.
 .cluster-settings .cluster-warning {
-    margin-top: 1.25rem;
+    margin-top: 0.6rem;
     margin-bottom: 0;
 }
 
-// When the warning is there it already supplies the space above the buttons.
-.cluster-settings .cluster-warning + .cluster-actions {
-    margin-top: 0.6rem;
+// Which definition the database opens on. It follows a link rather than a
+// control, so it does not take .cluster-note's pull upwards; and it is the
+// one slot in this card whose content changes with the picker, so it is
+// given a floor to stand on - a line and a link are not the same height, and
+// without one the three controls under it would shift by the difference.
+.cluster-settings .cluster-default .cluster-note {
+    margin-top: 0;
+    margin-bottom: 0.9rem;
+    min-height: 1.4em;
+}
+
+// The definition picker's options are read by scanning one field down the
+// list, so its figures are set tabular: that is what makes the figure spaces
+// `definition_labels()` pads with line the separators up into columns.
+.vscomp-dropbox-container .vscomp-option-text {
+    font-variant-numeric: tabular-nums;
+}
+
+// Label history (database_cgmlst.R). A plain table, not a DataTable: it is
+// four columns of text in a dialog, and a widget handed to showModal() as a
+// static tag never initialises - which is how a history with entries came to
+// open empty.
+.history-table {
+    width: 100%;
+    font-size: 0.8rem;
+    border-collapse: collapse;
+
+    th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        padding: 0.3rem 0.5rem;
+        background-color: var(--bs-body-bg);
+        border-bottom: 1px solid var(--bs-border-color);
+        font-size: 0.68rem;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--bs-secondary-color);
+        text-align: left;
+    }
+
+    td {
+        padding: 0.3rem 0.5rem;
+        border-bottom: 1px solid var(--bs-border-color-translucent);
+        vertical-align: top;
+    }
+
+    tr:last-child td {
+        border-bottom: 0;
+    }
+
+    code {
+        color: inherit;
+    }
+}
+
+// A timestamp is scanned, never read as prose, so it gets tabular figures and
+// is kept off two lines.
+.history-when {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--bs-secondary-color);
+}
+
+// The event is the one word the eye looks for when tracing a label, so it is
+// set apart from the detail beside it rather than reading as the start of it.
+.history-event {
+    display: inline-block;
+    padding: 0.05rem 0.4rem;
+    border-radius: 0.25rem;
+    background-color: rgba(var(--bs-body-color-rgb), 0.07);
+    font-size: 0.72rem;
+    letter-spacing: 0.02em;
+}
+
+// The three that are not routine: a definition's birth, its replacement, and
+// a label going out of use. Tinted, not coloured in - the history is read in
+// full, and a list where every other row shouts is read in none.
+.history-event.is-defined {
+    background-color: rgba(var(--bs-success-rgb), 0.15);
+}
+
+.history-event.is-redefined,
+.history-event.is-retired {
+    background-color: rgba(var(--bs-warning-rgb), 0.2);
 }
 
 .overview-section {
@@ -7974,6 +8045,25 @@ table.dataTable thead>tr>th.sorting {
     align-items: center;
     gap: 0.75rem;
     margin-left: auto;
+}
+
+// The two export buttons are one control with two formats, so they sit
+// closer to each other than to the hint icon beside them.
+.overview-header-end .loci-export-btn + .loci-export-btn {
+    margin-left: -0.4rem;
+}
+
+// Browse Entries has no card header to put them in, so they go in the
+// sidebar: equal halves, as the module's other paired controls are.
+.browse-export {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+
+    .btn {
+        width: 100%;
+        margin-block: 0;
+    }
 }
 
 .overview-header-controls .btn-group {

@@ -422,13 +422,18 @@ test_that("a locally set distance fills in where the scheme publishes none", {
   expect_identical(database_functions$scheme_cluster_distance(local), 7L)
   expect_identical(database_functions$cluster_distance_source(local), "local")
 
-  # The provider's own number wins: a value somebody here typed must never
-  # quietly displace the one the scheme's curators published.
+  # A distance pinned here wins over the published one. It is the only
+  # choice somebody in this laboratory made deliberately - the Clusters panel
+  # pins the first definition saved in a database, and offers "Make this the
+  # default" for the rest - so a provider's number overriding it would make
+  # that choice unenactable on every scheme that ships one. Clearing the pin
+  # puts the published figure back untouched, which is why the two are kept
+  # as separate keys.
   both <- rbind(local, data.frame(
     key = "Complex Type Distance", value = "12", stringsAsFactors = FALSE
   ))
-  expect_identical(database_functions$scheme_cluster_distance(both), 12L)
-  expect_identical(database_functions$cluster_distance_source(both), "published")
+  expect_identical(database_functions$scheme_cluster_distance(both), 7L)
+  expect_identical(database_functions$cluster_distance_source(both), "local")
   expect_identical(database_functions$cluster_distance_source(NULL), "none")
 })
 

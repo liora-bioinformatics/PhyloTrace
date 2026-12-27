@@ -28,7 +28,6 @@ box::use(
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / isolate_overview,
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -612,14 +611,7 @@ isolates_server <- function(input, output, session, overview) {
     copy_to_clipboard(sha, session$ns("copied"))
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() "isolates.csv",
-    content = function(file) {
-      r <- rows()
-      shiny$req(nrow(r) > 0)
-      write_delim_table(r, file, sep = ",")
-    }
-  )
+  overview_ui$table_exports(output, "export_isolates", function() "isolates", rows)
 }
 
 # Handles server logic for the assembly length, contig and timeline charts.
@@ -786,13 +778,11 @@ diagnostics_server <- function(input, output, overview) {
     environment_list(env)
   })
 
-  output$export_runs <- shiny$downloadHandler(
-    filename = function() "typing_runs.csv",
-    content = function(file) {
-      runs <- overview()$runs
-      shiny$req(nrow(runs) > 0)
-      write_delim_table(runs, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_runs",
+    function() "typing_runs",
+    function() overview()$runs
   )
 }
 

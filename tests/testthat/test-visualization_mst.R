@@ -125,7 +125,9 @@ test_that("the threshold defaults to the scheme's complex-type distance", {
   db <- fixture_db(dir, complex_type = 7L)
   testServer(visualization_mst$server, args = args_for(db, reactiveVal(0L)), {
     set_mst_inputs(session)
-    expect_identical(scheme_threshold(), 7L)
+    # The value and who chose it: the tooltip names the provider only for a
+    # figure the provider published.
+    expect_identical(scheme_threshold(), list(value = 7L, source = "published"))
     # The mirror is what the render reads, so that is where the default has to
     # land — not only in the visible control.
     expect_identical(fitted$mst_cluster_threshold, 7L)

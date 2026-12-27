@@ -43,7 +43,6 @@ box::use(
   app / logic / db_guard[guard_db_read],
   app / logic / functions[render_info, stat_tile],
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -602,13 +601,11 @@ elements_server <- function(input, output, session, db_path, overview, reason) {
     lapply(seq_len(nrow(calls)), function(i) call_rows(calls[i, , drop = FALSE]))
   })
 
-  output$export_elements <- shiny$downloadHandler(
-    filename = function() sprintf("amr_%s_elements.csv", overview()$source),
-    content = function(file) {
-      el <- overview()$elements
-      shiny$req(nrow(el) > 0)
-      write_delim_table(el, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_elements",
+    function() sprintf("amr_%s_elements", overview()$source),
+    function() overview()$elements
   )
 }
 
@@ -717,13 +714,11 @@ distribution_server <- function(input, output, overview, reason) {
     overview_ui$bar_rows(counts$label, counts$n, n)
   })
 
-  output$export_profiles <- shiny$downloadHandler(
-    filename = function() sprintf("amr_%s_%s_profiles.csv", overview()$source, tolower(type())),
-    content = function(file) {
-      profiles <- profiles()
-      shiny$req(nrow(profiles) > 0)
-      write_delim_table(profiles, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_profiles",
+    function() sprintf("amr_%s_%s_profiles", overview()$source, tolower(type())),
+    profiles
   )
 }
 
@@ -851,13 +846,11 @@ diagnostics_server <- function(input, output, overview) {
     settings_list(settings)
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() sprintf("amr_%s_isolate_screening.csv", overview()$source),
-    content = function(file) {
-      rows <- isolates()
-      shiny$req(nrow(rows) > 0)
-      write_delim_table(rows, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_isolates",
+    function() sprintf("amr_%s_isolate_screening", overview()$source),
+    isolates
   )
 }
 

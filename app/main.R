@@ -52,6 +52,7 @@ box::use(
     app_version_label,
     release_stage_badge
   ],
+  app / logic / clusters[cluster_setup_pending],
   app / logic / database_functions[sync_metadata_table],
   app / logic / db_compat[check_db_loadable],
   app / logic / db_events[bump_all, new_bus],
@@ -476,6 +477,70 @@ server <- function(id) {
     # acknowledged, stacking multiple notifications.
     db_notification_ids <- character(0)
 
+    # A database with no cluster definition in it, said once when it opens.
+    #
+    # The cluster distance is the one setting in PhyloTrace that decides what
+    # the app will call an outbreak, and until a definition is saved every
+    # cluster the app shows is provisional: the Clusters panel and the MST
+    # start at whatever the scheme publishes, or at 10 where it publishes
+    # nothing, and no label is issued. That is a reasonable place to start and
+    # a poor place to stay, and nothing on the screens a user actually opens
+    # says so - which is why this is a prompt and not a line in a tooltip.
+    #
+    # Only on opening a database, never after isolates are added: at that
+    # point there is already a reload prompt on the screen, and a second
+    # notification beside it would be two things to dismiss for one event. A
+    # database that has a definition says nothing at all, and neither does one
+    # with no typed isolate - a database created five seconds ago has nothing
+    # to define a cluster over, and sending its owner to the panel before they
+    # have typed anything is the noise this is meant not to be.
+    prompt_for_clusters <- function(path) {
+      if (!length(path) || is.na(path) || !file.exists(path)) {
+        return(invisible(NULL))
+      }
+      pending <- tryCatch(cluster_setup_pending(path), error = function(e) FALSE)
+      if (!isTRUE(pending)) {
+        return(invisible(NULL))
+      }
+      showNotification(
+        ui = tagList(
+          icon("circle-nodes"),
+          " ",
+          tags$strong("No cluster definition yet"),
+          tags$br(),
+          paste(
+            "Clusters in this database are provisional until one is saved:",
+            "the panels open at a default distance and no cluster carries a",
+            "label that can be quoted in a report."
+          ),
+          div(
+            class = "mt-1",
+            actionButton(
+              ns("open_clusters"),
+              label = "Set up clusters",
+              icon = icon("circle-nodes"),
+              class = "btn-sm btn-primary w-100"
+            )
+          )
+        ),
+        id = "no-cluster-definition",
+        duration = NULL,
+        closeButton = TRUE,
+        type = "message",
+        session = session
+      )
+      invisible(NULL)
+    }
+
+    # Asks cgMLST Overview for its Clusters tab, bumped by the button on the
+    # prompt a database with no cluster definition shows when it opens.
+    show_clusters <- reactiveVal(0L)
+    observeEvent(input$open_clusters, {
+      removeNotification("no-cluster-definition", session = session)
+      nav_select(id = "tabs", selected = "cgmlst_overview")
+      show_clusters(isolate(show_clusters()) + 1L)
+    })
+
     # Asks MLST Overview for its Scheme Setup tab, bumped by the Typing
     # sidebar's "Set one up" link (no classical MLST scheme yet).
     show_scheme_setup <- reactiveVal(0L)
@@ -493,6 +558,7 @@ server <- function(id) {
       db_path = db_path,
       session_reset = data_reset,
       show_scheme_setup = show_scheme_setup,
+      show_clusters = show_clusters,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
       store = store,
@@ -906,6 +972,7 @@ server <- function(id) {
             shiny::withReactiveDomain(session, {
               nav_select(id = "tabs", selected = start_tab)
               ui_mounted(shiny::isolate(ui_mounted()) + 1L)
+              prompt_for_clusters(db_path)
             })
           })
 

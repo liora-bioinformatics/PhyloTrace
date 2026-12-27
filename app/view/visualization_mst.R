@@ -63,7 +63,11 @@ box::use(
     ],
   app /
     logic /
-    database_functions[load_db_scheme_overview, scheme_cluster_distance],
+    database_functions[
+      cluster_distance_source,
+      load_db_scheme_overview,
+      scheme_cluster_distance
+    ],
   app / logic / date_bins[bin_date_values],
   app / logic / db_events,
   app / logic / dist_cache[new_dist_cache],
@@ -910,7 +914,11 @@ server <- function(
 
     # --- Cluster threshold from the scheme ---------------------------------
 
-    # The scheme's published complex-type distance, read once per database.
+    # The distance this database opens on, and who chose it. Two sources, and
+    # the tooltip has to tell them apart: a figure cgMLST.org published with
+    # the scheme and a definition this laboratory pinned as its default are
+    # not the same kind of fact, and attributing the second to the provider
+    # would be worse than attributing it to nobody.
     scheme_threshold <- shiny$reactive({
       db_events$depend(db_rev, "schema")
       path <- db_path()
@@ -925,21 +933,33 @@ server <- function(
         return(NULL)
       }
       value <- scheme_cluster_distance(overview, fallback = NA_integer_)
-      if (is.na(value)) NULL else value
+      if (is.na(value)) {
+        return(NULL)
+      }
+      list(value = value, source = cluster_distance_source(overview))
     })
 
     # Default the threshold to the scheme's own number, and say where it came
     # from — a threshold of 12 the user did not choose has to be attributable,
     # or it reads as an arbitrary default.
     apply_scheme_threshold <- function(force_default = FALSE) {
-      value <- scheme_threshold()
+      default <- scheme_threshold()
+      value <- default$value
       update_tooltip(
         "mst_threshold_tip",
-        if (is.null(value)) {
+        if (is.null(default)) {
           paste(
             "cgMLST.org publishes no cluster distance for this scheme;",
             THRESHOLD_PLACEHOLDER,
             "is a placeholder. Set the distance your cluster definition uses."
+          )
+        } else if (identical(default$source, "local")) {
+          sprintf(
+            paste(
+              "%d is this database's default distance, set in",
+              "Database > cgMLST Overview > Clusters."
+            ),
+            value
           )
         } else {
           sprintf(
@@ -949,7 +969,7 @@ server <- function(
         },
         session = session
       )
-      if (is.null(value)) {
+      if (is.null(default)) {
         return(invisible(NULL))
       }
       # Only while the user has not moved it: an explicit threshold is the whole

@@ -209,9 +209,20 @@ cgmlst_step <- function(ns) {
           2,
           "Scheme details",
           locked_hint = "Select and confirm the scheme source first.",
+          # The cluster threshold is called out because it is the one field
+          # here that is not a note: every other one describes where the
+          # scheme came from, while this one sets what the database will
+          # treat as a cluster. Left empty it is not a missing citation, it
+          # is a decision deferred - which is why the review step repeats it
+          # and the app says so again when the database is opened.
           hint = paste(
-            "Recorded with the database. Only the scheme name is required; the",
-            "other fields document the scheme's origin."
+            "Recorded with the database. Only the scheme name is required, and",
+            "the name, version, web page, seed genome and publication document",
+            "where the scheme came from. The cluster threshold is different: it",
+            "is the allelic distance this database clusters at, so enter the one",
+            "published for this scheme if there is one. It can also be set, and",
+            "turned into a saved cluster definition, in Database >",
+            "cgMLST Overview > Clusters once isolates have been typed."
           ),
           shiny$div(
             class = "setup-grid allow-free-text",
@@ -1520,6 +1531,7 @@ server <- function(id) {
       cg_ok <- is.null(cg_problem())
       mlst_on <- isTRUE(input$mlst_on)
       organism <- amr_organism()
+      distance <- suppressWarnings(as.integer(input$cg_distance %||% NA))
       list(
         list(
           label = "Species",
@@ -1553,6 +1565,30 @@ server <- function(id) {
           } else {
             "Acquired genes only"
           }
+        ),
+        # Its own row, flagged when it is empty, because it is the one thing
+        # on this screen that the build cannot supply a sensible default for
+        # and that changes what the app will later call a cluster. Flagged,
+        # not blocking: a laboratory that has not decided yet should still be
+        # able to create the database, and the Clusters panel is where the
+        # decision is actually made - this only says that it is one.
+        list(
+          label = "Cluster threshold",
+          value = if (is.na(distance)) {
+            paste(
+              "Not set. Clusters open at 10 alleles and carry no label until a",
+              "definition is saved in Database > cgMLST Overview > Clusters."
+            )
+          } else {
+            sprintf(
+              paste(
+                "%d alleles, the distance the Clusters panel and the minimum",
+                "spanning trees will open at."
+              ),
+              distance
+            )
+          },
+          missing = is.na(distance)
         )
       )
     })

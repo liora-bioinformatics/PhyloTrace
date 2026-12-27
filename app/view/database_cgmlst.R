@@ -6,8 +6,7 @@
 
 box::use(
   DT[DTOutput, renderDT],
-  bslib[as_fill_carrier, nav_panel, navset_card_tab],
-  htmltools[htmlEscape],
+  bslib[as_fill_carrier, nav_panel, nav_select, navset_card_tab],
   rlang[`%||%`],
   shiny,
   shinyjs[toggleState],
@@ -54,7 +53,6 @@ box::use(
   app / logic / dist_cache[new_dist_cache],
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -77,6 +75,39 @@ share_of_total <- function(n, total) sprintf("%.1f%%", 100 * n / total)
 # cell would read as "this cluster has none"; it means "not computed here yet".
 anchor_or_dash <- function(x) ifelse(is.na(x) | !nzchar(x), "\u2014", x)
 
+# The options of the definition picker: the distance, how many clusters it
+# gives, and which one the database opens on.
+#
+# Padded on the left with figure spaces (U+2007, which is exactly the width of
+# a digit) so the separators stand in the same column down the list rather
+# than stepping right as the numbers grow - a picker is read by scanning one
+# field, and a ragged list makes that a search. The dropdown asks for tabular
+# figures in CSS, which is what makes U+2007 the right width to pad with.
+definition_labels <- function(runs, default_threshold = NA_integer_) {
+  if (!nrow(runs)) {
+    return(character(0))
+  }
+  # Padded after the field, not before the number: the option the picker is
+  # closed on is shown as this same string, and leading spaces there would
+  # indent it away from the box's edge.
+  pad <- function(x) {
+    s <- as.character(x)
+    strrep("\u2007", max(nchar(s)) - nchar(s))
+  }
+  sprintf(
+    "\u2264 %d alleles%s - %d cluster(s)%s%s",
+    runs$threshold,
+    pad(runs$threshold),
+    runs$clusters,
+    pad(runs$clusters),
+    ifelse(
+      !is.na(default_threshold) & runs$threshold == default_threshold,
+      " - default",
+      ""
+    )
+  )
+}
+
 # Typed isolates up to which the Clusters panel recomputes as the controls
 # move. Single linkage is quadratic in the collection, so the wait a change
 # of control buys grows quickly; past this the panel asks for the run with a
@@ -89,6 +120,9 @@ ui <- function(id) {
   ns <- shiny$NS(id)
 
   navset_card_tab(
+    # Named so the Clusters panel can be brought to the front from outside -
+    # the prompt a database with no cluster definition shows on opening.
+    id = ns("tabs"),
     nav_panel(
       "Scheme Info",
       overview_ui$split_layout(
@@ -180,17 +214,22 @@ ui <- function(id) {
             # Which definitions exist is what the picker above lists; saying
             # it again underneath was the same sentence twice.
             shiny$uiOutput(ns("definition_edit")),
+            # Which definition the database opens on, directly under the one
+            # control that changes it. It used to sit below the distance
+            # input, where it described a number rather than a definition and
+            # changed height on every keystroke, walking the buttons under it
+            # up and down the card.
+            shiny$uiOutput(ns("distance_source"), class = "cluster-default"),
             shiny$numericInput(
               ns("cluster_threshold"),
               "Allelic distance",
               # scheme_cluster_distance()'s default, so the control and the
-              # per-database offer below cannot drift apart.
+              # per-database offer above cannot drift apart.
               value = scheme_cluster_distance(NULL),
               min = 0,
               max = 10000,
               step = 1
             ),
-            shiny$uiOutput(ns("distance_source")),
             shiny$numericInput(
               ns("cluster_gate"),
               "Completeness gate (% of loci called)",
@@ -217,12 +256,8 @@ ui <- function(id) {
             # save and delete pair rather than among them: it answers the
             # three controls over it, and it writes nothing.
             shiny$uiOutput(ns("compute_ui")),
-            shiny$uiOutput(ns("definition_state")),
             # Half the width each, and full height: they are the only two
-            # things this card does, there is room for them, and a warning
-            # about retiring labels sitting a few pixels above a small button
-            # reads as a caption rather than as the consequence of pressing
-            # it. `.cluster-actions` puts the space in.
+            # things this card does and there is room for them.
             shiny$div(
               class = "cluster-actions",
               shiny$actionButton(
@@ -240,7 +275,13 @@ ui <- function(id) {
                 class = "btn-outline-danger",
                 icon = shiny$icon("trash-can")
               )
-            )
+            ),
+            # Under the buttons, not over them. A warning that appears above
+            # a control pushes it down the card as the distance is typed -
+            # the one place in this card where the pointer must not have to
+            # follow the button - and read from above it describes a state
+            # rather than the consequence of the click below.
+            shiny$uiOutput(ns("definition_state"))
           ),
           # Fills the column, like the aside of every other tab here: nothing
           # else belongs beside the definition, so a content-sized card would
@@ -588,13 +629,11 @@ loci_info_server <- function(input, output, session, db_path, overview) {
     }
   )
 
-  output$export_loci <- shiny$downloadHandler(
-    filename = function() "cgmlst_loci.csv",
-    content = function(file) {
-      li <- overview()$loci
-      shiny$req(nrow(li) > 0)
-      write_delim_table(display_cols(li), file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_loci",
+    function() "cgmlst_loci",
+    function() display_cols(overview()$loci)
   )
 
   shiny$outputOptions(output, "allele_sequence", suspendWhenHidden = FALSE)
@@ -787,13 +826,11 @@ diagnostics_server <- function(input, output, overview) {
     settings_list(ov$settings, ov$scheme_version)
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() "cgmlst_isolate_provenance.csv",
-    content = function(file) {
-      rows <- isolates()
-      shiny$req(nrow(rows) > 0)
-      write_delim_table(rows, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_isolates",
+    function() "cgmlst_isolate_provenance",
+    isolates
   )
 }
 
@@ -1121,14 +1158,7 @@ clusters_server <- function(
       mounted = ui_mounted(),
       choices = setNames(
         c("__new__", as.character(runs$threshold)),
-        c(
-          "New definition ...",
-          sprintf(
-            "\u2264 %d alleles - %d cluster(s)",
-            runs$threshold,
-            runs$clusters
-          )
-        )
+        c("New definition ...", definition_labels(runs, default_definition()))
       ),
       selected = chosen() %||% "__new__"
     )
@@ -1246,53 +1276,108 @@ clusters_server <- function(
     toggleState("save_clusters", condition = !awaiting())
   })
 
-  # Where the number in the control came from. One line, because the control
-  # is right above it: an unattributed distance reads as arbitrary, but the
-  # three cases differ only in who chose it. "Default distance" rather than
-  # "starting point" - it is the number this panel and the MST open on when
-  # the database is loaded, which is what the word has to say.
+  # The distance this database opens on - the Clusters panel's and the MST's
+  # starting threshold. A pin set here wins over the scheme's published
+  # figure (see `scheme_cluster_distance()`), so once a definition is saved
+  # the default is a definition and not a bare number.
+  default_distance <- shiny$reactive(scheme_cluster_distance(scheme()))
+
+  # Which saved definition is the default, as a threshold, or NA when none is.
+  # The pin decides it; a database whose pin names no saved definition - the
+  # scheme published a figure nobody saved at - falls back to the first saved
+  # definition, so the picker is never left with no default marked at all.
+  default_definition <- shiny$reactive({
+    runs <- definitions()
+    if (!nrow(runs)) {
+      return(NA_integer_)
+    }
+    here <- default_distance()
+    if (here %in% runs$threshold) here else runs$threshold[[1]]
+  })
+
+  # Which definition the database opens on, and the one way to change it.
+  # Always exactly one line, whatever the state: this sits directly above the
+  # three controls, and a line that comes and goes walks them down the card.
   output$distance_source <- shiny$renderUI({
     render_info("output$distance_source")
-    source <- cluster_distance_source(scheme())
-    here <- scheme_cluster_distance(scheme())
-    if (identical(source, "published")) {
+    runs <- definitions()
+
+    # Nothing saved, so there is no definition to be the default and the line
+    # can only describe the number the panel starts at. This is also what a
+    # database whose last definition was just deleted falls back to.
+    if (!nrow(runs)) {
+      source <- cluster_distance_source(scheme())
+      return(shiny$p(
+        class = "text-muted small cluster-note",
+        if (identical(source, "published")) {
+          sprintf(
+            paste(
+              "No definition is saved yet. The panel and the MST open at %d,",
+              "published with the scheme by cgMLST.org."
+            ),
+            default_distance()
+          )
+        } else if (identical(source, "local")) {
+          # A pin with nothing saved under it. Deleting the last definition
+          # clears the pin, so this is reachable only from a database pinned
+          # by an earlier release - which still needs the way back.
+          shiny$tagList(
+            sprintf(
+              paste(
+                "No definition is saved yet. The panel and the MST open at %d,",
+                "set for this database."
+              ),
+              default_distance()
+            ),
+            " ",
+            shiny$actionLink(
+              ns("clear_local_distance"),
+              "Clear this default",
+              class = "small"
+            )
+          )
+        } else {
+          sprintf(
+            paste(
+              "No definition is saved yet, and no distance is published for",
+              "this scheme, so the panel and the MST open at %d."
+            ),
+            scheme_cluster_distance(NULL)
+          )
+        }
+      ))
+    }
+
+    # A distance being typed is not yet a definition, so it cannot be pinned.
+    # The picker already marks which saved one is the default; this says it in
+    # words, because the picker is closed while it is being read.
+    if (is.null(chosen())) {
       return(shiny$p(
         class = "text-muted small cluster-note",
         sprintf(
-          "Default %d, published with the scheme by cgMLST.org.",
-          here
+          "%s is this database's default definition.",
+          cluster_column(default_definition())
         )
       ))
     }
-    if (identical(source, "local")) {
-      return(shiny$tagList(
-        shiny$p(
-          class = "text-muted small cluster-note",
-          sprintf("Default %d, set for this database.", here)
-        ),
-        shiny$actionLink(
-          ns("clear_local_distance"),
-          "Clear this default",
-          class = "small cluster-link"
-        )
-      ))
-    }
-    shiny$tagList(
-      shiny$p(
+
+    if (identical(as.integer(chosen()), default_definition())) {
+      return(shiny$p(
         class = "text-muted small cluster-note",
-        sprintf(
-          paste(
-            "No distance is published for this scheme, so the panel and the",
-            "MST open at %d."
-          ),
-          scheme_cluster_distance(NULL)
-        )
-      ),
+        "This is the database's default definition."
+      ))
+    }
+
+    # Inside the same paragraph as the other three states, not beside them:
+    # whichever of the four is showing has to occupy exactly the same box, or
+    # the controls below move when the picker changes.
+    shiny$p(
+      class = "text-muted small cluster-note",
       shiny$actionLink(
         ns("set_local_distance"),
         "Make this the default",
         icon = shiny$icon("thumbtack"),
-        class = "small cluster-link"
+        class = "small"
       )
     )
   })
@@ -1309,10 +1394,10 @@ clusters_server <- function(
     db_events$bump(db_rev, "schema")
     show_toast(
       type = "success",
-      title = "Cluster distance set",
+      title = "Default definition set",
       text = sprintf(
-        "%d alleles is now this database's default distance.",
-        threshold()
+        "This database and its minimum spanning trees now open on %s.",
+        cluster_column(threshold())
       )
     )
   })
@@ -1481,12 +1566,23 @@ clusters_server <- function(
   })
 
   remove_definition <- function() {
+    last <- nrow(definitions()) <= 1L
     gone <- guard_db(
       "Deleting the cluster definition",
       delete_clusters(db_path(), threshold())
     )
     if (db_failed(gone)) {
       return(invisible(NULL))
+    }
+    # The pin names a definition. With the last one gone it names nothing, so
+    # it goes too and the database falls back to whatever the scheme
+    # publishes - the state it was in before anything was ever saved.
+    if (last) {
+      guard_db(
+        "Clearing the database's default distance",
+        set_local_cluster_distance(db_path(), NULL)
+      )
+      db_events$bump(db_rev, "schema")
     }
     db_events$bump(db_rev, "clusters")
     # Back to a blank definition: the one that was selected no longer exists,
@@ -1507,6 +1603,7 @@ clusters_server <- function(
   }
 
   commit <- function() {
+    first <- !nrow(definitions())
     ok <- guard_db(
       "Saving the cluster definition",
       save_clusters(
@@ -1519,6 +1616,19 @@ clusters_server <- function(
     )
     if (db_failed(ok)) {
       return(invisible(NULL))
+    }
+    # The first definition saved in a database is the one it opens on. Until
+    # there is one, the default can only be a bare distance; once there is,
+    # leaving the panel and the MST to start at a number that names no stored
+    # assignment would make the one definition in the database the one thing
+    # the app does not show you. Later definitions do not take the pin - that
+    # is what "Make this the default" is for.
+    if (first) {
+      guard_db(
+        "Setting the database's default distance",
+        set_local_cluster_distance(db_path(), ok$threshold)
+      )
+      db_events$bump(db_rev, "schema")
     }
     db_events$bump(db_rev, "clusters")
     # What was being edited is now what is stored, so the panel goes back to
@@ -1538,6 +1648,37 @@ clusters_server <- function(
     invisible(NULL)
   }
 
+  # The history the open dialog is showing, so its Copy and Download buttons
+  # send exactly what is on the screen rather than re-reading a database that
+  # may have been written to in between.
+  history_log <- shiny$reactiveVal(NULL)
+
+  # One line per event, tab separated: the dialog's own columns, in the order
+  # they are read, so a line pasted into a report or an incident log stands on
+  # its own. Plain text rather than CSV - this is a record to quote, not a
+  # table to compute with, and the clusters themselves already export as CSV.
+  history_text <- function(log, thr) {
+    header <- c(
+      sprintf("PhyloTrace label history, %s (<= %d alleles)", cluster_column(thr), thr),
+      sprintf("Exported %s", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+      "",
+      paste(c("When", "Event", "Subject", "Detail"), collapse = "\t")
+    )
+    if (is.null(log) || !nrow(log)) {
+      return(paste(c(header, "(nothing recorded at this distance)"), collapse = "\n"))
+    }
+    paste(
+      c(header, paste(
+        log$at,
+        log$event,
+        log$label,
+        ifelse(is.na(log$detail), "", log$detail),
+        sep = "\t"
+      )),
+      collapse = "\n"
+    )
+  }
+
   # Reference material, not a reading: consulted when a label quoted in an old
   # report has to be traced, which is rare enough that it does not earn a card
   # of its own beside the figures.
@@ -1547,11 +1688,18 @@ clusters_server <- function(
       "Reading the label history",
       cluster_history(db_path(), threshold())
     )
-    # Wrapped rather than given a class, which `modalDialog()` has no formal
-    # for and would render as body text. A history grows without bound - every
-    # label ever issued, grown, split, merged or retired at this distance - and
-    # `key_value_table()` pages none of it, so without `.scroll-modal` the
-    # dialog outgrows the window and puts a scrollbar on the whole page.
+    history_log(log)
+    # A plain table, not `key_value_table()`. That builds a DT widget, and a
+    # widget handed to `showModal()` as a static tag is never initialised -
+    # the dialog opened with an empty body, which is what made a history that
+    # had entries look like one that had none. Nothing here needs sorting,
+    # filtering or paging; four columns of text are the whole requirement.
+    #
+    # The wrapper div rather than a class on the dialog, which `modalDialog()`
+    # has no formal for and would render as body text. A history grows without
+    # bound - every label ever issued, grown, split, merged or retired at this
+    # distance - so without `.scroll-modal` the dialog outgrows the window and
+    # puts a scrollbar on the whole page.
     shiny$showModal(shiny$div(
       class = "scroll-modal",
       shiny$modalDialog(
@@ -1561,25 +1709,91 @@ clusters_server <- function(
           if (!nrow(log)) {
             shiny$p(
               class = "text-muted small mb-0",
-              "No label has been issued or changed at this distance yet."
+              paste(
+                "Nothing has been recorded at this distance yet. The first",
+                "entry is written when a definition is saved here; after that",
+                "every label issued, grown, split, merged or retired adds one,",
+                "and so does any change to the definition's settings."
+              )
             )
           } else {
-            overview_ui$key_value_table(
-              paste(log$at, log$label),
-              htmlEscape(ifelse(
-                is.na(log$detail) | !nzchar(log$detail),
-                log$event,
-                log$detail
-              ))
+            shiny$tags$table(
+              class = "history-table",
+              shiny$tags$thead(shiny$tags$tr(
+                shiny$tags$th("When"),
+                shiny$tags$th("Event"),
+                shiny$tags$th("Subject"),
+                shiny$tags$th("Detail")
+              )),
+              shiny$tags$tbody(lapply(seq_len(nrow(log)), function(i) {
+                shiny$tags$tr(
+                  shiny$tags$td(class = "history-when", log$at[[i]]),
+                  shiny$tags$td(shiny$span(
+                    class = paste0("history-event is-", log$event[[i]]),
+                    log$event[[i]]
+                  )),
+                  shiny$tags$td(shiny$tags$code(log$label[[i]])),
+                  shiny$tags$td(if (is.na(log$detail[[i]])) {
+                    shiny$span(class = "text-muted", "\u2014")
+                  } else {
+                    log$detail[[i]]
+                  })
+                )
+              }))
             )
           }
         ),
-        footer = shiny$modalButton("Close"),
+        footer = shiny$tagList(
+          shiny$actionButton(
+            ns("copy_history"),
+            "Copy",
+            icon = shiny$icon("copy"),
+            class = "btn-sm btn-outline-secondary"
+          ),
+          shiny$downloadButton(
+            ns("download_history"),
+            "Download",
+            icon = shiny$icon("file-arrow-down"),
+            class = "btn-sm btn-outline-secondary"
+          ),
+          shiny$modalButton("Close")
+        ),
         easyClose = TRUE,
         size = "l"
       )
     ))
   })
+
+  shiny$observeEvent(input$copy_history, {
+    # The button lives in the dialog, so it is inserted anew each time the
+    # dialog opens and reports 0 on binding - a change from whatever it had
+    # counted to, and a click as far as observeEvent is concerned.
+    shiny$req(input$copy_history > 0)
+    copy_to_clipboard(
+      history_text(history_log(), threshold()),
+      session$ns("copied_history")
+    )
+  })
+
+  shiny$observeEvent(input$copied_history, {
+    show_toast(
+      type = "success",
+      title = "Label history copied",
+      position = "bottom-end",
+      timer = 3000
+    )
+  })
+
+  output$download_history <- shiny$downloadHandler(
+    filename = function() sprintf("label_history_%s.txt", cluster_column(threshold())),
+    content = function(file) {
+      writeLines(
+        enc2utf8(history_text(history_log(), threshold())),
+        file,
+        useBytes = TRUE
+      )
+    }
+  )
 
   output$cg_clusters <- renderDT({
     render_info("output$cg_clusters")
@@ -1749,17 +1963,20 @@ clusters_server <- function(
   })
 
   # Inert while a run is still only a request: `rows()` has nothing to give
-  # and the download would come back empty rather than say why.
+  # and the download would come back empty rather than say why. Both halves
+  # of the pair, or the workbook would offer what the text file refuses.
   shiny$observe({
     ui_mounted()
-    toggleState("export_clusters", condition = !awaiting())
+    for (id in c("export_clusters", overview_ui$xlsx_id("export_clusters"))) {
+      toggleState(id, condition = !awaiting())
+    }
   })
 
-  output$export_clusters <- shiny$downloadHandler(
-    filename = function() sprintf("cgmlst_clusters_t%d.csv", threshold()),
-    content = function(file) {
-      write_delim_table(rows(), file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_clusters",
+    function() sprintf("cgmlst_clusters_t%d", threshold()),
+    rows
   )
 }
 
@@ -1771,9 +1988,18 @@ server <- function(
   db_rev = db_events$new_bus(),
   # Advances when these panels are (re-)inserted into the page; the Clusters
   # panel seeds a control from the database and needs the input to exist.
-  ui_mounted = shiny$reactive(0L)
+  ui_mounted = shiny$reactive(0L),
+  # Advances to bring the Clusters tab to the front (main.R selects cgMLST
+  # Overview itself, from the prompt a database with no definition shows).
+  show_clusters = shiny$reactive(0L)
 ) {
   shiny$moduleServer(id, function(input, output, session) {
+    shiny$observeEvent(
+      show_clusters(),
+      nav_select("tabs", selected = "Clusters"),
+      ignoreInit = TRUE
+    )
+
     # Every cgMLST figure of the database, summarised once per change.
     # `isolates` because typing, removal and merges move every count; `schema`
     # because a merge or restore can replace the scheme itself.

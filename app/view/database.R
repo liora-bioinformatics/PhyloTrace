@@ -97,6 +97,9 @@ server <- function(
   # Advances to bring MLST Overview's Scheme Setup tab to the front (main.R
   # selects MLST Overview itself).
   show_scheme_setup = shiny::reactive(0L),
+  # Advances to bring cgMLST Overview's Clusters tab to the front (main.R
+  # selects cgMLST Overview itself).
+  show_clusters = shiny::reactive(0L),
   ui_mounted = shiny::reactive(0L),
   db_rev = db_events$new_bus(),
   # TRUE while a typing run writes to the database; Import blocks merge and
@@ -139,7 +142,10 @@ server <- function(
         export = list(ui_mounted = ui_mounted, store = store),
         # The Clusters panel seeds its distance control from the scheme when a
         # database opens, which is before these panels are in the page.
-        cgmlst_overview = list(ui_mounted = ui_mounted),
+        cgmlst_overview = list(
+          ui_mounted = ui_mounted,
+          show_clusters = show_clusters
+        ),
         mlst_overview = list(show_setup = show_scheme_setup),
         list()
       )

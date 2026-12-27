@@ -141,13 +141,20 @@ load_db_scheme_overview <- function(db_path) {
 #'
 #' @param scheme_overview Two-column key/value frame from the `scheme_overview`
 #'   table, or NULL.
+#' A distance pinned here wins over the published one. It is the one choice
+#' somebody in this laboratory made deliberately - a saved cluster definition
+#' is pinned as the default when it is created, and the Clusters panel offers
+#' the pin and the way back to the published figure in the same place - so a
+#' provider's number overriding it would make that choice unenactable on every
+#' scheme that ships one.
+#'
 #' @param fallback Numeric default for when the scheme does not say.
 #' @return Integer threshold.
 #' @export
 scheme_cluster_distance <- function(scheme_overview, fallback = 10L) {
   fallback <- as.integer(fallback)
-  value <- .scheme_distance_row(scheme_overview, SCHEME_DISTANCE_KEY) %||%
-    .scheme_distance_row(scheme_overview, LOCAL_DISTANCE_KEY)
+  value <- .scheme_distance_row(scheme_overview, LOCAL_DISTANCE_KEY) %||%
+    .scheme_distance_row(scheme_overview, SCHEME_DISTANCE_KEY)
   value %||% fallback
 }
 
@@ -160,7 +167,8 @@ SCHEME_DISTANCE_KEY <- "Complex Type Distance"
 #' Kept apart from [SCHEME_DISTANCE_KEY] rather than written over it: a number
 #' somebody here typed and a number the scheme's curators published are not the
 #' same kind of fact, and the interface says which one it is using. A scheme
-#' that has both keeps the published one.
+#' that has both uses this one, and clearing it puts the published figure back
+#' untouched - which is the whole reason the two are not one key.
 #' @export
 LOCAL_DISTANCE_KEY <- "Cluster Distance (local)"
 
@@ -188,11 +196,11 @@ LOCAL_DISTANCE_KEY <- "Cluster Distance (local)"
 #' @return `"published"`, `"local"` or `"none"`.
 #' @export
 cluster_distance_source <- function(scheme_overview) {
-  if (!is.null(.scheme_distance_row(scheme_overview, SCHEME_DISTANCE_KEY))) {
-    return("published")
-  }
   if (!is.null(.scheme_distance_row(scheme_overview, LOCAL_DISTANCE_KEY))) {
     return("local")
+  }
+  if (!is.null(.scheme_distance_row(scheme_overview, SCHEME_DISTANCE_KEY))) {
+    return("published")
   }
   "none"
 }
