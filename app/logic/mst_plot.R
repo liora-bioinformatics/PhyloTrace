@@ -1511,14 +1511,7 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
   mode <- first$length_mode
   lens <- mst_edge_lengths(edges$weight, mode, anchor, shorten, cap)$length
   plain <- mst_layout(edges$from, edges$to, lens, ids, counts)
-  found <- mst_clusters(
-    ids,
-    edges$from,
-    edges$to,
-    edges$weight,
-    opts$cluster_threshold,
-    counts
-  )
+  found <- .found_clusters(ids, edges, counts, metadata, opts)
   legend <- if (!isFALSE(opts$show_legend)) {
     .legend_box_px(
       mst_legend_items(
@@ -1692,6 +1685,131 @@ MST_UNCLUSTERED <- "Unclustered"
       lengths(members)
     ),
     stringsAsFactors = FALSE
+  )
+}
+
+# Which of the two clusterings this drawing is of, in one place: the fit pass
+# and the draw pass must never disagree about it, because the layout is built
+# from one and the regions and the legend from the other.
+#
+# `opts$cluster_column` names a metadata column holding a saved definition's
+# assignment. Set, the plot shows that definition; unset, it shows single
+# linkage at the threshold on the slider. The column's two non-label values
+# are dropped here rather than in `mst_stored_clusters()`, which has no
+# business knowing what this application calls an isolate it did not cluster.
+.found_clusters <- function(ids, edges, counts, metadata, opts) {
+  col <- opts$cluster_column
+  if (
+    is.null(col) ||
+      !nzchar(col) ||
+      !is.data.frame(metadata) ||
+      is.null(metadata[[col]]) ||
+      is.null(metadata$isolate)
+  ) {
+    return(mst_clusters(
+      ids,
+      edges$from,
+      edges$to,
+      edges$weight,
+      opts$cluster_threshold,
+      counts
+    ))
+  }
+  values <- as.character(metadata[[col]])
+  keep <- !is.na(values) & !values %in% (opts$cluster_not_in %||% character(0))
+  mst_stored_clusters(
+    ids,
+    edges$from,
+    edges$to,
+    values[keep],
+    as.character(metadata$isolate)[keep],
+    counts
+  )
+}
+
+#' The clusters of a saved definition, read rather than recomputed.
+#'
+#' Returns what `mst_clusters()` returns, so everything downstream - the
+#' layout, the shaded regions, the legend, the mappable column - is indifferent
+#' to which of the two produced it.
+#'
+#' Read, because recomputing it here could not reproduce it. A saved definition
+#' clusters only the isolates at or above its completeness gate, over the
+#' distance matrix of *those* isolates; this tree spans every isolate on the
+#' plot. Dropping the gated-out nodes from the tree afterwards is not the same
+#' partition: two eligible isolates within the threshold of each other can be
+#' joined in the tree only through a node the gate removed, and would come
+#' apart here while the definition holds them together. The stored assignment
+#' is the definition's own answer, and the only way the plot and the database
+#' variable can be guaranteed to agree.
+#'
+#' @param ids Character vector of node ids (isolates joined by newlines).
+#' @param from,to Edges of the MST, as node ids.
+#' @param values Character vector of stored labels, one per isolate.
+#' @param isolates Character vector naming `values`.
+#' @param sizes Optional isolate counts per node, for ordering clusters.
+#' @return The shape `mst_clusters()` returns.
+#' @export
+mst_stored_clusters <- function(ids, from, to, values, isolates, sizes = NULL) {
+  n <- length(ids)
+  sizes <- if (is.null(sizes)) rep(1L, n) else as.integer(sizes)
+  empty <- list(
+    node = rep(NA_character_, n),
+    edge = rep(NA_character_, length(from)),
+    table = data.frame(
+      cluster = character(0),
+      nodes = integer(0),
+      isolates = integer(0),
+      stringsAsFactors = FALSE
+    )
+  )
+  if (!n || !length(values)) {
+    return(empty)
+  }
+  lookup <- setNames(as.character(values), as.character(isolates))
+  # A node is a set of isolates the tree draws as one. It carries a label only
+  # when every isolate in it carries that same label: a node its members
+  # disagree about is in no one cluster, and colouring it for the majority
+  # would put a label on isolates the definition did not give it to. The
+  # caller passes labels only - the stored "Unclustered" and "Not clustered
+  # (incomplete)" never reach here - so an isolate with no label reads as NA
+  # and its node is left grey, like any node the plot's own clustering omits.
+  node <- vapply(
+    .members(ids),
+    function(m) {
+      got <- unique(lookup[m])
+      got <- got[!is.na(got)]
+      if (length(got) == 1L) got else NA_character_
+    },
+    character(1),
+    USE.NAMES = FALSE
+  )
+  keep <- which(!is.na(node))
+  if (!length(keep)) {
+    return(empty)
+  }
+
+  counts <- vapply(split(sizes[keep], node[keep]), sum, integer(1))
+  nodes_in <- lengths(split(keep, node[keep]))
+  # Largest first, as `mst_clusters()` orders its own, so the legend reads the
+  # same way whichever produced it. Ties by name, which is stable and, for the
+  # PT- labels a definition issues, is also oldest first.
+  ord <- order(-counts, -nodes_in, names(counts))
+  at <- setNames(seq_len(n), ids)
+  a <- node[at[as.character(from)]]
+  b <- node[at[as.character(to)]]
+  # An edge belongs to a cluster only while both its ends do; one leaving the
+  # cluster is drawn plain, which is what `mst_clusters()` gives too.
+  edge <- ifelse(!is.na(a) & !is.na(b) & a == b, a, NA_character_)
+  list(
+    node = node,
+    edge = unname(edge),
+    table = data.frame(
+      cluster = names(counts)[ord],
+      nodes = as.integer(nodes_in[ord]),
+      isolates = as.integer(counts[ord]),
+      stringsAsFactors = FALSE
+    )
   )
 }
 
@@ -3687,14 +3805,7 @@ mst_frames <- function(graph, metadata, opts) {
     function(l) identical(l$field, MST_CLUSTER_FIELD),
     logical(1)
   ))
-  found <- mst_clusters(
-    ids,
-    edges$from,
-    edges$to,
-    edges$weight,
-    opts$cluster_threshold,
-    counts
-  )
+  found <- .found_clusters(ids, edges, counts, metadata, opts)
   if (mapped_clusters) {
     # As a metadata column, so the mapping path reads it exactly like any other
     # variable — one join, one legend, one set of pie slices.

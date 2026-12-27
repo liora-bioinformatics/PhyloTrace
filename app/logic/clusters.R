@@ -1274,18 +1274,25 @@ cluster_run_caption <- function(run, short = FALSE) {
   # costs a clause and is the difference between a number and an honest number.
   shared <- max(0, 2 * run$min_completeness - 100)
 
+  # `run$isolates` is what the run *looked at* - every typed isolate at or
+  # above the gate - not what ended up in a cluster, which the row does not
+  # carry (it is the sum of the member counts). The sentence used to read
+  # "%d isolate(s) in %d cluster(s)" off it, which overstated the clustered
+  # count by however many isolates stood alone: 1,068 in 37 clusters where
+  # 1,042 were clustered and 26 were in none. Said as a denominator it is
+  # true, and the panel's tiles carry the breakdown.
   head <- sprintf(
     paste0(
       "Single linkage at \u2264 %d alleles over %s (%s loci), gate %g%%, %s. ",
-      "%d isolate(s) in %d cluster(s); %d left out."
+      "%d cluster(s) over %d isolate(s) at or above the gate; %d below it."
     ),
     run$threshold,
     scheme,
     format(run$loci, big.mark = ","),
     run$min_completeness,
     policy,
-    run$isolates,
     run$clusters,
+    run$isolates,
     run$excluded
   )
   if (isTRUE(short)) {

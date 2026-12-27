@@ -287,6 +287,17 @@ test_that("a saved run records its provenance and the caption states it", {
   caption <- cluster_run_caption(stored)
   expect_true(grepl("Single linkage", caption))
   expect_true(grepl("triage trigger", caption))
+  # The three counts, each said as the thing it is. `isolates` on the run row
+  # is what the run looked at, not what ended up in a cluster - the caption
+  # read it as the latter and so put 1,068 isolates in 37 clusters where 1,042
+  # were clustered. Pinned here because the sentence is what a report carries,
+  # and nothing downstream would notice it drifting back.
+  expect_true(grepl(
+    "1 cluster(s) over 4 isolate(s) at or above the gate; 1 below it.",
+    caption,
+    fixed = TRUE
+  ))
+  expect_false(grepl("in 1 cluster(s)", caption, fixed = TRUE))
   # The disavowal is the part a reader most needs and the part most easily
   # dropped in an edit.
   expect_true(grepl("not a cgMLST.org complex type", caption, fixed = TRUE))

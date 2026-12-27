@@ -7426,11 +7426,17 @@ table.dataTable thead>tr>th.sorting {
         opacity 0.2s ease,
         visibility 0s linear 0.2s;
 
+    // The dark accent every other veil over content uses (.viz-spinner-dark,
+    // the MST/Tree/Map loading overlays). The brand green belongs to the two
+    // whole-page waits - the landing page's database switch and the analysis
+    // dashboard's stack - and reading it over a table in the Database Browser,
+    // where no neighbouring panel shows anything but DataTables' own spinner,
+    // made a routine recomputation look like a different kind of event.
     .spinner-border {
         width: 2.25rem;
         height: 2.25rem;
         border-width: 0.2rem;
-        color: var(--pt-brand-green);
+        color: var(--dark);
     }
 }
 
@@ -7547,15 +7553,56 @@ table.dataTable thead>tr>th.sorting {
     margin-bottom: 0.9rem;
 }
 
+// A note followed by a link is one unit: the note loses its bottom margin so
+// the link sits with it, and the link carries the gap to the next control
+// instead. Without this the link ended up against the label below it and read
+// as that control's caption.
+.cluster-settings .cluster-note:has(+ .cluster-link) {
+    margin-bottom: 0.2rem;
+}
+
+.cluster-settings .cluster-link,
+.cluster-settings .cluster-edit {
+    display: inline-block;
+    margin-bottom: 1.1rem;
+}
+
+// Sits under the picker and above the first control it unlocks, so it needs
+// the gap of a control rather than of a caption.
+.cluster-settings .cluster-edit {
+    margin-top: -0.4rem;
+}
+
 .cluster-settings .shiny-input-container {
     margin-bottom: 0.9rem;
     width: 100%;
 }
 
+// Half the width each. The card has the room, and two small buttons in the
+// corner of an otherwise empty column read as an afterthought next to the
+// warning above them.
 .cluster-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+
+    .btn {
+        width: 100%;
+    }
+}
+
+// The warning that a save would retire labels is the consequence of the
+// button under it, not a caption on the control above, so it is set apart
+// from both.
+.cluster-settings .cluster-warning {
+    margin-top: 1.25rem;
+    margin-bottom: 0;
+}
+
+// When the warning is there it already supplies the space above the buttons.
+.cluster-settings .cluster-warning + .cluster-actions {
+    margin-top: 0.6rem;
 }
 
 .overview-section {
@@ -8089,11 +8136,29 @@ table.dataTable thead>tr>th.sorting {
 
 // Overview table text cells stop at one line (overview_ui TRUNCATE_CELL), as
 // every row must be one line high for Scroller; the full value shows on hover.
+// Fills whatever width its column ended up with and cuts the text there. The
+// limit on how wide *content* may make a column is --dt-col-cap below, read
+// by app/js/dt-column-widths.js; the two used to be the one max-width, which
+// meant a column widened to fill the card went on showing its text cut at the
+// old cap inside an empty cell.
 .overview-truncate {
-    max-width: 20rem;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+// The overview tables fill their card: content alone rarely reaches the edge,
+// and the leftover goes to whichever columns are cutting their text short
+// (app/js/dt-column-widths.js, fill()). --dt-fill is the opt-in, so the
+// editable grids, whose columns answer to the data entered in them, are not
+// stretched by it.
+.overview-table {
+    --dt-col-cap: 20rem;
+}
+
+.dataTables_wrapper:has(.overview-table) {
+    --dt-fill: 1;
 }
 
 // Column headers never wrap: the tables scroll sideways rather than stack a

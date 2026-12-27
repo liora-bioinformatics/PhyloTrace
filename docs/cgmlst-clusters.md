@@ -215,17 +215,29 @@ threshold belong next to every name.
   shows read-only in Browse Entries and reaches a report, through the same
   derived-column path as the `mlst_` and `amr_` columns. The Clusters panel
   itself exports the stored table as CSV.
-- The MST tab keeps its own live clustering, now labelled **Cluster (this
-  plot)**. It follows the slider over whatever the plot shows and is numbered
-  by size. It is not stored and is not a name. Its sidebar has a **Cluster
-  definition** picker that bridges the two: picking a saved definition sets
-  the threshold *and* the missing-value policy to that definition's, so the
-  shaded regions are the assignment that was named rather than something near
-  it. Moving either control drops the picker back to *This plot*. Both halves
-  must match for the picker to claim a definition — the same distance under a
-  different policy is a different partition, and saying otherwise is the one
-  claim the picker exists not to make. Exploring thresholds there is the
-  point of the slider; what the picker adds is knowing when you have stopped.
+- The MST tab keeps its own live clustering, labelled **Cluster (this plot)**.
+  It follows the slider over whatever the plot shows and is numbered by size.
+  It is not stored and is not a name.
+- Its sidebar has a **Cluster definition** picker. On *This plot* the slider
+  clusters live, as it always has. On a saved definition the plot stops
+  computing and **reads that definition's own column** — the regions carry its
+  PT- labels, and the isolates it did not cluster, including those its gate
+  left out, are grey. The slider is then disabled: the distance is a fact
+  about the definition, not a control.
+
+  Reading it is the only way the two can be guaranteed to agree, and this is
+  the reason. A saved definition clusters the isolates at or above its
+  completeness gate, over the distance matrix of *those* isolates. The tree
+  spans every isolate on the plot. Dropping the gated-out nodes from the tree
+  afterwards does not give the definition's partition back: two eligible
+  isolates within the threshold of each other may be joined in the tree only
+  through a node the gate removed, and would come apart on the plot while the
+  definition holds them together. The MST-contains-single-linkage property is
+  a property of the whole vertex set, and a gate changes the vertex set.
+
+  Moving the distance or the missing-value policy drops the picker back to
+  *This plot*. The picker sets those two controls when a definition is chosen;
+  they never set the picker.
 
 ## Cluster alerts
 
@@ -290,10 +302,13 @@ there is something to say.
   isolates it gives the same grouping — on the 299-isolate *Legionella* set
   both produce 24 clusters at ≤ 10 with the same five largest. Three things
   can make them differ, and all three are visible: the stored run applies a
-  completeness gate and the plot does not, the stored run always covers the
-  whole database while the plot covers its selection, and the plot renumbers
-  by size on every redraw while a stored label is kept. A stored assignment
-  that disagrees with the MST is one of those three, not a different method.
+  completeness gate and the plot's own clustering does not, the stored run
+  always covers the whole database while the plot covers its selection, and
+  the plot renumbers by size on every redraw while a stored label is kept. A
+  stored assignment that disagrees with the MST is one of those three, not a
+  different method — and picking the definition in the MST's **Cluster
+  definition** box removes the question, because the plot then shows the
+  stored assignment itself rather than a recomputation of it.
 - Exporting a database does not carry the cluster tables. The receiving
   laboratory recomputes and gets the same grouping and the same anchors with
   labels of its own, which is the honest outcome — a label is local by

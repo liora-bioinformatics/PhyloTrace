@@ -480,6 +480,117 @@ test_that("nothing clusters below the threshold, and singletons are not clusters
   expect_identical(nrow(out$table), 0L)
 })
 
+# --- A saved definition's clusters, read rather than recomputed ---------------
+
+test_that("a stored assignment is read back as the plot's clusters", {
+  ids <- c("a", "b", "c", "d")
+  out <- mst_plot$mst_stored_clusters(
+    ids,
+    from = c("a", "b", "c"),
+    to = c("b", "c", "d"),
+    values = c("PT-0001", "PT-0001", "PT-0002", "PT-0002"),
+    isolates = c("a", "b", "c", "d")
+  )
+  expect_identical(out$node, c("PT-0001", "PT-0001", "PT-0002", "PT-0002"))
+  # The middle edge leaves its cluster, exactly as a computed one would.
+  expect_identical(is.na(out$edge), c(FALSE, TRUE, FALSE))
+  expect_identical(out$table$cluster, c("PT-0001", "PT-0002"))
+  expect_identical(out$table$isolates, c(2L, 2L))
+})
+
+test_that("an isolate the definition did not name leaves its node unclustered", {
+  # What the gate left out never reaches here - the caller drops the stored
+  # sentinels - so it arrives as an isolate with no entry at all, and must
+  # read as grey rather than as a cluster of its own.
+  out <- mst_plot$mst_stored_clusters(
+    ids = c("a", "b", "c"),
+    from = c("a", "b"),
+    to = c("b", "c"),
+    values = c("PT-0001", "PT-0001"),
+    isolates = c("a", "b")
+  )
+  expect_identical(out$node, c("PT-0001", "PT-0001", NA_character_))
+  expect_identical(out$table$cluster, "PT-0001")
+  expect_identical(nrow(out$table), 1L)
+})
+
+test_that("a collapsed node its isolates disagree about is in no cluster", {
+  # Colouring it for the majority would put a label on an isolate the
+  # definition did not give it to, which is the one thing reading the stored
+  # assignment is supposed to rule out.
+  out <- mst_plot$mst_stored_clusters(
+    ids = c("a\nb", "c\nd"),
+    from = "a\nb",
+    to = "c\nd",
+    values = c("PT-0001", "PT-0002", "PT-0003", "PT-0003"),
+    isolates = c("a", "b", "c", "d"),
+    sizes = mst_plot$mst_node_sizes(c("a\nb", "c\nd"))
+  )
+  expect_identical(out$node, c(NA_character_, "PT-0003"))
+  expect_identical(out$table$cluster, "PT-0003")
+  expect_identical(out$table$isolates, 2L)
+})
+
+test_that("stored clusters are ordered largest first, as computed ones are", {
+  out <- mst_plot$mst_stored_clusters(
+    ids = c("a", "b", "c", "d", "e"),
+    from = c("a", "b", "c", "d"),
+    to = c("b", "c", "d", "e"),
+    values = c("PT-0009", "PT-0002", "PT-0002", "PT-0002", "PT-0009"),
+    isolates = c("a", "b", "c", "d", "e")
+  )
+  expect_identical(out$table$cluster, c("PT-0002", "PT-0009"))
+  expect_identical(out$table$isolates, c(3L, 2L))
+})
+
+test_that("nothing stored leaves the plot with no clusters at all", {
+  out <- mst_plot$mst_stored_clusters(
+    ids = c("a", "b"),
+    from = "a",
+    to = "b",
+    values = character(0),
+    isolates = character(0)
+  )
+  expect_true(all(is.na(out$node)))
+  expect_identical(nrow(out$table), 0L)
+})
+
+test_that("the drawing takes its clusters from the column when one is named", {
+  # The contract .found_clusters() exists for: both passes of the drawing ask
+  # it, so the layout and the regions cannot be built from different answers.
+  ids <- c("a", "b", "c")
+  edges <- list(from = c("a", "b"), to = c("b", "c"), weight = c(1, 1))
+  meta <- data.frame(
+    isolate = c("a", "b", "c"),
+    cluster_t10 = c("PT-0001", "PT-0001", "Not clustered (incomplete)"),
+    stringsAsFactors = FALSE
+  )
+  stored <- impl$.found_clusters(
+    ids,
+    edges,
+    c(1L, 1L, 1L),
+    meta,
+    list(
+      cluster_column = "cluster_t10",
+      cluster_not_in = c("Unclustered", "Not clustered (incomplete)"),
+      cluster_threshold = 10
+    )
+  )
+  expect_identical(stored$node, c("PT-0001", "PT-0001", NA_character_))
+
+  # Without the column it is the threshold that decides, and at 10 alleles
+  # every one of these three is in one cluster - which is exactly the
+  # disagreement with the saved definition that naming the column resolves.
+  live <- impl$.found_clusters(
+    ids,
+    edges,
+    c(1L, 1L, 1L),
+    meta,
+    list(cluster_threshold = 10)
+  )
+  expect_identical(live$node, rep("Cluster 1", 3L))
+})
+
 test_that("a cluster's region follows its own subtree", {
   coords <- data.frame(
     id = c("a", "b", "c", "d"),

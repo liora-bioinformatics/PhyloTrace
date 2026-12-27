@@ -53,7 +53,14 @@ box::use(
   rlang[`%||%`],
 )
 box::use(
-  app / logic / clusters[cluster_runs],
+  app /
+    logic /
+    clusters[
+      CLUSTER_INCOMPLETE,
+      CLUSTER_UNCLUSTERED,
+      cluster_column,
+      cluster_runs,
+    ],
   app /
     logic /
     database_functions[load_db_scheme_overview, scheme_cluster_distance],
@@ -753,7 +760,7 @@ server <- function(
     # any database column even though no database has it. Written as a blanked
     # copy of a real row rather than built from scratch, so it keeps whatever
     # columns field_profiles() happens to produce.
-    .cluster_profile <- function(prof, threshold) {
+    .cluster_profile <- function(prof, threshold, stored = NULL) {
       row <- prof[1, , drop = FALSE]
       row[] <- lapply(row, function(x) x[NA_integer_])
       row$field <- MST_CLUSTER_FIELD
@@ -762,7 +769,11 @@ server <- function(
       # and carrying a label that survives a recompute; this one follows the
       # slider over whatever the plot is showing. Two different answers must
       # not wear one name in the same picker.
-      row$label <- "Cluster (this plot)"
+      row$label <- if (is.null(stored)) {
+        "Cluster (this plot)"
+      } else {
+        sprintf("Cluster \u2264 %s (saved)", threshold %||% "?")
+      }
       row$group <- "Clustering"
       row$subgroup <- ""
       row$role <- ""
@@ -770,13 +781,23 @@ server <- function(
       row$type_label <- "Category"
       # Its own sub-text: how many clusters there turn out to be is not known
       # until the frames are built, so the usual "N values" would be a guess.
-      row$description <- sprintf(
-        paste(
-          "At \u2264 %s alleles \u00b7 unclustered nodes in grey \u00b7",
-          "numbered by size, not stored"
-        ),
-        threshold %||% "?"
-      )
+      row$description <- if (is.null(stored)) {
+        sprintf(
+          paste(
+            "At \u2264 %s alleles \u00b7 unclustered nodes in grey \u00b7",
+            "numbered by size, not stored"
+          ),
+          threshold %||% "?"
+        )
+      } else {
+        sprintf(
+          paste(
+            "The saved definition's own labels, read from %s \u00b7 nodes it",
+            "did not cluster, and those its gate left out, in grey"
+          ),
+          stored
+        )
+      }
       # The only thing this number decides is a qualitative palette rather than
       # a gradient, and two is the floor: a cluster and everything outside it.
       row$levels <- 2L
@@ -807,7 +828,11 @@ server <- function(
       # plot in front of you.
       prof$description <- NA_character_
       rbind(
-        .cluster_profile(prof, fitted$mst_cluster_threshold),
+        .cluster_profile(
+          prof,
+          fitted$mst_cluster_threshold,
+          stored = stored_column()
+        ),
         prof
       )
     })
@@ -965,28 +990,39 @@ server <- function(
       tryCatch(cluster_runs(path), error = function(e) cluster_runs(NULL))
     })
 
-    # Which saved definition the controls are currently on, or NA for none.
-    # Both halves must match: the same distance under a different missing-value
-    # policy is a different partition, and calling it the saved definition
-    # would be the one claim this picker exists not to make.
-    on_definition <- shiny$reactive({
-      runs <- definitions()
-      if (!nrow(runs)) {
-        return(NA_character_)
+    # Which saved definition is being shown, as a character threshold, or NULL
+    # for "This plot". Held rather than derived: deriving it from the controls
+    # and then writing the controls from it - which is what this did - is a
+    # loop, and the client's echo of a programmatic selection arrives as an
+    # ordinary pick.
+    chosen <- shiny$reactiveVal(NULL)
+
+    # Exactly what was last pushed to the widget, so the echo can be told from
+    # a pick.
+    shown <- shiny$reactiveVal(NULL)
+
+    # Set when a saved definition is picked whose policy differs from the one
+    # in force; the parent owns that control (visualization_plot.R) and
+    # applies it.
+    request_na_handling <- shiny$reactiveVal(NULL)
+
+    # The column a saved definition wrote, which is where its clusters are
+    # read from. NULL whenever the plot is on its own clustering, or when the
+    # definition that was picked has since been deleted.
+    stored_column <- shiny$reactive({
+      pick <- chosen()
+      if (is.null(pick)) {
+        return(NULL)
       }
-      hit <- which(
-        runs$threshold == fitted$mst_cluster_threshold &
-          runs$na_policy == na_handling()
-      )
-      if (!length(hit)) NA_character_ else as.character(runs$threshold[[hit[[1]]]])
+      runs <- definitions()
+      if (!nrow(runs) || !pick %in% as.character(runs$threshold)) {
+        return(NULL)
+      }
+      cluster_column(as.integer(pick))
     })
 
-    # Refill and re-select. Derived from the controls rather than held as
-    # state, so moving the threshold or the policy drops the picker back to
-    # "This plot" on its own and the two can never disagree.
     shiny$observe({
       runs <- definitions()
-      here <- on_definition()
       choices <- c("This plot" = CUSTOM_DEFINITION)
       if (nrow(runs)) {
         saved <- as.character(runs$threshold)
@@ -997,30 +1033,37 @@ server <- function(
         )
         choices <- c(choices, saved)
       }
+      want <- list(choices = choices, selected = chosen() %||% CUSTOM_DEFINITION)
+      if (identical(want, shiny$isolate(shown()))) {
+        return()
+      }
+      shown(want)
       updateVirtualSelect(
         "mst_definition",
         session = session,
-        choices = choices,
-        selected = if (is.na(here)) CUSTOM_DEFINITION else here
+        choices = want$choices,
+        selected = want$selected
       )
     })
-
-    # Set when a saved definition is picked whose policy differs from the one
-    # in force; the parent owns that control (visualization_plot.R) and
-    # applies it.
-    request_na_handling <- shiny$reactiveVal(NULL)
 
     shiny$observeEvent(input$mst_definition, {
       picked <- input$mst_definition
       shiny$req(length(picked) == 1L, nzchar(picked))
-      # "This plot" is also what the observe above selects whenever the
-      # controls are not on a saved definition, so it is never an instruction.
+      if (identical(picked, shiny$isolate(shown())$selected)) {
+        return()
+      }
       if (identical(picked, CUSTOM_DEFINITION)) {
+        chosen(NULL)
         return()
       }
       runs <- definitions()
       row <- runs[as.character(runs$threshold) == picked, , drop = FALSE]
       shiny$req(nrow(row) == 1L)
+      chosen(picked)
+      # The distance and the policy are set to the definition's own, even
+      # though its clusters are now read rather than recomputed: the number on
+      # screen has to be the number the definition used, and the policy
+      # decides the distances the tree itself is built from.
       shiny$updateNumericInput(
         session,
         "mst_cluster_threshold",
@@ -1030,6 +1073,34 @@ server <- function(
       if (!identical(row$na_policy[[1]], na_handling())) {
         request_na_handling(row$na_policy[[1]])
       }
+    })
+
+    # Moving either control leaves the definition: the clusters shown would no
+    # longer be the ones those controls describe. One direction only - this
+    # can clear the selection, never make one - so there is no way back into
+    # the loop the picker used to be in.
+    shiny$observe({
+      pick <- chosen()
+      shiny$req(!is.null(pick))
+      runs <- shiny$isolate(definitions())
+      row <- runs[as.character(runs$threshold) == pick, , drop = FALSE]
+      still <- nrow(row) == 1L &&
+        isTRUE(all.equal(fitted$mst_cluster_threshold, row$threshold[[1]])) &&
+        identical(na_handling(), row$na_policy[[1]])
+      if (!still) {
+        chosen(NULL)
+      }
+    })
+
+    # While a definition is shown the distance is a fact about it, not a
+    # control: its clusters come from the column it wrote, so typing another
+    # number here would change nothing about them. Picking "This plot" gives
+    # the slider back.
+    shiny$observe({
+      shinyjs::toggleState(
+        id = "mst_cluster_threshold",
+        condition = is.null(chosen())
+      )
     })
 
     # --- Node size: one slider, one or two handles -------------------------
@@ -1551,6 +1622,15 @@ server <- function(
         show_clusters = input$mst_show_clusters,
         cluster_style = input$mst_cluster_style,
         cluster_threshold = fitted$mst_cluster_threshold,
+        # Set only while a saved definition is picked, and then the clusters
+        # are that definition's own, read from the column it wrote rather
+        # than recomputed here. The tree spans every isolate; the definition
+        # clustered only those at or above its completeness gate, so a
+        # recomputation over this tree would not be the same partition and
+        # the plot would disagree with the database variable of the same
+        # name. See mst_stored_clusters().
+        cluster_column = stored_column(),
+        cluster_not_in = c(CLUSTER_UNCLUSTERED, CLUSTER_INCOMPLETE),
         cluster_col_scale = input$mst_cluster_col_scale,
         cluster_width = fitted$mst_cluster_width,
         cluster_label_size = fitted$mst_cluster_label_size,

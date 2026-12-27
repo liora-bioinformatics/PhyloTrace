@@ -52,12 +52,22 @@ function box(cs) {
   return { extra: extra, floor: parseFloat(cs.minWidth) || 0 };
 }
 
-// Widest the text of `cell` is ever shown: the max-width of a wrapper that
-// cuts it short (the overview tables' `.overview-truncate`), else no limit.
+// Widest a column is sized from its content, as `--dt-col-cap` on the cell
+// (the overview tables set it; the grids leave it unset and are uncapped).
+//
+// Read from a custom property rather than from the truncating wrapper's own
+// max-width, which is what it used to be: that tied the cap to the width the
+// text is *shown* at, so a capped column could never be given the table's
+// leftover width - the wrapper would go on cutting the text at the old cap
+// inside a wider column. The wrapper is now `max-width: 100%` and fills
+// whatever the column ends up being; this is the separate question of how
+// wide content alone may make it.
 function textCap(cell) {
-  // Only a length caps it: `none`, or a percentage of the column itself.
-  var max = cell.firstElementChild ? getComputedStyle(cell.firstElementChild).maxWidth : "";
-  return /px$/.test(max) ? parseFloat(max) : Infinity;
+  var raw = getComputedStyle(cell).getPropertyValue("--dt-col-cap").trim();
+  if (!raw) return Infinity;
+  var px = parseFloat(raw);
+  if (!isFinite(px)) return Infinity;
+  return /rem$/.test(raw) ? px * parseFloat(getComputedStyle(document.documentElement).fontSize) : px;
 }
 
 // Raw values of column `col` for the rows at `rows` (indexes into aoData),
@@ -107,8 +117,10 @@ export function attachColumnWidths(api) {
   }
 
   // Width the widest of `rows`' values in `col` needs, and of the column's
-  // `hints` (plain text) when given.
-  function bodyWidth(col, rows, hints) {
+  // `hints` (plain text) when given. `out`, when given, records whether the
+  // cap is what decided the width - those are the columns that can still use
+  // more room, and the ones `fill()` gives the leftover to first.
+  function bodyWidth(col, rows, hints, out) {
     var style = cellStyle(col);
     if (!style) return 0;
     var b = box(style.cs);
@@ -120,6 +132,7 @@ export function attachColumnWidths(api) {
     (hints || []).forEach(function (text) {
       max = Math.max(max, textWidth(String(text), style.cs));
     });
+    if (out) out.capped = max > style.cap;
     return Math.max(b.floor, Math.min(max, style.cap) + b.extra);
   }
 
@@ -181,6 +194,52 @@ export function attachColumnWidths(api) {
     wrapper.style.setProperty("--dt-pinned-width", total + "px");
   }
 
+  /**
+   * Spreads the width the columns did not use over the columns that can use
+   * it, for a table that asked for it with `--dt-fill: 1`.
+   *
+   * Content alone rarely fills a card, and a table ending two thirds of the
+   * way across leaves the rest of the card blank. Done here rather than with
+   * `width: 100%` on the table, because the header and the body are separate
+   * tables in separate scroll ports: letting each distribute its own leftover
+   * would drift them apart. Both are laid out from the one <colgroup> this
+   * writes, so they cannot.
+   *
+   * Capped columns come first - they are the ones whose text is being cut
+   * short - and the leftover is shared between them in proportion to what
+   * they already have. With none capped every column grows instead, so a
+   * narrow table still reaches the edge.
+   */
+  function fill(capped) {
+    if (getComputedStyle(wrapper).getPropertyValue("--dt-fill").trim() !== "1") return;
+    var body = wrapper.querySelector(".dataTables_scrollBody");
+    var avail = body ? body.clientWidth : 0;
+    if (!avail) return;
+    var cols = api.columns(":visible").indexes().toArray();
+    var total = cols.reduce(function (sum, col) {
+      return sum + widths[col];
+    }, 0);
+    // SLACK per column is already in `widths`; a gap smaller than one pixel
+    // per column is not worth a redistribution that could round the table
+    // past its own scroll port.
+    var spare = avail - total - cols.length;
+    if (spare <= 0) return;
+    var targets = cols.filter(function (col) {
+      return capped[col];
+    });
+    if (!targets.length) targets = cols;
+    var base = targets.reduce(function (sum, col) {
+      return sum + widths[col];
+    }, 0);
+    if (base <= 0) return;
+    var given = 0;
+    targets.forEach(function (col, i) {
+      var add = i === targets.length - 1 ? spare - given : Math.floor((spare * widths[col]) / base);
+      widths[col] += add;
+      given += add;
+    });
+  }
+
   // Sizes every visible column from all rows and its header label.
   function refit() {
     var cols = api.columns(":visible").indexes().toArray();
@@ -190,9 +249,12 @@ export function attachColumnWidths(api) {
     // A server-side table holds only the rows fetched so far; its longest
     // values per column come along as the `widthHints` option instead.
     var hints = settings.oInit.widthHints || [];
+    var capped = {};
     widths = {};
     cols.forEach(function (col) {
-      widths[col] = bodyWidth(col, all, hints[col]);
+      var out = {};
+      widths[col] = bodyWidth(col, all, hints[col], out);
+      capped[col] = out.capped;
     });
     // Single-column header cells first, then any label spanning several
     // columns widens the last of them by what it lacks.
@@ -211,6 +273,7 @@ export function attachColumnWidths(api) {
     cols.forEach(function (col) {
       widths[col] = Math.ceil(widths[col] + SLACK);
     });
+    fill(capped);
     apply();
   }
 
