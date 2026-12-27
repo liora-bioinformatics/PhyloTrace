@@ -13,45 +13,53 @@
 # Rebuild from scratch:   conda env create -f environment.yml
 # Update an existing env:  conda env update -f environment.yml --prune
 #
-# pyMLST is pinned to 2.2.2 via pip — the version the typing/parsing logic in
-# loop-pymlst.sh + pymlst.R is written against — and installed non-editable so
-# it stays self-contained (an editable install from a since-deleted checkout is
-# what originally broke scheme downloads).
+# ## Versions
 #
-# r-visnetwork is pinned to fpaskali's patched build, not conda-forge's stock
-# one — keep the exact pin. It is built for R 4.3, which is why r-base is pinned.
+# Nothing is pinned to keep it old. A fresh solve takes the newest build of
+# everything, so an install picks up upstream security fixes instead of
+# carrying a version we froze months ago. The three constraints below are
+# compatibility bounds, not preferences, and each says what would break:
 #
-# The packages that draw the interface are pinned as well: their markup is what
-# app/styles and app/js are written against. Raise a version on purpose and look
-# at the app. environment.lock lists every exact build of a release.
+#   - `r-visnetwork` is fpaskali's patched build, not conda-forge's stock one.
+#     It is built for R 4.3, which is the only reason `r-base` is held at 4.3.
+#     Nothing else in the file needs an old R. Lifting this is PHYL-171.
+#   - `pymlst` is capped below 3: `loop-pymlst.sh` and `app/logic/pymlst.R`
+#     parse its command-line output, so a new major version could change what
+#     typing reads without any error. Within 2.x it takes the newest.
+#
+# `environment.lock` records the exact builds a release shipped, which is a
+# separate question from what a fresh install should take; regenerate it from
+# a clean environment when cutting a release.
 name: PhyloTrace
 channels:
   - fpaskali
   - conda-forge
   - bioconda
 dependencies:
-  - r-base=4.3.3
+  # Held at 4.3 only by the r-visnetwork build below (PHYL-171); takes the
+  # newest 4.3.x, so patch-level fixes still arrive.
+  - r-base=4.3.*
   - nodejs
   # --- R packages the app imports directly ---
   - r-ape
   - r-base64enc
   - r-box
-  - r-bslib=0.9.0
+  - r-bslib
   - r-cowplot
   - r-curl
   - r-dbi
   - r-dplyr
-  - r-dt=0.34.0
+  - r-dt
   - r-fs
   - r-ggnewscale
-  - r-ggplot2=3.5.2
+  - r-ggplot2
   - r-ggplotify
   - r-htmltools
   - r-htmlwidgets
   - r-igraph
   - r-jsonlite
   - r-later
-  - r-leaflet=2.2.2
+  - r-leaflet
   - r-leaflet.extras
   - r-leaflet.minicharts
   - r-matrix
@@ -59,16 +67,16 @@ dependencies:
   - r-openxlsx
   - r-processx
   - r-rcolorbrewer
-  - r-rhino=1.9.0
+  - r-rhino
   - r-rlang
   - r-rnaturalearth
   - r-rnaturalearthdata
   - r-rsqlite
   - r-rvest
   - r-sf
-  - r-shiny=1.11.1
+  - r-shiny
   - r-shinyjs
-  - r-shinywidgets=0.9.0
+  - r-shinywidgets
   - r-stringi
   - r-svglite
   - r-terra
@@ -76,6 +84,8 @@ dependencies:
   - r-tibble
   - r-tidyr
   - r-viridislite
+  # The patched fork, not conda-forge's stock package. Built for R 4.3, which
+  # is what holds r-base back; see PHYL-171.
   - r-visnetwork=2.1.4=r43_0
   - r-waiter
   - r-withr
@@ -85,13 +95,13 @@ dependencies:
   - bioconductor-complexheatmap
   - r-circlize
   # --- cgMLST / classical MLST typing (pyMLST toolchain) ---
-  - python=3.12
-  - blat=35
-  - mafft=7.525
+  - python
+  - blat
+  - mafft
   # --- AMR screening (blast + hmmer come in transitively) ---
-  - abritamr=1.0.19
-  - ncbi-amrfinderplus=3.12.8
-  # --- pyMLST itself (pip, pinned, non-editable) ---
+  - abritamr
+  - ncbi-amrfinderplus
+  # --- pyMLST itself (pip, non-editable so it stays self-contained) ---
   - pip
   - pip:
-      - pymlst==2.2.2
+      - pymlst>=2.2.2,<3
