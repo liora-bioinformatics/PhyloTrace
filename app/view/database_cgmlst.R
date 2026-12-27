@@ -1016,6 +1016,12 @@ clusters_server <- function(
       "cluster_threshold",
       value = scheme_cluster_distance(scheme())
     )
+    # A definition belongs to the database it was saved in. Carrying the
+    # selection over would leave the picker on a threshold the new database
+    # has nothing saved at, and - worse - leave its three controls locked
+    # against an edit the user never made.
+    chosen(NULL)
+    locked(FALSE)
   })
 
   # --- The picker, and the one direction it is allowed to act in -----------

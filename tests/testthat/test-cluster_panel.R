@@ -53,6 +53,9 @@ fixture <- function(thresholds = c(5L, 20L)) {
 }
 
 panel <- function(db) {
+  # A reactiveVal, so a test can open a second database in the same panel the
+  # way the app does - nav_insert keeps the module, only the path moves.
+  path <- if (is.function(db)) db else reactiveVal(db)
   bus <- db_events$new_bus()
   function(id) {
     moduleServer(id, function(input, output, session) {
@@ -60,9 +63,9 @@ panel <- function(db) {
         input,
         output,
         session,
-        db_path = reactive(db),
+        db_path = path,
         db_rev = bus,
-        overview = reactive(load_cgmlst_overview(db)),
+        overview = reactive(load_cgmlst_overview(path())),
         dists = new_dist_cache(bus)
       )
     })
@@ -211,5 +214,29 @@ test_that("discarding puts the stored settings back", {
 
     expect_identical(as.character(sent()[["cluster_gate"]]$value), "0")
     expect_true(grepl("edit_definition", links(output$definition_edit), fixed = TRUE))
+  })
+})
+
+test_that("opening another database drops the shown definition and unlocks", {
+  # A definition belongs to its database. Left in place, the picker would sit
+  # on a threshold the new database has saved nothing at, with three controls
+  # locked against an edit nobody made.
+  first <- fixture()
+  second <- fixture(thresholds = 30L)
+  path <- reactiveVal(first)
+  testServer(panel(path), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+    session$setInputs(definition = "20")
+    settle(session)
+    expect_true(grepl("edit_definition", links(output$definition_edit), fixed = TRUE))
+
+    path(second)
+    settle(session)
+    expect_null(output$definition_edit)
   })
 })
