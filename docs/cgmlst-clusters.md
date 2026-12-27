@@ -172,7 +172,14 @@ threshold belong next to every name.
   inheritance, the four tables, the appender and the caption.
 - Database > cgMLST Overview > **Clusters** writes an assignment; it is the
   only place that does. The panel's figures and table follow the three
-  controls as they move and write nothing; **Save** commits. A definition is
+  controls as they move and write nothing; **Save** commits. Above
+  `CLUSTER_AUTO_MAX` typed isolates (500) they stop following and a **Compute
+  clusters** button asks for the run instead: single linkage is quadratic in
+  the collection, so on a large database every touch of a control buys a
+  wait, and the card says it has no figures rather than leaving the last
+  run's under a distance they do not belong to. Picking a *saved* definition
+  is never gated — its figures are read off the run row and cost nothing at
+  any size. A definition is
   identified by its distance: the picker lists one entry per saved distance,
   and the gate and the missing-value policy are properties of that entry, not
   further axes to multiply it by. That is the same shape as EnteroBase's

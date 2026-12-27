@@ -77,6 +77,13 @@ share_of_total <- function(n, total) sprintf("%.1f%%", 100 * n / total)
 # cell would read as "this cluster has none"; it means "not computed here yet".
 anchor_or_dash <- function(x) ifelse(is.na(x) | !nzchar(x), "\u2014", x)
 
+# Typed isolates up to which the Clusters panel recomputes as the controls
+# move. Single linkage is quadratic in the collection, so the wait a change
+# of control buys grows quickly; past this the panel asks for the run with a
+# button instead. A round number rather than a measured one - what matters is
+# that a database small enough to feel instant keeps behaving that way.
+CLUSTER_AUTO_MAX <- 500L
+
 #' @export
 ui <- function(id) {
   ns <- shiny$NS(id)
@@ -99,6 +106,158 @@ ui <- function(id) {
               "below %s%% an isolate is flagged in Diagnostics. The median completeness shows the collection's average."
             ),
             format(LOW_COMPLETENESS)
+          )
+        )
+      )
+    ),
+    nav_panel(
+      "Clusters",
+      overview_ui$split_layout(
+        # No overlay of its own. This panel used to veil both result cards
+        # together with a custom spinner, which is the one spinner in the app
+        # that looked like nothing else: a recomputation here is an output
+        # recalculating, exactly as in the visualization tabs, so Shiny's own
+        # busy indicator is both the consistent answer and no code at all.
+        as_fill_carrier(shiny$div(
+          class = "cluster-results",
+          overview_ui$fill_card(
+            "Definition Summary",
+            shiny$uiOutput(ns("cluster_summary")),
+            body_class = "cluster-summary",
+            grow = FALSE,
+            hint = paste(
+              "What the definition beside this gives over the isolates in the",
+              "database now. The figures follow the controls as you change",
+              "them; nothing is written and no label is issued until you save."
+            )
+          ),
+          overview_ui$table_card(
+            ns,
+            "cg_clusters",
+            "Clusters",
+            "export_clusters",
+            "Loading clusters ...",
+            controls = shiny$actionLink(
+              ns("show_history"),
+              "Label history",
+              icon = shiny$icon("clock-rotate-left"),
+              class = "small"
+            ),
+            hint = paste(
+              "The clusters this definition gives. Once it is saved each one",
+              "carries a label, issued once per distance and kept as the",
+              "cluster grows or absorbs another, so it does not change meaning",
+              "between reports. The anchor is the smallest allele-profile hash",
+              "in the cluster: another laboratory holding the same isolates",
+              "computes the same anchor, which is what makes a cluster citable",
+              "outside this database. Label history records every label that",
+              "was issued, absorbed another, was split by a removal or stopped",
+              "being used, so a label quoted in an older report can be traced."
+            )
+          )
+        )),
+        overview_ui$fill_card(
+          "Cluster Definition",
+          shiny$div(
+            class = "cluster-settings",
+            virtualSelectInput(
+              ns("definition"),
+              label = "Definition",
+              # The state a database with nothing saved ends on anyway, so a
+              # fill that does not arrive leaves the picker honest rather
+              # than empty: "No options found" over a card already showing a
+              # saved definition is the worst of the two ways to be wrong.
+              choices = c("New definition ..." = "__new__"),
+              selected = "__new__",
+              hideClearButton = TRUE,
+              # Opens as a popup over the window, like every other picker in
+              # the app, rather than a dropdown spanning the page.
+              dropboxWrapper = "body",
+              showDropboxAsPopup = TRUE,
+              popupDropboxBreakpoint = "10000px",
+              width = "100%"
+            ),
+            # Which definitions exist is what the picker above lists; saying
+            # it again underneath was the same sentence twice.
+            shiny$uiOutput(ns("definition_edit")),
+            shiny$numericInput(
+              ns("cluster_threshold"),
+              "Allelic distance",
+              # scheme_cluster_distance()'s default, so the control and the
+              # per-database offer below cannot drift apart.
+              value = scheme_cluster_distance(NULL),
+              min = 0,
+              max = 10000,
+              step = 1
+            ),
+            shiny$uiOutput(ns("distance_source")),
+            shiny$numericInput(
+              ns("cluster_gate"),
+              "Completeness gate (% of loci called)",
+              value = CLUSTER_MIN_COMPLETENESS,
+              min = 0,
+              max = 100,
+              step = 1
+            ),
+            shiny$selectInput(
+              ns("cluster_na"),
+              "Missing values",
+              # The same three the plots offer, worded identically: it is the
+              # same decision, and a reader comparing a stored cluster with
+              # an MST should not have to work out which label means which.
+              choices = c(
+                "Ignore for pairwise comparison" = "ignore_na",
+                "Omit loci with missing values" = "omit",
+                "Treat missing as allele variant" = "category"
+              ),
+              selected = CLUSTER_NA_POLICY
+            ),
+            # Only on databases large enough to need it, and rendered from
+            # the server because that is where the size is known. Above the
+            # save and delete pair rather than among them: it answers the
+            # three controls over it, and it writes nothing.
+            shiny$uiOutput(ns("compute_ui")),
+            shiny$uiOutput(ns("definition_state")),
+            # Half the width each, and full height: they are the only two
+            # things this card does, there is room for them, and a warning
+            # about retiring labels sitting a few pixels above a small button
+            # reads as a caption rather than as the consequence of pressing
+            # it. `.cluster-actions` puts the space in.
+            shiny$div(
+              class = "cluster-actions",
+              shiny$actionButton(
+                ns("save_clusters"),
+                "Save definition",
+                class = "btn-primary",
+                icon = shiny$icon("object-group")
+              ),
+              # Inert rather than absent while nothing is stored here: a
+              # button that comes and goes as the distance is typed moves the
+              # Save button out from under the pointer.
+              shiny$actionButton(
+                ns("delete_clusters"),
+                "Delete",
+                class = "btn-outline-danger",
+                icon = shiny$icon("trash-can")
+              )
+            )
+          ),
+          # Fills the column, like the aside of every other tab here: nothing
+          # else belongs beside the definition, so a content-sized card would
+          # only leave the column blank below it.
+          # Three sentences, because this is a tooltip: the caveats a reader
+          # away from the app needs travel in the full caption, which every
+          # report carries, and are set out in docs/cgmlst-clusters.md.
+          hint = paste(
+            "Single linkage over every typed isolate in the database, never a",
+            "selection. The distance defaults to the cluster distance",
+            "cgMLST.org publishes for the scheme and the gate to the 90% of",
+            "loci it calls good targets; the missing-value policy changes the",
+            "distances, so all three define the assignment, are stored with it",
+            "and can be changed freely until you save. Labels are local to this",
+            "database and this distance - they are not cgMLST.org complex",
+            "types, EnteroBase HierCC codes or BIGSdb LIN codes, and a",
+            "threshold is a triage trigger, not evidence of transmission."
           )
         )
       )
@@ -176,150 +335,6 @@ ui <- function(id) {
               "tool versions they were typed with. One group means comparable allele",
               "distances; Current marks the scheme version the database carries now."
             )
-          )
-        )
-      )
-    ),
-    nav_panel(
-      "Clusters",
-      overview_ui$split_layout(
-        # Both result cards share one busy host: changing a setting recomputes
-        # the summary and the table together, and two overlays fading in over
-        # one another would read as two separate waits.
-        as_fill_carrier(shiny$div(
-          class = "cluster-results pt-delayed-busy",
-          shiny$div(
-            class = "cluster-busy",
-            shiny$div(class = "spinner-border", role = "status")
-          ),
-          overview_ui$fill_card(
-            "Definition Summary",
-            shiny$uiOutput(ns("cluster_summary")),
-            body_class = "cluster-summary",
-            grow = FALSE,
-            hint = paste(
-              "What the definition beside this gives over the isolates in the",
-              "database now. The figures follow the controls as you change",
-              "them; nothing is written and no label is issued until you save."
-            )
-          ),
-          overview_ui$table_card(
-            ns,
-            "cg_clusters",
-            "Clusters",
-            "export_clusters",
-            "Loading clusters ...",
-            controls = shiny$actionLink(
-              ns("show_history"),
-              "Label history",
-              icon = shiny$icon("clock-rotate-left"),
-              class = "small"
-            ),
-            hint = paste(
-              "The clusters this definition gives. Once it is saved each one",
-              "carries a label, issued once per distance and kept as the",
-              "cluster grows or absorbs another, so it does not change meaning",
-              "between reports. The anchor is the smallest allele-profile hash",
-              "in the cluster: another laboratory holding the same isolates",
-              "computes the same anchor, which is what makes a cluster citable",
-              "outside this database. Label history records every label that",
-              "was issued, absorbed another, was split by a removal or stopped",
-              "being used, so a label quoted in an older report can be traced."
-            )
-          )
-        )),
-        overview_ui$fill_card(
-          "Cluster Definition",
-          shiny$div(
-            class = "cluster-settings",
-            virtualSelectInput(
-              ns("definition"),
-              label = "Definition",
-              choices = character(0),
-              hideClearButton = TRUE,
-              # Opens as a popup over the window, like every other picker in
-              # the app, rather than a dropdown spanning the page.
-              dropboxWrapper = "body",
-              showDropboxAsPopup = TRUE,
-              popupDropboxBreakpoint = "10000px",
-              width = "100%"
-            ),
-            # Which definitions exist is what the picker above lists; saying
-            # it again underneath was the same sentence twice.
-            shiny$uiOutput(ns("definition_edit")),
-            shiny$numericInput(
-              ns("cluster_threshold"),
-              "Allelic distance",
-              # scheme_cluster_distance()'s default, so the control and the
-              # per-database offer below cannot drift apart.
-              value = scheme_cluster_distance(NULL),
-              min = 0,
-              max = 10000,
-              step = 1
-            ),
-            shiny$uiOutput(ns("distance_source")),
-            shiny$numericInput(
-              ns("cluster_gate"),
-              "Completeness gate (% of loci called)",
-              value = CLUSTER_MIN_COMPLETENESS,
-              min = 0,
-              max = 100,
-              step = 1
-            ),
-            shiny$selectInput(
-              ns("cluster_na"),
-              "Missing values",
-              # The same three the plots offer, worded identically: it is the
-              # same decision, and a reader comparing a stored cluster with
-              # an MST should not have to work out which label means which.
-              choices = c(
-                "Ignore for pairwise comparison" = "ignore_na",
-                "Omit loci with missing values" = "omit",
-                "Treat missing as allele variant" = "category"
-              ),
-              selected = CLUSTER_NA_POLICY
-            ),
-            shiny$uiOutput(ns("definition_state")),
-            # Half the width each, and full height: they are the only two
-            # things this card does, there is room for them, and a warning
-            # about retiring labels sitting a few pixels above a small button
-            # reads as a caption rather than as the consequence of pressing
-            # it. `.cluster-actions` puts the space in.
-            shiny$div(
-              class = "cluster-actions",
-              shiny$actionButton(
-                ns("save_clusters"),
-                "Save definition",
-                class = "btn-primary",
-                icon = shiny$icon("object-group")
-              ),
-              # Inert rather than absent while nothing is stored here: a
-              # button that comes and goes as the distance is typed moves the
-              # Save button out from under the pointer.
-              shiny$actionButton(
-                ns("delete_clusters"),
-                "Delete",
-                class = "btn-outline-danger",
-                icon = shiny$icon("trash-can")
-              )
-            )
-          ),
-          # Fills the column, like the aside of every other tab here: nothing
-          # else belongs beside the definition, so a content-sized card would
-          # only leave the column blank below it.
-          # Three sentences, because this is a tooltip: the caveats a reader
-          # away from the app needs travel in the full caption, which every
-          # report carries, and are set out in docs/cgmlst-clusters.md.
-          hint = paste(
-            "Single linkage over every typed isolate in the database, never a",
-            "selection. The distance defaults to the cluster distance",
-            "cgMLST.org publishes for the scheme and the gate to the 90% of",
-            "loci it calls good targets; the missing-value policy changes the",
-            "distances, so all three define the assignment, are stored with it",
-            "and can be changed freely until you save. Labels are local to this",
-            "database and this distance - they are not cgMLST.org complex",
-            "types, EnteroBase HierCC codes or BIGSdb LIN codes, and a",
-            "threshold is a triage trigger, not evidence of transmission."
           )
         )
       )
@@ -816,7 +831,10 @@ clusters_server <- function(
   # what lets the figures follow the controls: under a pairwise policy a
   # changed distance reuses the matrix outright and a changed gate slices it,
   # so only a changed policy pays for a recomputation.
-  dists = new_dist_cache(db_rev)
+  dists = new_dist_cache(db_rev),
+  # A formal so a test can put the cut within reach of a mock database
+  # instead of building a thousand isolates to cross it.
+  auto_max = CLUSTER_AUTO_MAX
 ) {
   ns <- session$ns
 
@@ -919,11 +937,35 @@ clusters_server <- function(
     if (is.null(got)) character(0) else got
   })
 
+  # Whether this database is small enough for the figures to follow the
+  # controls. They are meant to: seeing what a distance gives before saving
+  # it is the whole point of the card. But a clustering run grows with the
+  # square of the collection, and past a few hundred isolates every change
+  # of a control buys a wait - so above the cut the run is asked for instead.
+  # Counted over typed isolates rather than eligible ones, so the panel does
+  # not change its manners as the gate moves.
+  auto <- shiny$reactive({
+    s <- scope()
+    length(s$eligible) + length(s$excluded) <= auto_max
+  })
+
+  # The settings a run has actually been asked for, where asking is required.
+  asked <- shiny$reactiveVal(NULL)
+  shiny$observeEvent(input$compute_clusters, asked(settings()))
+
+  # True when the figures on screen would be of settings nobody asked about.
+  # Only ever true on the live side: a saved definition's figures are read
+  # from its run row, which costs nothing however large the database is, so
+  # browsing the saved definitions stays instant at any size.
+  awaiting <- shiny$reactive({
+    !saved() && !auto() && !identical(settings(), asked())
+  })
+
   # Computed only when the settings are not the stored ones: browsing the saved
   # definitions must not pay for a clustering run to produce figures that are
   # already on the run row.
   live <- shiny$reactive({
-    shiny$req(db_path(), !saved())
+    shiny$req(db_path(), !saved(), !awaiting())
     guard_db_read(
       "Computing the cluster assignment",
       cluster_preview(
@@ -1065,6 +1107,18 @@ clusters_server <- function(
   shiny$observe({
     runs <- definitions()
     want <- list(
+      # The mount generation is part of what was sent, not just of when. An
+      # update addressed to an input the page does not hold yet is dropped
+      # without a word, and these panels are inserted with nav_insert after
+      # this module's first flush - so the fill that carries the saved
+      # definitions went nowhere, the picker kept the empty choice list it
+      # was built with ("No options found"), and the guard below, seeing the
+      # same `want` it had already sent, never tried again. The summary card
+      # beside it read the same definitions straight from the database and
+      # showed them, which is how the two came to disagree on screen. Any
+      # later change - a save, a delete - sent a different `want` and the
+      # picker filled in, which is why pressing Update appeared to fix it.
+      mounted = ui_mounted(),
       choices = setNames(
         c("__new__", as.character(runs$threshold)),
         c(
@@ -1137,7 +1191,12 @@ clusters_server <- function(
     fill_from(row)
   })
 
+  # On ui_mounted() as well, like every other message this panel addresses to
+  # a control: a shinyjs toggle sent before nav_insert lands on nothing, and
+  # a disabled control that never got its message is indistinguishable from
+  # one nobody disabled.
   shiny$observe({
+    ui_mounted()
     lock <- locked()
     for (id in c("cluster_threshold", "cluster_gate", "cluster_na")) {
       toggleState(id, condition = !lock)
@@ -1169,6 +1228,7 @@ clusters_server <- function(
   # same thing, but it is on the other side of the tab and a destructive save
   # should announce itself where the pointer already is.
   shiny$observe({
+    ui_mounted()
     shiny$updateActionButton(
       session,
       "save_clusters",
@@ -1180,6 +1240,10 @@ clusters_server <- function(
         "Update"
       }
     )
+    # Nothing to save until the run has been made: the dialog quotes the
+    # cluster count, and a definition should not be named on figures nobody
+    # has seen. Always enabled where the panel computes as you type.
+    toggleState("save_clusters", condition = !awaiting())
   })
 
   # Where the number in the control came from. One line, because the control
@@ -1267,6 +1331,7 @@ clusters_server <- function(
   # Delete acts on the distance the controls are on; the picker is how another
   # definition is reached. Inert while nothing is stored there.
   shiny$observe({
+    ui_mounted()
     toggleState("delete_clusters", condition = nrow(run()) > 0L)
   })
 
@@ -1518,6 +1583,14 @@ clusters_server <- function(
 
   output$cg_clusters <- renderDT({
     render_info("output$cg_clusters")
+    # The clusters of the last settings are not the clusters of these ones,
+    # and leaving them on screen under a changed distance is the one thing
+    # this table must never do.
+    if (awaiting()) {
+      return(overview_ui$message_table(
+        "Press Compute clusters to see what these settings give."
+      ))
+    }
     if (saved()) {
       shiny$req(!is.null(stored()))
       if (!nrow(stored())) {
@@ -1537,7 +1610,6 @@ clusters_server <- function(
   output$cluster_summary <- shiny$renderUI({
     render_info("output$cluster_summary")
     this <- run()
-    seen <- figures()
     state <- if (saved()) {
       c("Saved", "text-bg-success")
     } else if (nrow(this)) {
@@ -1546,17 +1618,45 @@ clusters_server <- function(
       c("Unsaved", "text-bg-secondary")
     }
 
+    # The variable name belongs on this line, beside the badge that says
+    # whether it exists yet: it is the name of the thing the whole card
+    # describes. It used to have a sentence of its own under the tiles,
+    # which also repeated the badge in words.
+    headline <- shiny$p(
+      class = "cluster-identity",
+      shiny$span(class = paste("badge", state[[2]]), state[[1]]),
+      shiny$tags$code(cluster_column(threshold()), class = "cluster-variable"),
+      shiny$span(sprintf(
+        "\u2264 %d alleles \u00b7 gate %g%% \u00b7 %s",
+        threshold(),
+        gate(),
+        CLUSTER_NA_LABELS[[na_policy()]]
+      ))
+    )
+
+    # The settings are known, so the line above is true; the figures are not,
+    # so there are none. Showing the last run's tiles under a changed
+    # distance would be a lie the reader has no way to spot.
+    if (awaiting()) {
+      return(shiny$tagList(
+        headline,
+        shiny$p(
+          class = "cluster-note text-muted small mb-0",
+          sprintf(
+            paste(
+              "Nothing is computed yet. This database holds more than %s",
+              "isolates, so the run is made when you ask for it rather than",
+              "on every change of a setting."
+            ),
+            format(auto_max, big.mark = ",")
+          )
+        )
+      ))
+    }
+
+    seen <- figures()
     shiny$tagList(
-      shiny$p(
-        class = "cluster-identity",
-        shiny$span(class = paste("badge", state[[2]]), state[[1]]),
-        shiny$span(sprintf(
-          "\u2264 %d alleles \u00b7 gate %g%% \u00b7 %s",
-          threshold(),
-          gate(),
-          CLUSTER_NA_LABELS[[na_policy()]]
-        ))
-      ),
+      headline,
       overview_ui$stat_grid(
         stat_tile("Clusters", fmt(seen$clusters), "object-group"),
         stat_tile("Clustered", fmt(seen$clustered), "vial"),
@@ -1599,30 +1699,38 @@ clusters_server <- function(
             nrow(stored())
           )
         )
-      },
-      # Only what the tiles and the badge above do not already say. The run
-      # caption used to be printed here in full, which repeated the distance,
-      # the gate, the policy and three of the five figures - and stated the
-      # clustered count wrongly besides. It still travels with every report,
-      # where it is the only description there is; here it was noise.
-      shiny$p(
-        class = "cluster-note text-muted small mb-0",
-        if (saved()) {
-          sprintf(
-            "Saved as the variable %s, over %s loci of the scheme.",
-            cluster_column(threshold()),
-            format(this$loci[[1]], big.mark = ",")
-          )
-        } else if (nrow(this)) {
-          "Not saved: the figures above are what a save would give."
-        } else {
-          sprintf(
-            "Not saved: saving issues labels and adds the variable %s.",
-            cluster_column(threshold())
-          )
-        }
+      }
+      # Nothing else. Everything a closing sentence here could say - the
+      # state, the settings, the variable name, the figures - is already on
+      # the line above or in the tiles. The run caption, which says it all in
+      # prose, travels with every report, where it is the only description
+      # there is; on the card it was the same thing a third time.
+    )
+  })
+
+  # Absent entirely on a database the panel keeps up with, so the common case
+  # carries no control it does not need. Present but inert once the figures
+  # on screen are of these settings, rather than disappearing: a button that
+  # comes and goes under the pointer is how the wrong one gets pressed.
+  output$compute_ui <- shiny$renderUI({
+    render_info("output$compute_ui")
+    if (auto()) {
+      return(NULL)
+    }
+    shiny$div(
+      class = "cluster-compute",
+      shiny$actionButton(
+        ns("compute_clusters"),
+        "Compute clusters",
+        class = "btn-outline-primary w-100",
+        icon = shiny$icon("play")
       )
     )
+  })
+
+  shiny$observe({
+    ui_mounted()
+    toggleState("compute_clusters", condition = awaiting())
   })
 
   # Only beside the button, and only when the click is destructive: the summary
@@ -1638,6 +1746,13 @@ clusters_server <- function(
         nrow(stored())
       )
     )
+  })
+
+  # Inert while a run is still only a request: `rows()` has nothing to give
+  # and the download would come back empty rather than say why.
+  shiny$observe({
+    ui_mounted()
+    toggleState("export_clusters", condition = !awaiting())
   })
 
   output$export_clusters <- shiny$downloadHandler(

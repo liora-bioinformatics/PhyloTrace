@@ -7403,55 +7403,9 @@ table.dataTable thead>tr>th.sorting {
 
 // The Clusters tab's main column: the summary card over the cluster table,
 // spaced like the stacked cards of every other cgMLST panel (.scheme-info-main
-// sets the same gap) and the positioning context for the busy veil below.
+// sets the same gap).
 .cluster-results {
-    position: relative;
     gap: var(--bs-gutter-x, 1.5rem);
-}
-
-// Shown by app/js/delayed-busy.js only once a recomputation runs past a short
-// delay, so following the controls with the mouse never flickers a spinner,
-// and a slow run never looks frozen. The figures underneath stay legible: the
-// veil says "being replaced", not "gone".
-.cluster-busy {
-    position: absolute;
-    inset: 0;
-    z-index: 3;
-    display: grid;
-    place-items: center;
-    background-color: rgba(var(--bs-body-bg-rgb), 0.6);
-    opacity: 0;
-    visibility: hidden;
-    transition:
-        opacity 0.2s ease,
-        visibility 0s linear 0.2s;
-
-    // The dark accent every other veil over content uses (.viz-spinner-dark,
-    // the MST/Tree/Map loading overlays). The brand green belongs to the two
-    // whole-page waits - the landing page's database switch and the analysis
-    // dashboard's stack - and reading it over a table in the Database Browser,
-    // where no neighbouring panel shows anything but DataTables' own spinner,
-    // made a routine recomputation look like a different kind of event.
-    .spinner-border {
-        width: 2.25rem;
-        height: 2.25rem;
-        border-width: 0.2rem;
-        color: var(--dark);
-    }
-}
-
-.cluster-results.is-busy .cluster-busy {
-    opacity: 1;
-    visibility: visible;
-    transition: opacity 0.2s ease;
-}
-
-// While the veil is up the summary and the table under it are both
-// recalculating, and Shiny's own busy spinner on each would show through it as
-// a second and third spinner below the first. Same contract as the
-// visualization stages' `.is-loading .recalculating::after` above.
-[data-shiny-busy-spinners] .cluster-results.is-busy .recalculating::after {
-    display: none;
 }
 
 // Cluster-alert dialog (app/logic/cluster_watch.R) ---------------------------
@@ -7546,6 +7500,17 @@ table.dataTable thead>tr>th.sorting {
     line-height: 1.35;
 }
 
+// The database column this definition is (or would be) stored as. Set as code
+// because that is what it is - a column name to be typed in a filter or read
+// in an export - not prose to be skimmed.
+.cluster-variable {
+    padding: 0.1rem 0.4rem;
+    border-radius: 0.25rem;
+    background-color: rgba(var(--bs-body-color-rgb), 0.07);
+    color: inherit;
+    font-size: 0.9em;
+}
+
 // The note under a control explains that control, so it sits against it
 // rather than a field's width away from it.
 .cluster-settings .cluster-note {
@@ -7595,6 +7560,13 @@ table.dataTable thead>tr>th.sorting {
 // The warning that a save would retire labels is the consequence of the
 // button under it, not a caption on the control above, so it is set apart
 // from both.
+// Answers the three controls above it, so it keeps a control's gap to them
+// and a wider one to the save/delete pair, which it is not part of.
+.cluster-settings .cluster-compute {
+    margin-top: 0.25rem;
+    margin-bottom: 0.4rem;
+}
+
 .cluster-settings .cluster-warning {
     margin-top: 1.25rem;
     margin-bottom: 0;

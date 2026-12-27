@@ -52,7 +52,7 @@ fixture <- function(thresholds = c(5L, 20L)) {
   db
 }
 
-panel <- function(db) {
+panel <- function(db, mounted = reactiveVal(0L), auto_max = 500L) {
   # A reactiveVal, so a test can open a second database in the same panel the
   # way the app does - nav_insert keeps the module, only the path moves.
   path <- if (is.function(db)) db else reactiveVal(db)
@@ -66,7 +66,9 @@ panel <- function(db) {
         db_path = path,
         db_rev = bus,
         overview = reactive(load_cgmlst_overview(path())),
-        dists = new_dist_cache(bus)
+        ui_mounted = mounted,
+        dists = new_dist_cache(bus),
+        auto_max = auto_max
       )
     })
   }
@@ -217,6 +219,38 @@ test_that("discarding puts the stored settings back", {
   })
 })
 
+test_that("the picker is filled again once the panel is in the page", {
+  # The bug this guards, seen on every first open of a database that had
+  # definitions saved in it: these panels are inserted with nav_insert after
+  # the module's first flush, the fill carrying the saved definitions was
+  # addressed to a control that did not exist yet and was dropped, and the
+  # observer - having already recorded that it sent exactly this - never
+  # tried again. The picker read "No options found" beside a summary card
+  # showing a saved definition, and only a save or a delete woke it up.
+  db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+
+    sent <- recorder(session)
+    mounted(1L)
+    settle(session)
+
+    fill <- sent()[["definition"]]
+    expect_false(is.null(fill))
+    # The widget's choices travel as a JSON blob under `options`.
+    choices <- as.character(fill$options)
+    expect_true(grepl("New definition", choices, fixed = TRUE))
+    expect_true(grepl("5 alleles", choices, fixed = TRUE))
+    expect_true(grepl("20 alleles", choices, fixed = TRUE))
+  })
+})
+
 test_that("opening another database drops the shown definition and unlocks", {
   # A definition belongs to its database. Left in place, the picker would sit
   # on a threshold the new database has saved nothing at, with three controls
@@ -238,5 +272,72 @@ test_that("opening another database drops the shown definition and unlocks", {
     path(second)
     settle(session)
     expect_null(output$definition_edit)
+  })
+})
+
+# --- Asking before computing, on a collection too big to keep up ------------
+
+test_that("a small database computes without being asked", {
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 7,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+    # No button at all: the figures follow the controls, as they always have.
+    expect_null(output$compute_ui)
+    expect_true(grepl("stat-box", links(output$cluster_summary), fixed = TRUE))
+  })
+})
+
+test_that("a large database waits to be asked, and a saved definition does not", {
+  # `auto_max = 1` puts the 12-isolate fixture over the cut.
+  db <- fixture()
+  testServer(panel(db, auto_max = 1L), {
+    session$setInputs(
+      cluster_threshold = 7,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+
+    # Nothing is stored at 7, so nothing is computed: the settings are shown,
+    # the figures are not, and the card says why rather than leaving the
+    # previous run's tiles up under a distance they do not belong to.
+    summary <- links(output$cluster_summary)
+    expect_true(grepl("Nothing is computed yet", summary, fixed = TRUE))
+    expect_false(grepl("stat-box", summary, fixed = TRUE))
+    expect_true(grepl("compute_clusters", links(output$compute_ui), fixed = TRUE))
+
+    session$setInputs(compute_clusters = 1)
+    settle(session)
+    expect_true(grepl("stat-box", links(output$cluster_summary), fixed = TRUE))
+
+    # A saved definition's figures are read off its run row, so the size of
+    # the database never comes into it.
+    session$setInputs(definition = "20")
+    settle(session)
+    summary <- links(output$cluster_summary)
+    expect_true(grepl("stat-box", summary, fixed = TRUE))
+    expect_false(grepl("Nothing is computed yet", summary, fixed = TRUE))
+  })
+})
+
+test_that("the variable name is on the badge line and nothing repeats it", {
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 20,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+    summary <- links(output$cluster_summary)
+    expect_true(grepl("cluster_t20", summary, fixed = TRUE))
+    # The sentence that used to sit under the tiles saying the same thing.
+    expect_false(grepl("Saved as the variable", summary, fixed = TRUE))
+    expect_false(grepl("Not saved:", summary, fixed = TRUE))
   })
 })

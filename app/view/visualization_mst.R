@@ -1001,6 +1001,18 @@ server <- function(
     # a pick.
     shown <- shiny$reactiveVal(NULL)
 
+    # Whether the widget is in the page yet. This server is built in the same
+    # flush that nav_insert's the tab, and the client applies input messages
+    # before it inserts the tab - so the fill carrying the saved definitions
+    # is addressed to a control that does not exist and is dropped, leaving
+    # the picker on the one static choice it was built with. Shiny reports an
+    # input only once its binding is live, so the first report is the one
+    # signal that cannot be early; `want` carries it, which makes the fill
+    # repeat exactly once, when it can land. visualization_plot.R meets the
+    # same ordering with a 150ms delay; this does not have to guess.
+    mounted <- shiny$reactiveVal(FALSE)
+    shiny$observeEvent(input$mst_definition, mounted(TRUE), once = TRUE)
+
     # Set when a saved definition is picked whose policy differs from the one
     # in force; the parent owns that control (visualization_plot.R) and
     # applies it.
@@ -1033,7 +1045,11 @@ server <- function(
         )
         choices <- c(choices, saved)
       }
-      want <- list(choices = choices, selected = chosen() %||% CUSTOM_DEFINITION)
+      want <- list(
+        mounted = mounted(),
+        choices = choices,
+        selected = chosen() %||% CUSTOM_DEFINITION
+      )
       if (identical(want, shiny$isolate(shown()))) {
         return()
       }
