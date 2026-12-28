@@ -45,16 +45,24 @@ jobs:
         with:
           use-public-rspm: true
 
+      # Everything imported by test-external_links.R, the app modules it loads and the helper-*.R
+      # files, which testthat loads before any test file.
       - name: Install the packages the link check needs
         uses: r-lib/actions/setup-r-dependencies@1e03434f9fdf4224c0fdecbfa86c12cc9505979a # v2.14.1
         with:
           packages: |
             any::box
+            any::config
             any::curl
+            any::fs
+            any::htmltools
+            any::httpuv
             any::jsonlite
             any::leaflet.providers
+            any::processx
             any::rlang
             any::testthat
+            any::withr
           needs: check
           dependencies: '"hard"'
 
@@ -65,11 +73,17 @@ jobs:
           set -o pipefail
           cat > "$RUNNER_TEMP/link-check.R" <<'RSCRIPT'
           options(box.path = normalizePath("../.."))
-          testthat::test_file(
+          results <- testthat::test_file(
             "test-external_links.R",
             reporter = "summary",
             stop_on_failure = TRUE
           )
+          # Without a package or the network testthat skips tests, or the whole file (which leaves
+          # no results), and the run would pass with links unchecked.
+          results <- as.data.frame(results)
+          if (!nrow(results) || any(results$skipped)) {
+            stop("Some links were not checked, see the skipped tests above.")
+          }
           RSCRIPT
           Rscript "$RUNNER_TEMP/link-check.R" 2>&1 | tee "$RUNNER_TEMP/link-check.txt"
 
