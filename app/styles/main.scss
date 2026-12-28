@@ -1803,7 +1803,7 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     height: 100%;
     border-radius: var(--bs-border-radius, 0.375rem);
     background-color: var(--bs-tertiary-bg);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--pt-card-shadow);
     transition: box-shadow 0.18s ease;
 }
 
@@ -6144,6 +6144,22 @@ html .shiny-bound-output[id^="app-typing-"] {
     }
 }
 
+// One edge for every card: this shadow, no line. bslib draws a card inside
+// another one - every card on a tabbed page - flat with a line instead. The
+// stat tiles stay flat: they are parts of a card, not cards beside it.
+:root {
+    --pt-card-shadow: 0 0 2px 0 rgba(29, 31, 33, 0.14), 0 2px 4px 0 rgba(29, 31, 33, 0.16);
+}
+
+[data-bs-theme="dark"] {
+    --pt-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 6px 0 rgba(0, 0, 0, 0.45);
+}
+
+.bslib-card.card:not(.stat-box, .plot-card) {
+    border-color: transparent;
+    box-shadow: var(--pt-card-shadow);
+}
+
 .bslib-card>.card-header {
     background-color: #fafafa;
 }
@@ -6577,11 +6593,6 @@ html .shiny-bound-output[id^="app-typing-"] {
     background-image: var(--bs-primary-rgb);
 }
 
-.ad-group-stack .bslib-card {
-    border: 1px solid #000000;
-    border-radius: 4px;
-}
-
 .bootstrap-select .dropdown-menu {
     box-shadow: 0 0 5px 0 #8a8a8a;
 }
@@ -6687,14 +6698,6 @@ html .shiny-bound-output[id^="app-typing-"] {
 // one ellipsised line with no way to read it.
 .selectize-dropdown .option {
     overflow-wrap: anywhere;
-}
-
-[data-bs-theme="dark"] .ad-group-stack .bslib-card {
-    border: 1px solid #ffffff;
-}
-
-[data-bs-theme="dark"] .ad-plot-box {
-    box-shadow: 0 1px 3px rgb(255 255 255 / 25%);
 }
 
 // Typing-in-progress indicator: a nav_item that renders nothing (see
@@ -7481,6 +7484,10 @@ table.dataTable thead>tr>th.sorting {
 // the rest, down to a few rows; on a shorter window the column scrolls.
 .cluster-aside {
     overflow-y: auto;
+    // Room for the cards' shadow, which a scrolling box cuts off at its edge;
+    // the margin keeps the cards where they are.
+    padding: 6px;
+    margin: -6px;
 
     >.card {
         flex-shrink: 0;

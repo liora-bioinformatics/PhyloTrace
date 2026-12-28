@@ -23,8 +23,8 @@ PAIRWISE_POLICIES <- c("ignore_na", "category")
 
 #' Create a Distance Matrix Cache
 #'
-#' One cache per session, created by app/view/visualization.R and handed to every
-#' distance engine.
+#' One cache per session, created by app/main.R and handed to every distance
+#' engine and to the Clusters panel.
 #'
 #' Validity follows the revision bus, the same contract as the shared metadata
 #' store (app/logic/db_store.R): entries belong to one database path and one

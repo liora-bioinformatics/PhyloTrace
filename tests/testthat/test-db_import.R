@@ -26,6 +26,7 @@ box::use(
       suggest_rename
     ],
   app / logic / database_functions[remove_isolates],
+  app / logic / db_import,
   app / logic / mlst_scheme[mlst_scheme_info, store_mlst_scheme],
   app / logic / provenance[store_provenance],
 )
@@ -69,6 +70,29 @@ test_that("isolate_profile_hashes keys by isolate and excludes ref", {
   expect_setequal(names(h), c("A", "B"))
   expect_false("ref" %in% names(h))
   expect_true(all(nchar(h) == 64L))
+})
+
+test_that("the fast profile digests are the ones the query defines", {
+  db <- pair(local_tempdir())$local
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  on.exit(DBI::dbDisconnect(con))
+  run <- function(sql) DBI::dbExecute(con, sql)
+  # Names whose order depends on the collation, a locus found twice, the same
+  # row twice, and an allele without a hash.
+  run("INSERT INTO mlst (souche, gene, seqid) SELECT 'b_\u00e9', gene, seqid FROM mlst WHERE souche = 'A'")
+  run("INSERT INTO mlst (souche, gene, seqid) SELECT '\u00c4', gene, seqid FROM mlst WHERE souche = 'B'")
+  run("INSERT INTO mlst (souche, gene, seqid) SELECT souche, gene, seqid FROM mlst WHERE souche = 'B'")
+  run("INSERT INTO mlst (souche, gene, seqid) SELECT 'A', gene, seqid + 1 FROM mlst WHERE souche = 'A' LIMIT 1")
+  run("INSERT INTO mlst (souche, gene, seqid) SELECT 'A', gene, 99999 FROM mlst WHERE souche = 'A' LIMIT 1")
+
+  fns <- attr(db_import, "namespace")
+  fast <- fns$.profiles_in_r(con, "main")
+  expect_equal(length(fast), 4L)
+  expect_identical(fast, fns$.profiles_in_sql(con, "main"))
+
+  # Two hashes for one sequence: left to the query.
+  run("INSERT INTO hashes (id, hash) SELECT id, 'other' FROM hashes LIMIT 1")
+  expect_identical(fns$.profiles_in_r(con, "main"), NULL)
 })
 
 test_that("collisions are classified by allele profile, not by name alone", {

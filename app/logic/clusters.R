@@ -1286,15 +1286,19 @@ cluster_stale <- function(
 #' or a report is written, not for a redraw.
 #'
 #' @param db_path Character path to the database.
+#' @param overview,keys What the caller has read already, as [cluster_stale()].
+#'   Only evaluated when a definition is saved.
 #' @return Integer vector of allelic distances, empty when all are current.
 #' @export
-stale_definitions <- function(db_path) {
+stale_definitions <- function(
+  db_path,
+  overview = load_cgmlst_overview(db_path),
+  keys = ready_profile_hashes(db_path)
+) {
   thresholds <- cluster_runs(db_path)$threshold
-  keys <- if (length(thresholds)) ready_profile_hashes(db_path)
-  if (!length(keys)) {
+  if (!length(thresholds) || !length(keys)) {
     return(integer(0))
   }
-  overview <- load_cgmlst_overview(db_path)
   Filter(
     function(thr) isTRUE(cluster_stale(db_path, thr, overview, keys)),
     thresholds

@@ -6,9 +6,11 @@ box::use(
 )
 box::use(
   app / logic / cgmlst_overview[load_cgmlst_overview],
+  app / logic / database_functions[load_db_scheme_overview],
   app / logic / db_events,
   app / logic / db_guard[guard_db_read],
   app / logic / db_store,
+  app / logic / dist_cache[new_dist_cache],
   app / view / database_amr,
   app / view / database_browser,
   app / view / database_cgmlst,
@@ -116,7 +118,12 @@ server <- function(
   # `db_store$new_store()` default would silently construct a store pinned to
   # its own reactive(NULL), never reflecting the real database regardless of
   # what db_path was passed.
-  store = db_store$new_store(db_path = db_path, db_rev = db_rev)
+  store = db_store$new_store(db_path = db_path, db_rev = db_rev),
+  dist_cache = new_dist_cache(db_rev),
+  # FALSE while a database is still opening. The cgMLST reads below take
+  # seconds on a large one, and the hidden panels that want them would run
+  # them ahead of the table the user is waiting for.
+  opened = reactive(TRUE)
 ) {
   moduleServer(id, function(input, output, session) {
     # Every cgMLST figure of the database, summarised once per change and
@@ -124,12 +131,28 @@ server <- function(
     # either does. `isolates` because typing, removal and merges move every
     # count; `schema` because a merge or restore can replace the scheme itself.
     cg_overview <- reactive({
-      req(db_path())
+      req(db_path(), opened())
       db_events$depend(db_rev, "isolates", "schema")
       guard_db_read(
         "Loading the cgMLST overview",
         load_cgmlst_overview(db_path())
       )
+    })
+    all_keys <- database_clusters$profile_keys(db_path, db_rev)
+    cg_keys <- reactive({
+      req(opened())
+      all_keys()
+    })
+    # A default distance set in the Clusters panel is a line of the scheme
+    # table and no reason to count every allele again.
+    cg_typing <- reactive({
+      out <- cg_overview()
+      db_events$depend(db_rev, "clusters")
+      out$scheme <- guard_db_read(
+        "Loading the cgMLST scheme",
+        load_db_scheme_overview(db_path())
+      )
+      out
     })
 
     # Start each interface module's server under its own namespace and forward
@@ -158,10 +181,15 @@ server <- function(
         # type needs), so both need to know when their markup was rebuilt.
         import = list(ui_mounted = ui_mounted, typing_active = typing_active),
         export = list(ui_mounted = ui_mounted, store = store),
-        cgmlst_overview = list(overview = cg_overview),
+        cgmlst_overview = list(overview = cg_typing),
         # Seeds its distance control from the scheme when a database opens,
         # which is before these panels are in the page.
-        cgmlst_clusters = list(overview = cg_overview, ui_mounted = ui_mounted),
+        cgmlst_clusters = list(
+          overview = cg_overview,
+          ui_mounted = ui_mounted,
+          keys = cg_keys,
+          dist_cache = dist_cache
+        ),
         mlst_overview = list(show_setup = show_scheme_setup),
         list()
       )
@@ -191,7 +219,9 @@ server <- function(
     list(
       pending = browse_entries_vals$pending,
       custom_pending = custom_vals$pending,
-      imported = import_vals$imported
+      imported = import_vals$imported,
+      cg_overview = cg_overview,
+      cg_keys = cg_keys
     )
   })
 }

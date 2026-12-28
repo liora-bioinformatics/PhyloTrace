@@ -541,7 +541,11 @@ server <- function(
   # Wired to whatever db_path/db_rev this call actually received - see
   # database.R's server() for why the default can't just be
   # `db_store$new_store()`.
-  store = db_store$new_store(db_path = db_path, db_rev = db_rev)
+  store = db_store$new_store(db_path = db_path, db_rev = db_rev),
+  # Distance matrices, shared by every Tree and MST tab and the Clusters panel.
+  # Plain memory, not a reactive: engines ask it on Generate and it checks the
+  # revision bus itself. See app/logic/dist_cache.R.
+  dist_cache = new_dist_cache(db_rev)
 ) {
   moduleServer(id, function(input, output, session) {
     ns <- session$ns
@@ -628,11 +632,6 @@ server <- function(
         custom_cols = attr(meta, "custom_cols")
       )
     })
-
-    # Distance matrices, shared by every Tree and MST tab of this session. Plain
-    # memory, not a reactive: engines ask it on Generate and it checks the
-    # revision bus itself. See app/logic/dist_cache.R.
-    dist_cache <- new_dist_cache(db_rev)
 
     staged_sets <- reactive({
       db_events$depend(db_rev, "staged")

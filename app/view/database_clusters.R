@@ -282,11 +282,12 @@ clusters_server <- function(
   db_rev,
   overview,
   ui_mounted = shiny$reactive(0L),
-  # One matrix cache per open module, as the visualization tabs have. It is
-  # what lets the figures follow the controls: under a pairwise policy a
+  # The session's distance matrix cache, shared with the Tree and MST tabs. It
+  # is what lets the figures follow the controls: under a pairwise policy a
   # changed distance reuses the matrix outright and a changed gate slices it,
   # so only a changed policy pays for a recomputation.
   dists = new_dist_cache(db_rev),
+  keys = profile_keys(db_path, db_rev),
   # A formal so a test can put the cut within reach of a mock database
   # instead of building a thousand isolates to cross it.
   auto_max = CLUSTER_AUTO_MAX
@@ -376,21 +377,6 @@ clusters_server <- function(
   # settings and inventing one for a figure on screen is how a provisional
   # number ends up in a report.
   saved <- shiny$reactive(nrow(run()) > 0L && is.null(redefines()))
-
-  # The anchors are read from the profile hashes, which cost about a second on
-  # a few hundred isolates and change only when the isolates do - never when a
-  # setting moves. Held here rather than re-read inside each recomputation,
-  # which is what made a changed distance cost as much as a changed policy
-  # even with the matrix already in the cache.
-  keys <- shiny$reactive({
-    shiny$req(db_path())
-    db_events$depend(db_rev, "isolates", "schema", "staged")
-    got <- guard_db_read(
-      "Reading the isolate profile hashes",
-      ready_profile_hashes(db_path())
-    )
-    if (is.null(got)) character(0) else got
-  })
 
   # Whether this database is small enough for the figures to follow the
   # controls. They are meant to: seeing what a distance gives before saving
@@ -486,10 +472,10 @@ clusters_server <- function(
   })
 
   # The scheme's key/value table, which carries the cluster distance. Bumped on
-  # "schema" so setting a local distance below is picked up at once.
+  # "clusters" so setting a local distance below is picked up at once.
   scheme <- shiny$reactive({
     shiny$req(db_path())
-    db_events$depend(db_rev, "schema")
+    db_events$depend(db_rev, "schema", "clusters")
     guard_db_read(
       "Reading the scheme's cluster distance",
       load_db_scheme_overview(db_path())
@@ -862,7 +848,7 @@ clusters_server <- function(
     if (db_failed(ok)) {
       return()
     }
-    db_events$bump(db_rev, "schema")
+    db_events$bump(db_rev, "clusters")
     show_toast(
       type = "success",
       title = "Default definition set",
@@ -880,7 +866,7 @@ clusters_server <- function(
       set_local_cluster_distance(db_path(), NULL)
     )
     if (!db_failed(ok)) {
-      db_events$bump(db_rev, "schema")
+      db_events$bump(db_rev, "clusters")
     }
   })
 
@@ -1053,7 +1039,6 @@ clusters_server <- function(
         "Clearing the database's default distance",
         set_local_cluster_distance(db_path(), NULL)
       )
-      db_events$bump(db_rev, "schema")
     }
     db_events$bump(db_rev, "clusters")
     # Back to a blank definition: the one that was selected no longer exists,
@@ -1082,7 +1067,11 @@ clusters_server <- function(
         threshold(),
         gate(),
         na_policy(),
-        dist_fn = dists$get
+        dist_fn = dists$get,
+        # What the panel has read already. NULL without hashes, so that the save
+        # makes the ones that are missing.
+        overview = overview(),
+        keys = if (length(keys())) keys()
       )
     )
     if (db_failed(ok)) {
@@ -1099,7 +1088,6 @@ clusters_server <- function(
         "Setting the database's default distance",
         set_local_cluster_distance(db_path(), ok$threshold)
       )
-      db_events$bump(db_rev, "schema")
     }
     db_events$bump(db_rev, "clusters")
     # What was being edited is now what is stored, so the panel goes back to
@@ -1357,8 +1345,33 @@ clusters_server <- function(
   )
 }
 
+#' The profile hashes the anchors are read from, one per isolate.
+#'
+#' They take seconds on a thousand isolates and change only when the isolates
+#' do, never with a setting, so they are held rather than read again by each
+#' recomputation, save and staleness check.
+#'
+#' @param db_path Reactive path to the database.
+#' @param db_rev A bus from `db_events::new_bus()`.
+#' @return Reactive with a named character vector, empty when the database
+#'   cannot answer without being hashed first.
+#' @export
+profile_keys <- function(db_path, db_rev) {
+  shiny$reactive({
+    shiny$req(db_path())
+    db_events$depend(db_rev, "isolates", "schema", "staged")
+    got <- guard_db_read(
+      "Reading the isolate profile hashes",
+      ready_profile_hashes(db_path())
+    )
+    if (is.null(got)) character(0) else got
+  })
+}
+
 #' @param overview Reactive with the database's `load_cgmlst_overview()`,
 #'   loaded once in database.R for this module and cgMLST Typing.
+#' @param keys Reactive with the profile hashes, as [profile_keys()].
+#' @param dist_cache The session's matrix cache (app/logic/dist_cache.R).
 #' @param ui_mounted Advances when this interface is (re-)inserted into the
 #'   page: the module seeds controls from the database, and a message to an
 #'   input the page does not hold yet is dropped.
@@ -1369,7 +1382,9 @@ server <- function(
   session_reset = shiny$reactive(0L),
   db_rev = db_events$new_bus(),
   overview,
-  ui_mounted = shiny$reactive(0L)
+  ui_mounted = shiny$reactive(0L),
+  keys = profile_keys(db_path, db_rev),
+  dist_cache = new_dist_cache(db_rev)
 ) {
   shiny$moduleServer(id, function(input, output, session) {
     # Put the loading overlays back while a newly opened database's tables draw.
@@ -1380,6 +1395,16 @@ server <- function(
 
     help$server("help", topic = "cgmlst_clusters")
 
-    clusters_server(input, output, session, db_path, db_rev, overview, ui_mounted)
+    clusters_server(
+      input,
+      output,
+      session,
+      db_path,
+      db_rev,
+      overview,
+      ui_mounted,
+      dists = dist_cache,
+      keys = keys
+    )
   })
 }

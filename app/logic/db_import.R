@@ -74,7 +74,9 @@ CUSTOM_TABLES <- c("phylotrace_custom_fields", "phylotrace_custom_values")
   pt_import_ix_hashes_id = "CREATE INDEX IF NOT EXISTS pt_import_ix_hashes_id ON hashes(id)"
 )
 
-# Canonical query for fetching allele profile digests per isolate.
+# Canonical query for fetching allele profile digests per isolate. `.profiles()`
+# builds the same text in R, which is several times faster on a large database,
+# and falls back to this for a file it cannot read that way.
 .PROFILE_SQL <- "
   SELECT isolate, group_concat(gh, char(10) ORDER BY gh) AS profile FROM (
     SELECT DISTINCT m.souche AS isolate, m.gene || char(9) || h.hash AS gh
@@ -177,6 +179,10 @@ release_source <- function(prep) {
 
 # Computes SHA-256 profile digests for all isolates in the specified schema.
 .profiles <- function(con, schema) {
+  .profiles_in_r(con, schema) %||% .profiles_in_sql(con, schema)
+}
+
+.profiles_in_sql <- function(con, schema) {
   df <- DBI$dbGetQuery(
     con,
     sprintf(.PROFILE_SQL, schema),
@@ -186,6 +192,47 @@ release_source <- function(prep) {
     return(stats::setNames(character(0), character(0)))
   }
   stats::setNames(as.character(sha256(df$profile)), df$isolate)
+}
+
+# The digests of .PROFILE_SQL without making SQLite sort millions of long
+# texts: each distinct allele's line is written and ranked once, and every
+# isolate then only sorts ranks. NULL when the tables hold what they never
+# should - a NULL, or two hashes for one sequence.
+.profiles_in_r <- function(con, schema) {
+  calls <- DBI$dbGetQuery(
+    con,
+    sprintf("SELECT souche, gene, seqid FROM %s.mlst WHERE souche <> ?", schema),
+    params = list(REF_SOUCHE)
+  )
+  hashes <- unique(DBI$dbGetQuery(con, sprintf("SELECT id, hash FROM %s.hashes", schema)))
+  if (!nrow(calls) || anyNA(calls) || anyNA(hashes) || anyDuplicated(hashes$id)) {
+    return(NULL)
+  }
+
+  genes <- unique(calls$gene)
+  allele <- match(calls$seqid, hashes$id)
+  known <- !is.na(allele)
+  if (!any(known)) {
+    return(NULL)
+  }
+  cell <- (match(calls$gene, genes) - 1) * nrow(hashes) + allele
+  cells <- unique(cell[known])
+  lines <- enc2utf8(paste0(
+    genes[(cells - 1) %/% nrow(hashes) + 1],
+    "\t",
+    hashes$hash[(cells - 1) %% nrow(hashes) + 1]
+  ))
+  # Byte order, which is how SQLite compares text.
+  by_line <- order(lines, method = "radix")
+  lines <- lines[by_line]
+  ranks <- split(match(cell[known], cells[by_line]), calls$souche[known])
+
+  out <- vapply(
+    ranks,
+    function(r) as.character(sha256(paste(lines[sort(unique(r))], collapse = "\n"))),
+    character(1)
+  )
+  out[order(enc2utf8(names(out)), method = "radix")]
 }
 
 #' Generate Isolate Profile Hashes

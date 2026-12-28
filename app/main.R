@@ -59,6 +59,7 @@ box::use(
   app / logic / db_guard[db_failed, guard_db, report_db_failure],
   app / logic / db_integrity[routine_check],
   app / logic / db_store[new_store],
+  app / logic / dist_cache[new_dist_cache],
   app / logic / logging[log_event, or_log, start_session_log],
   app / logic / own_page[from_own_page],
   # Both used in later(), where the linter does not look.
@@ -466,6 +467,14 @@ server <- function(id) {
     # answer rather than one per consumer.
     store <- new_store(db_path = db_path, db_rev = db_rev)
 
+    # Allelic distance matrices, shared by the Clusters panel and every Tree and
+    # MST tab, so the same isolates are compared once.
+    dist_cache <- new_dist_cache(db_rev)
+
+    # FALSE from the click on a database until its first page is drawn. Holds
+    # back the reads that would otherwise run ahead of it.
+    db_opened <- reactiveVal(FALSE)
+
     TYPING_vals <- typing$server(
       "typing",
       db_path = db_path,
@@ -559,7 +568,11 @@ server <- function(id) {
     # move because a file was opened.
     prompt_for_stale_clusters <- function(path) {
       stale <- tryCatch(
-        stale_definitions(path),
+        stale_definitions(
+          path,
+          DATABASE_vals$cg_overview(),
+          DATABASE_vals$cg_keys()
+        ),
         error = or_log("Checking the cluster definitions", integer(0))
       )
       if (!length(stale)) {
@@ -648,7 +661,9 @@ server <- function(id) {
       ui_mounted = ui_mounted,
       db_rev = db_rev,
       store = store,
-      typing_active = TYPING_vals$typing_active
+      typing_active = TYPING_vals$typing_active,
+      dist_cache = dist_cache,
+      opened = db_opened
     )
 
     # The database changed underneath the open session, so offer a reload —
@@ -755,7 +770,8 @@ server <- function(id) {
       launch_ctx = ANALYSIS_DASHBOARD_vals$request_add_plot,
       open_ctx = ANALYSIS_DASHBOARD_vals$request_open_plot,
       db_rev = db_rev,
-      store = store
+      store = store,
+      dist_cache = dist_cache
     )
 
     # A pick in the dashboard's navbar menu.
@@ -841,6 +857,7 @@ server <- function(id) {
     observeEvent(
       LANDING_PAGE_vals$loading_started(),
       {
+        db_opened(FALSE)
         db_load_card <<- landing_page$loading_card(LANDING_PAGE_vals$selected_db())
         db_load_waiter <<- Waiter$new(
           id = NULL,
@@ -1064,18 +1081,38 @@ server <- function(id) {
           later_in_session(session, function() {
             nav_select(id = "tabs", selected = start_tab)
             ui_mounted(ui_mounted() + 1L)
-            prompt_for_clusters(db_path)
+            # The overlay stays until the page under it is drawn. Which output
+            # that is depends on the tab, so the page is asked when the server
+            # has had nothing to do for half a second - or after 30, so that
+            # nothing can leave the user behind the overlay.
+            runjs(sprintf(
+              paste0(
+                "(function(){var quiet=0,n=0,t=setInterval(function(){",
+                "var busy=$('html').hasClass('shiny-busy')||",
+                "$('.recalculating:visible').length>0;",
+                "quiet=busy?0:quiet+1;",
+                "if(quiet>=5||++n>=300){clearInterval(t);",
+                "Shiny.setInputValue('%s',Date.now(),{priority:'event'});}",
+                "},100);})();"
+              ),
+              ns("page_drawn")
+            ))
           })
-
-          # The overlay has already been visible for the duration of the work
-          # above, so hold it for one short extra buffer after the panels are
-          # ready - long enough that "Preparing workspace ..." is legible
-          # rather than swapped out the instant it appears. Hidden
-          # asynchronously via later() so this and the panel insertion above
-          # land in separate flushes and both are actually painted.
-          later_in_session(session, function() w$hide(), delay = 1)
         }))
       })
+    })
+
+    observeEvent(input$page_drawn, {
+      path <- db_path()
+      if (!is.null(db_load_waiter)) {
+        db_load_waiter$hide()
+      }
+      # In a tick of its own, so that the page is on screen before the reads
+      # held back until now begin.
+      later_in_session(session, function() {
+        db_opened(TRUE)
+        prompt_for_clusters(path)
+      }, delay = 0.2)
     })
 
     # Increment data_reset so every subscribed module observer fires and

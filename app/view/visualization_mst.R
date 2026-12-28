@@ -920,7 +920,7 @@ server <- function(
     # not the same kind of fact, and attributing the second to the provider
     # would be worse than attributing it to nobody.
     scheme_threshold <- shiny$reactive({
-      db_events$depend(db_rev, "schema")
+      db_events$depend(db_rev, "schema", "clusters")
       path <- db_path()
       if (is.null(path) || !nzchar(path) || !file.exists(path)) {
         return(NULL)
