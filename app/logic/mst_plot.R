@@ -1650,9 +1650,9 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
 # --- 4. Clustering -----------------------------------------------------------
 
 # `scheme_cluster_distance()` (once `mst_threshold_default()`) used to live
-# here. It reads a database's scheme, not a drawing, so it sits next to `load_db_scheme_overview()` in
-# app/logic/database_functions.R, where the stored-cluster panel can reach it
-# without importing the plotting module.
+# here. It reads a database's scheme, not a drawing, so it sits next to
+# `load_db_scheme_overview()` in app/logic/database_functions.R, where the
+# stored-cluster panel can reach it without importing the plotting module.
 
 #' The cluster assignment offered as a variable to map, rather than only as a
 #' shaded region.

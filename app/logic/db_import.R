@@ -120,7 +120,11 @@ ready_profile_hashes <- function(db_path) {
     return(NULL)
   }
   on.exit(DBI$dbDisconnect(con))
-  if (!isTRUE(tryCatch(.hashes_complete(con), error = or_log("Checking the allele hashes", FALSE)))) {
+  complete <- tryCatch(
+    .hashes_complete(con),
+    error = or_log("Checking the allele hashes", FALSE)
+  )
+  if (!isTRUE(complete)) {
     return(NULL)
   }
   tryCatch(.profiles(con, "main"), error = or_log("Reading the profile hashes"))
