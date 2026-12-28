@@ -2,5 +2,42 @@ linters:
   linters_with_defaults(
     defaults = box.linters::rhino_default_linters,
     line_length_linter = line_length_linter(100),
-    object_name_linter = object_name_linter(styles = c("snake_case", "symbols", "SNAKE_CASE"))
+    # Also the views' reactiveValues: Typing, State, TYPING_vals.
+    object_name_linter = object_name_linter(
+      styles = c("snake_case", "symbols", "SNAKE_CASE"),
+      regexes = c(state = "^[A-Z][a-z]+$", view = "^[A-Z_]+_vals$")
+    ),
+    # The order inside box::use() is by topic in this project, and how many
+    # functions a file attaches says nothing about it.
+    box_alphabetical_calls_linter = NULL,
+    box_func_import_count_linter = NULL,
+    # Takes the path at the top of each file for code.
+    commented_code_linter = NULL,
+    # Does not see uses inside later(), observers and reactive domains.
+    unused_declared_object_linter = NULL,
+    # An error handler must log what it swallows: or_log() in
+    # app/logic/logging.R. Where the error is no failure, say why in a comment
+    # `# expected: ...` on the line above.
+    quiet_error_linter = make_linter_from_xpath(
+      "//SYMBOL_SUB[text() = 'error']
+        /following-sibling::expr[1][FUNCTION]
+        /expr[last()][
+          NUM_CONST or NULL_CONST or STR_CONST
+          or (count(.//SYMBOL_FUNCTION_CALL) <= 1
+              and not(.//SYMBOL[not(text() = 'NA')])
+              and .//SYMBOL_FUNCTION_CALL[
+                text() = 'list' or text() = 'c' or text() = 'character'
+                or text() = 'integer' or text() = 'numeric' or text() = 'logical'
+                or text() = 'data.frame' or text() = 'invisible'
+              ])
+          or (OP-LEFT-BRACE and count(expr) <= 1
+              and not(expr[expr or SYMBOL]))
+        ]
+        /ancestor::expr[FUNCTION][1][
+          not(@line1 = //COMMENT[contains(text(), '# expected:')]/@line1)
+          and not(@line1 - 1 = //COMMENT[contains(text(), '# expected:')]/@line1)
+        ]",
+      "Log the error with or_log(), or say why it is expected: `# expected: ...` above.",
+      level = "file"
+    )()
   )

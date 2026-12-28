@@ -20,6 +20,7 @@ box::use(
   app / logic / clusters[cluster_run_caption, cluster_runs],
   app / logic / db_connect[connect],
   app / logic / field_labels[CLUSTER_COL_PREFIX, field_labels_for],
+  app / logic / logging[or_log],
   app / logic / note_markdown[note_html],
   app / logic / overview_common[tally],
   app / logic / overview_ui[count_label],
@@ -231,7 +232,7 @@ elements <- function(plots, notes, images) {
 .snapshot <- function(plot) {
   snap <- tryCatch(
     parse_json(plot$inputs_json, simplifyVector = TRUE),
-    error = function(e) NULL
+    error = or_log("Reading a plot's settings")
   )
   if (is.list(snap)) snap else list()
 }

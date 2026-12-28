@@ -13,6 +13,8 @@ box::use(
 
 box::use(
   app / logic / custom_import[read_import_table],
+  app / logic / fasta[fasta_records],
+  app / logic / logging[or_log],
 )
 
 #' Scheme Import Limits
@@ -221,18 +223,11 @@ parse_fasta_lines <- function(lines) {
   if (first > 1L && any(nzchar(trimws(lines[seq_len(first - 1L)])))) {
     stop("the file does not start with a FASTA header ('>' line)", call. = FALSE)
   }
-  lines <- lines[first:length(lines)]
-  header <- header[first:length(header)]
-  record <- cumsum(header)
-  ids <- sub("^>\\s*", "", lines[header])
-  ids <- sub("\\s.*$", "", ids)
-  body <- split(lines[!header], factor(record[!header], levels = seq_along(ids)))
-  seqs <- vapply(body, paste, character(1), collapse = "")
+  out <- fasta_records(lines)
   data.frame(
-    id = ids,
-    sequence = toupper(gsub("[[:space:]]", "", seqs)),
-    stringsAsFactors = FALSE,
-    row.names = NULL
+    id = sub("\\s.*$", "", sub("^\\s*", "", out$header)),
+    sequence = toupper(gsub("[[:space:]]", "", out$sequence)),
+    stringsAsFactors = FALSE
   )
 }
 
@@ -354,12 +349,12 @@ read_lines_capped <- function(path, max_bytes) {
 #'   or `"binary"`.
 #' @export
 sniff_file <- function(path) {
-  magic <- tryCatch(readBin(path, "raw", n = 4L), error = function(e) raw(0))
+  magic <- tryCatch(readBin(path, "raw", n = 4L), error = or_log("Reading a scheme file", raw(0)))
   if (length(magic) >= 4L && identical(magic, as.raw(c(0x50, 0x4b, 0x03, 0x04)))) {
     return("zip")
   }
   # file() decompresses gzip transparently, so a .fasta.gz reads like a FASTA.
-  lines <- tryCatch(read_lines_capped(path, 65536L), error = function(e) NULL)
+  lines <- tryCatch(read_lines_capped(path, 65536L), error = or_log("Reading a scheme file"))
   if (is.null(lines)) {
     return("binary")
   }

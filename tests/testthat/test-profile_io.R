@@ -18,6 +18,7 @@ box::use(
       allele_fasta,
       build_profile_table,
       clean_cell,
+      decode_xml_refs,
       detect_value_kind,
       export_typing_results,
       format_profile,
@@ -31,6 +32,27 @@ box::use(
       write_delim_table
     ],
 )
+
+test_that("decode_xml_refs decodes what it can and leaves the rest alone", {
+  expect_identical(decode_xml_refs("Z&#252;rich"), "Z\u00fcrich")
+  expect_identical(decode_xml_refs("&#x4EAC;"), "\u4eac")
+  expect_identical(decode_xml_refs("a &amp; b &lt;c&gt;"), "a & b <c>")
+  # No reference at all, and a value that is not one.
+  expect_identical(decode_xml_refs(c("plain", NA)), c("plain", NA))
+  expect_identical(decode_xml_refs("50 & 60"), "50 & 60")
+  # A reference naming no character: left as it stands rather than aborting
+  # the whole import. intToUtf8() answers NA for a surrogate or a value past
+  # U+10FFFF, and an NA replacement would error.
+  expect_identical(decode_xml_refs("a&#55296;b"), "a&#55296;b")
+  expect_identical(decode_xml_refs("x&#xD800;y"), "x&#xD800;y")
+  expect_identical(decode_xml_refs("x&#1200000;y"), "x&#1200000;y")
+  expect_identical(decode_xml_refs("x&#0;y"), "x&#0;y")
+  # One good and one impossible reference in the same vector.
+  expect_identical(
+    decode_xml_refs(c("Z&#252;rich", "a&#55296;b")),
+    c("Z\u00fcrich", "a&#55296;b")
+  )
+})
 
 fixture <- function(dir) {
   db <- file.path(dir, "local.db")

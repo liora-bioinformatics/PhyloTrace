@@ -186,7 +186,7 @@ test_that("a background check returns the same diagnosis", {
 })
 
 test_that("the modal flow diagnoses, repairs on confirmation and leaves", {
-  integrity_view <- box::use(app / view / db_integrity)
+  box::use(integrity_view = app / view / db_integrity)
   path <- healthy_db(local_tempdir())
   smash_page(path, 0x0D, "ISO[0-9]{3}g0")
   left <- 0L

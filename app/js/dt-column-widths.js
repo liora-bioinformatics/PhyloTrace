@@ -194,6 +194,10 @@ export function attachColumnWidths(api) {
       table.classList.add("dt-pinned-cols");
     });
     wrapper.style.setProperty("--dt-pinned-width", total + "px");
+    // Sideways scrolling only for columns that do not fit. Left to `auto`, the
+    // two scrollbars take room from each other and bring each other up.
+    var port = wrapper.querySelector(".dataTables_scrollBody");
+    if (port && fills()) port.style.overflowX = total > room() ? "auto" : "hidden";
   }
 
   // Whether the table asked to fill its card, and the width it has for it.

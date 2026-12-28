@@ -79,9 +79,9 @@ box::use(
     logic /
     database_functions[load_db_scheme_overview, sync_metadata_table],
   app / logic / functions[render_info],
-  app / logic / logging[typing_log_file, log_event],
+  app / logic / logging[typing_log_file, log_event, or_log],
   app / logic / provenance[overview_value, scheme_provenance, store_provenance],
-  app / logic / ui_hold[hold_on_click, hold_ui, release_ui],
+  app / logic / ui_hold[hold_on_click, release_ui],
   app /
     logic /
     mlst_scheme[
@@ -96,13 +96,16 @@ box::use(
       CG_IDENTITY_DEFAULT,
       CLA_COVERAGE_DEFAULT,
       CLA_IDENTITY_DEFAULT,
+      cg_completeness,
       cg_outcome,
       clamlst_alembic,
       conda_env,
       db_species,
       existing_strains,
+      new_log_reader,
       parse_tool_meta,
       parse_typing_log,
+      read_new_lines,
       scheme_size,
       start_typing,
       store_clamlst_results,
@@ -293,6 +296,19 @@ st_cell <- function(status, st, state) {
   )
 }
 
+# Which selected files lose their isolate name to an earlier one. pyMLST names
+# the isolate after the file, so A.fasta and A.fa both want to be "A": it types
+# the first and refuses the rest with "already present in the base", which the
+# app read as a duplicate of a file in the same run (PB-112). `out` marks the
+# files that are not being typed anyway; those claim no name, so they never
+# push a later file out of the queue.
+#' @export
+later_duplicate <- function(strains, out = logical(length(strains))) {
+  repeated <- logical(length(strains))
+  repeated[!out] <- duplicated(strains[!out])
+  repeated
+}
+
 # Bootstrap badge class per typing outcome. Bootstrap 5 (shipped with bslib)
 # provides these `text-bg-*` utilities, so no custom CSS is needed.
 status_badge <- function(status) {
@@ -316,6 +332,7 @@ status_badge_class <- function(status) {
     Stopped = "text-bg-warning",
     "Will be typed" = "text-bg-success",
     "Name in database" = "text-bg-warning",
+    "Name repeated" = "text-bg-warning",
     Skipped = "text-bg-warning",
     "text-bg-light"
   )
@@ -420,7 +437,7 @@ results_columns <- list(
   list(
     name = "Completeness",
     tip = paste(
-      "Share of the scheme's loci called.",
+      "Share of the scheme's loci called and kept (Removed ones do not count).",
       "A low value points to a poor assembly or a species mismatch."
     )
   ),
@@ -1073,6 +1090,7 @@ server <- function(
       # holds that isolate name. Settled from the names alone, before any
       # hashing, so it is known the moment Start is clicked.
       skipped_strains = character(0),
+      repeated_strains = character(0),
       # Rows of the last pre-run check worth reporting: files skipped for a
       # taken isolate name, and files typed despite duplicating stored assembly
       # content. Drives the "Duplicate Check" panel, which is the only lasting
@@ -1144,6 +1162,7 @@ server <- function(
       persisted$missing <- character(0)
       # parse_typing_log()'s memo of the log sections already classified.
       persisted$parsed <- new.env(parent = emptyenv())
+      persisted$log <- new_log_reader()
     }
     reset_persisted()
 
@@ -1229,7 +1248,7 @@ server <- function(
       if (length(unconfirmed)) {
         found <- tryCatch(
           strains_with_calls(db_path(), unconfirmed),
-          error = function(e) NULL
+          error = or_log("Confirming stored allele calls")
         )
         if (!is.null(found)) {
           persisted$calls <- union(persisted$calls, found)
@@ -1295,7 +1314,7 @@ server <- function(
               pymlst_version = pymlst_version,
               refs = refs
             ),
-            error = function(e) FALSE
+            error = or_log("Storing classical MLST results", FALSE)
           )
           record("cla", results$strain[i], stored)
           touched <- union(touched, results$strain[i])
@@ -1334,7 +1353,7 @@ server <- function(
               point_mutations = !is.na(organism),
               identity = NA_real_
             ),
-            error = function(e) FALSE
+            error = or_log("Storing AMR results", FALSE)
           )
           record("amr", strain, stored)
           touched <- union(touched, strain)
@@ -1363,7 +1382,7 @@ server <- function(
         } else {
           tryCatch(
             store_genome_hash(db_path(), strain, file, digest = cached),
-            error = function(e) FALSE
+            error = or_log("Storing the genome hash", FALSE)
           )
         }
         record("hash", strain, stored)
@@ -1442,12 +1461,12 @@ server <- function(
                   cg_partial_genes = results$partial[i],
                   cg_filled_genes = results$filled[i],
                   cg_removed_genes = results$removed[i],
-                  cg_completeness = if (
-                    !is.na(locus_count) &&
-                      locus_count > 0 &&
-                      !is.na(results$found[i])
-                  ) {
-                    round(results$found[i] / locus_count * 100, 1)
+                  cg_completeness = if (!is.na(results$found[i])) {
+                    cg_completeness(
+                      results$found[i],
+                      results$removed[i],
+                      locus_count
+                    )
                   } else {
                     NA_real_
                   },
@@ -1489,7 +1508,7 @@ server <- function(
                 )
               )
             ),
-            error = function(e) FALSE
+            error = or_log("Storing the typing provenance", FALSE)
           )
           if (isTRUE(stored)) {
             persisted$done$prov <- union(persisted$done$prov, strain)
@@ -1515,6 +1534,7 @@ server <- function(
       stop_genome_check(chk$job)
       if (!is.null(live_proc) && live_proc$is_alive()) {
         log_typing("Session ended: killing orphaned typing process")
+        # expected: the process may have ended by itself
         tryCatch(live_proc$kill_tree(), error = function(e) NULL)
       }
       cleanup_cla_db(live_cla_db)
@@ -1528,6 +1548,7 @@ server <- function(
         if (!is.null(Typing$proc) && Typing$proc$is_alive()) {
           log_typing("Killing live process on reset")
           Typing$terminated <- TRUE
+          # expected: the process may have ended by itself
           tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
         }
         stop_genome_check(chk$job)
@@ -1893,7 +1914,7 @@ server <- function(
         "cgMLST",
         tags$dt("Scheme"),
         {
-          overview <- tryCatch(cg_overview(), error = function(e) NULL)
+          overview <- tryCatch(cg_overview(), error = or_log("Reading the cgMLST scheme"))
           total <- scheme_total()
           detail_lines(
             "Name" = cg_label(overview),
@@ -1936,7 +1957,7 @@ server <- function(
         "Classical MLST",
         tags$dt("Scheme"),
         {
-          info <- tryCatch(cla_scheme_stored(), error = function(e) NULL)
+          info <- tryCatch(cla_scheme_stored(), error = or_log("Reading the MLST scheme"))
           if (is.null(info)) {
             tags$dd("None stored in this database yet.")
           } else {
@@ -1990,9 +2011,10 @@ server <- function(
         "AMR screening",
         tags$dt("Reference database"),
         {
-          organism <- tryCatch(amr_organism(), error = function(e) {
-            NA_character_
-          })
+          organism <- tryCatch(
+            amr_organism(),
+            error = or_log("Reading the AMR organism", NA_character_)
+          )
           versions <- last_amr_versions(db_path())
           detail_lines(
             "Database" = "NCBI AMRFinderPlus (via abritamr)",
@@ -2036,11 +2058,12 @@ server <- function(
       n_total <- length(Typing$strains)
       is_present <- Typing$strains %in% existing()
       is_excluded <- Typing$strains %in% Typing$excluded_strains & !is_present
+      is_repeat <- later_duplicate(Typing$strains, is_present | is_excluded)
       list(
         total = n_total,
-        present = sum(is_present),
+        present = sum(is_present) + sum(is_repeat),
         excluded = sum(is_excluded),
-        typed = n_total - sum(is_present) - sum(is_excluded)
+        typed = n_total - sum(is_present) - sum(is_excluded) - sum(is_repeat)
       )
     })
 
@@ -2310,6 +2333,10 @@ server <- function(
       # Manually excluded strains are dropped from the queue same as
       # already-present ones; the database's verdict wins if both apply.
       is_excluded <- strains %in% excluded_strains & !is_present
+      # Two files in one selection can carry the same isolate name (A.fasta and
+      # A.fa). Only the first is typed, so say so here rather than let the rest
+      # come back as duplicates of it (PB-112).
+      is_repeat <- later_duplicate(strains, is_present | is_excluded)
       if (!is.null(results) && nrow(results) > 0) {
         status_map <- setNames(results$status, results$strain)
         statuses <- status_map[strains]
@@ -2318,11 +2345,16 @@ server <- function(
         # `results`; keep their flag rather than showing "Pending".
         statuses[is_present] <- "Name in database"
         statuses[is_excluded] <- "Excluded"
+        statuses[is_repeat] <- "Name repeated"
       } else {
         statuses <- ifelse(
           is_present,
           "Name in database",
-          ifelse(is_excluded, "Excluded", "Will be typed")
+          ifelse(
+            is_excluded,
+            "Excluded",
+            ifelse(is_repeat, "Name repeated", "Will be typed")
+          )
         )
       }
       # `status_map[strains]` yields NA-named elements for any selected strain
@@ -2562,11 +2594,7 @@ server <- function(
       # alone, so it is filled once allele calling is done - in step with the
       # cgMLST outcome and the other allele-calling columns - rather than being
       # held back until the whole strain, AMR screen included, has finished.
-      completeness <- if (!is.na(total) && total > 0) {
-        round(results$found / total * 100, 1)
-      } else {
-        rep(NA_real_, nrow(results))
-      }
+      completeness <- cg_completeness(results$found, results$removed, total)
       completeness[cg_status != "Added"] <- NA_real_
 
       # `claMLST search` is a single call that prints nothing until it returns
@@ -2821,20 +2849,27 @@ server <- function(
       # made now: the isolate name settles whether pyMLST can accept a file at
       # all, and exclusions are the user's own. No assembly has been read yet.
       excluded <- Typing$strains %in% Typing$excluded_strains
-      name_taken <- Typing$strains %in% existing() & !excluded
-      typeable <- !excluded & !name_taken
+      # A.fasta and A.fa both want to be isolate "A". pyMLST types the first
+      # and refuses the rest with "already present in the base", which the app
+      # then read as a duplicate of a file in this very run (PB-112). Keep the
+      # repeats out of the queue so the first one's result stands.
+      repeated <- later_duplicate(Typing$strains, excluded)
+      name_taken <- Typing$strains %in% existing() & !excluded & !repeated
+      typeable <- !excluded & !name_taken & !repeated
 
       Typing$queued_files <- Typing$files[typeable]
       Typing$queued_strains <- Typing$strains[typeable]
       # Skipped files are reported without ever being hashed - the name already
       # says everything the run acts on.
       Typing$skipped_strains <- Typing$strains[name_taken]
+      Typing$repeated_strains <- Typing$strains[repeated]
       log_typing(
         "Queue filtered",
         sprintf(
-          "%d to type, %d name already in database, %d excluded",
+          "%d to type, %d name already in database, %d repeated, %d excluded",
           sum(typeable),
           sum(name_taken),
+          sum(repeated),
           sum(excluded)
         )
       )
@@ -2852,7 +2887,12 @@ server <- function(
       if (length(Typing$queued_files) == 0) {
         log_typing("Start aborted: nothing typeable in the selection")
         showNotification(
-          if (sum(name_taken) > 0) {
+          if (sum(repeated) > 0 && sum(name_taken) == 0) {
+            paste(
+              "Every selected file shares its isolate name with another one.",
+              "Rename the files to add them as separate isolates."
+            )
+          } else if (sum(name_taken) > 0) {
             paste(
               "All selected genomes are already in the database. Rename files",
               "to add them as new isolates."
@@ -2881,6 +2921,22 @@ server <- function(
         )
         show_skip_gate(sum(name_taken), length(Typing$strains), sum(typeable))
         return()
+      }
+
+      if (sum(repeated) > 0) {
+        showNotification(
+          HTML(paste0(
+            "<strong>",
+            sum(repeated),
+            " file(s) skipped, another selected file already uses the ",
+            "isolate name:</strong><br>",
+            paste(htmlEscape(Typing$repeated_strains), collapse = "<br>"),
+            "<br><em>Only the first file of each name is typed. Rename the ",
+            "others to add them as separate isolates.</em>"
+          )),
+          type = "error",
+          duration = NULL
+        )
       }
 
       if (sum(name_taken) > 0) {
@@ -3523,6 +3579,7 @@ server <- function(
       req(identical(Typing$status, "running"), !is.null(Typing$proc))
       log_typing("Terminate requested: killing typing process")
       Typing$terminated <- TRUE
+      # expected: the process may have ended by itself
       tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
     })
 
@@ -3546,10 +3603,10 @@ server <- function(
       proc <- Typing$proc
       alive <- !is.null(proc) && proc$is_alive()
 
-      lines <- if (!is.null(Typing$log_file) && file.exists(Typing$log_file)) {
-        readLines(Typing$log_file, warn = FALSE)
-      } else {
+      lines <- if (is.null(Typing$log_file)) {
         character(0)
+      } else {
+        read_new_lines(persisted$log, Typing$log_file)
       }
 
       log_text(paste(
@@ -3798,7 +3855,8 @@ server <- function(
         # The killed screen produced nothing, so drop its marker rather than let
         # the AMR column keep advertising work in progress.
         results$amr_status[screening] <- NA_character_
-        results$detail[frozen & results$cg_done] <- "Run terminated before classical MLST / AMR finished."
+        results$detail[frozen & results$cg_done] <-
+          "Run terminated before classical MLST / AMR finished."
         results$detail[frozen & !results$cg_done] <- "Run terminated."
         Typing$results <- results
       }

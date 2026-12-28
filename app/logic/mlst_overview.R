@@ -10,6 +10,7 @@ box::use(
 )
 box::use(
   app / logic / db_connect[connect],
+  app / logic / locus_names[bare_locus],
   app /
     logic /
     overview_common[
@@ -85,10 +86,6 @@ CALL_COLS <- c(
 PROV_COLS <- c(
   "isolate", "cla_status", "cla_scheme", "cla_scheme_version", "cla_repository"
 )
-
-# Locus names travel through pyMLST's clean_geneid() (underscores become
-# hyphens), so names from different sources are compared stripped down.
-norm_locus <- function(x) gsub("[^[:alnum:]]", "", tolower(x))
 
 # A release key that treats an unrecorded version as the empty string.
 release_key <- function(repository, scheme, version) {
@@ -193,7 +190,7 @@ isolate_table <- function(isolates, calls, prov) {
 scheme_locus_counts <- function(iso, calls) {
   key <- function(repository, scheme) paste(repository, scheme, sep = "\r")
   per_scheme <- tapply(
-    norm_locus(calls$gene),
+    bare_locus(calls$gene),
     key(calls$repository, calls$scheme),
     function(genes) length(unique(genes))
   )
@@ -288,7 +285,7 @@ build_overview <- function(
   }
 
   loci_order <- unique(pcalls$gene)
-  loci_order <- loci_order[!duplicated(norm_locus(loci_order))]
+  loci_order <- loci_order[!duplicated(bare_locus(loci_order))]
   profiles <- profile_matrix(pcalls, loci_order)
 
   state <- if (nrow(calls)) {
@@ -323,7 +320,7 @@ profile_matrix <- function(pcalls, loci) {
     dimnames = list(typed, loci)
   )
   if (length(typed) && length(loci)) {
-    col <- match(norm_locus(pcalls$gene), norm_locus(loci))
+    col <- match(bare_locus(pcalls$gene), bare_locus(loci))
     m[cbind(match(pcalls$isolate, typed), col)] <- pcalls$allele
   }
   m
@@ -352,7 +349,7 @@ locus_table <- function(pcalls, loci, n_typed) {
       stringsAsFactors = FALSE
     ))
   }
-  by_locus <- split(pcalls, factor(norm_locus(pcalls$gene), levels = norm_locus(loci)))
+  by_locus <- split(pcalls, factor(bare_locus(pcalls$gene), levels = bare_locus(loci)))
 
   rows <- lapply(seq_along(loci), function(i) {
     rows <- by_locus[[i]]
@@ -380,7 +377,7 @@ locus_table <- function(pcalls, loci, n_typed) {
     data.frame(Locus = loci, check.names = FALSE, stringsAsFactors = FALSE),
     out
   )
-  gene <- pcalls$gene[match(norm_locus(loci), norm_locus(pcalls$gene))]
+  gene <- pcalls$gene[match(bare_locus(loci), bare_locus(pcalls$gene))]
   out$.gene <- ifelse(is.na(gene), loci, gene)
   out
 }

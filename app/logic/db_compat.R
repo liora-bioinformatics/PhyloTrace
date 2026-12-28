@@ -35,6 +35,8 @@ box::use(
 )
 box::use(
   app / logic / db_connect[FOREIGN_SCHEMA_REASON, refuse_foreign_schema],
+  app / logic / locus_names[norm_locus],
+  app / logic / logging[or_log],
 )
 
 # Tables without which a file is not a PhyloTrace/pyMLST database at all.
@@ -59,11 +61,8 @@ MLST_TABLES <- c(
 # phylotrace_meta key of the AMR point-mutation organism (amr$AMR_ORGANISM_KEY).
 AMR_KEY <- "amr_organism"
 
-# Standardizes locus identifiers by replacing underscores with hyphens.
-.norm_locus <- function(x) gsub("[-_]", "-", x)
-
 # Returns fallback value if target is NULL or NA.
-`%||na%` <- function(a, b) if (is.null(a) || is.na(a)) b else a
+`%||na%` <- function(a, b) if (is.null(a) || is.na(a)) b else a # nolint: object_name_linter.
 
 #' Open Read-Only Database Connection
 #'
@@ -129,7 +128,7 @@ check_db_loadable <- function(db_path) {
   con <- tryCatch(
     .connect_ro(db_path),
     foreign_schema = function(e) e,
-    error = function(e) NULL
+    error = or_log("Opening a database")
   )
   if (inherits(con, "foreign_schema")) {
     return(list(ok = FALSE, reason = FOREIGN_SCHEMA_REASON))
@@ -142,7 +141,7 @@ check_db_loadable <- function(db_path) {
   }
   on.exit(dbDisconnect(con), add = TRUE)
 
-  tables <- tryCatch(dbListTables(con), error = function(e) character(0))
+  tables <- tryCatch(dbListTables(con), error = or_log("Listing a database's tables", character(0)))
   missing <- setdiff(CORE_TABLES, tables)
   if (length(missing)) {
     return(list(
@@ -171,16 +170,16 @@ check_db_loadable <- function(db_path) {
 #' @export
 describe_db <- function(db_path) {
   out <- list(species = NA_character_, scheme = NA_character_, isolates = NA_integer_)
-  con <- tryCatch(connect_ro(db_path), error = function(e) NULL)
+  con <- tryCatch(connect_ro(db_path), error = or_log("Opening a database"))
   if (is.null(con)) {
     return(out)
   }
   on.exit(dbDisconnect(con), add = TRUE)
 
-  tables <- tryCatch(dbListTables(con), error = function(e) character(0))
+  tables <- tryCatch(dbListTables(con), error = or_log("Listing a database's tables", character(0)))
   # First non-empty value of a query's single column, or NA.
   first_value <- function(sql) {
-    v <- tryCatch(dbGetQuery(con, sql)[[1]], error = function(e) NULL)
+    v <- tryCatch(dbGetQuery(con, sql)[[1]], error = or_log("Describing a database"))
     v <- v[!is.na(v) & nzchar(v)]
     if (length(v)) as.character(v[[1]]) else NA_character_
   }
@@ -206,7 +205,10 @@ describe_db <- function(db_path) {
   out$isolates <- if (is.null(count_sql)) {
     0L
   } else {
-    n <- tryCatch(dbGetQuery(con, count_sql, params = list(REF_SOUCHE))[[1]], error = function(e) NULL)
+    n <- tryCatch(
+      dbGetQuery(con, count_sql, params = list(REF_SOUCHE))[[1]],
+      error = or_log("Counting a database's isolates")
+    )
     as.integer(n %||na% NA_integer_)
   }
   out
@@ -218,7 +220,8 @@ describe_db <- function(db_path) {
   p <- normalizePath(path, winslash = "/", mustWork = FALSE)
   p <- sub("^/{2,}", "/", p)
 
-  # Percent-encode individual path segments to prevent query string truncation or bad URI authorities
+  # Percent-encode individual path segments to prevent query string truncation
+  # or bad URI authorities
   segments <- strsplit(p, "/", fixed = TRUE)[[1]]
   encoded <- vapply(
     segments,
@@ -267,7 +270,8 @@ attach_ro <- function(con, path, alias) {
 #' Reads schema metadata, locus sets, and reference allele hashes needed for database comparison.
 #'
 #' @param db_path Character path to the SQLite database file.
-#' @return A list containing schema parameters, loci, and reference hashes, or placeholder values if invalid.
+#' @return A list containing schema parameters, loci, and reference hashes, or
+#'   placeholder values if invalid.
 #' @export
 read_db_signature <- function(db_path) {
   empty <- list(
@@ -296,13 +300,13 @@ read_db_signature <- function(db_path) {
     return(empty)
   }
 
-  con <- tryCatch(.connect_ro(db_path), error = function(e) NULL)
+  con <- tryCatch(.connect_ro(db_path), error = or_log("Opening a database"))
   if (is.null(con)) {
     return(empty)
   }
   on.exit(dbDisconnect(con), add = TRUE)
 
-  tables <- tryCatch(dbListTables(con), error = function(e) character(0))
+  tables <- tryCatch(dbListTables(con), error = or_log("Listing a database's tables", character(0)))
   empty$tables <- tables
 
   # Verify presence of base required schema tables
@@ -327,7 +331,7 @@ read_db_signature <- function(db_path) {
     } else {
       NA_character_
     },
-    genes = sort(unique(.norm_locus(
+    genes = sort(unique(norm_locus(
       dbGetQuery(con, "SELECT DISTINCT gene FROM mlst")$gene
     ))),
     ref_alleles = .ref_alleles(con, tables),
@@ -578,7 +582,7 @@ mlst_scheme_relation <- function(local, ext) {
     )$n
 
     if (nrow(res) == n_ref && n_ref > 0L) {
-      return(sort(paste(.norm_locus(res$gene), res$hash, sep = "\t")))
+      return(sort(paste(norm_locus(res$gene), res$hash, sep = "\t")))
     }
   }
 
@@ -595,7 +599,7 @@ mlst_scheme_relation <- function(local, ext) {
   }
 
   sort(paste(
-    .norm_locus(res$gene),
+    norm_locus(res$gene),
     as.character(sha256(res$sequence)),
     sep = "\t"
   ))
@@ -635,11 +639,13 @@ mlst_scheme_relation <- function(local, ext) {
 
 #' Validate Compatibility for Peer Database Import
 #'
-#' Evaluates whether an external database matches the schema, species, scheme, loci, and reference alleles of the loaded database.
+#' Evaluates whether an external database matches the schema, species, scheme,
+#' loci, and reference alleles of the loaded database.
 #'
 #' @param local_path Character path to the target/local SQLite database file.
 #' @param ext_path Character path to the incoming external SQLite database file.
-#' @return A data frame containing check names, status ("pass", "warn", "fail", "skipped"), and descriptive details.
+#' @return A data frame containing check names, status ("pass", "warn", "fail",
+#'   "skipped"), and descriptive details.
 #'   Attributes: `blocked`, the two signatures `local` and `ext`, and
 #'   `mlst_scheme` (from `mlst_scheme_relation()`, `NULL` when not checked).
 #' @export

@@ -10,7 +10,6 @@ box::use(
 
 box::use(
   app / logic / app_meta[APP_RELEASE_STAGE, APP_RELEASE_STAGE_NOTE, app_version_label],
-  app / logic / species[image_credits],
   app / logic / urls[DOI, GITHUB, GPL_LICENSE, WEBSITE],
 )
 
@@ -76,7 +75,11 @@ about_page <- function() {
     list(
       "Version",
       if (length(APP_RELEASE_STAGE)) {
-        shiny$tagList(app_version_label(), shiny$tags$br(), shiny$tags$small(APP_RELEASE_STAGE_NOTE))
+        shiny$tagList(
+          app_version_label(),
+          shiny$tags$br(),
+          shiny$tags$small(APP_RELEASE_STAGE_NOTE)
+        )
       } else {
         app_version_label()
       }

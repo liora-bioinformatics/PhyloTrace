@@ -96,6 +96,7 @@ box::use(
       rebalance_layers,
       set_layer_granularity,
     ],
+  app / logic / logging[or_log],
   app / logic / proj_data[ensure_proj_data],
   app /
     logic /
@@ -700,7 +701,7 @@ country_fit <- function(lat, lon, code) {
       out$outside[setdiff(away, swapped)] <- TRUE
       out
     },
-    error = function(e) out
+    error = or_log("Checking coordinates against countries", out)
   )
 }
 
@@ -2402,9 +2403,14 @@ format_daterange_label <- function(rng) {
 tile_error_script <- paste(
   "function(el, x) {",
   "  var map = this, failed = 0, note = null;",
+  # A redraw replaces the map but not a notice appended beside it, and the
+  # script starts again knowing nothing about that one, so it could never be
+  # hidden again (PB-123). Its own class is what makes it findable here.
+  "  el.querySelectorAll('.pt-tile-note').forEach(function(n) { n.remove(); });",
   "  function show() {",
   "    if (note) { note.style.display = ''; return; }",
   "    note = document.createElement('div');",
+  "    note.className = 'pt-tile-note';",
   "    note.setAttribute('data-html2canvas-ignore', 'true');",
   "    note.setAttribute('role', 'status');",
   "    note.style.cssText = 'position:absolute;top:10px;left:50%;' +",
@@ -2873,7 +2879,7 @@ anim_timeline <- function(p, bins, zoom = NULL) {
 
 # A snapshot's saved date range as two Dates, or NULL when it holds none.
 saved_date_range <- function(x) {
-  dr <- tryCatch(as.Date(unlist(x)), error = function(e) NULL)
+  dr <- tryCatch(as.Date(unlist(x)), error = or_log("Reading a saved date range"))
   if (length(dr) == 2L && !anyNA(dr)) dr
 }
 
@@ -4419,7 +4425,7 @@ server <- function(
     # whatever's currently selected — and unconditionally while playing.
     shiny$observe({
       playing <- isTRUE(anim_playing())
-      preview <- tryCatch(anim_bins_preview(), error = function(e) NULL)
+      preview <- tryCatch(anim_bins_preview(), error = or_log("Previewing the animation"))
       toggleState(
         "map_play",
         condition = playing || length(preview) >= 2
@@ -5148,6 +5154,7 @@ server <- function(
       # value, so that reads as "no time component" rather than a crash.
       ts <- tryCatch(
         suppressWarnings(as.POSIXct(values, tz = "UTC")),
+        # expected: values without one common format have no time component
         error = function(e) as.POSIXct(character(0), tz = "UTC")
       )
       has_time <- any(!is.na(ts) & format(ts, "%H:%M:%S") != "00:00:00")

@@ -23,7 +23,7 @@ box::use(
   app / logic / db_compat[REF_SOUCHE, attach_ro, connect_ro],
   app / logic / db_connect[connect, quote_ident],
   app / logic / geocode_cache[build_place_strings, GEOCODE_TABLE],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
   app / logic / mlst_scheme[MLST_SCHEME_TABLES],
   app / logic / species[TAXID_KEY],
 )
@@ -93,7 +93,7 @@ available_result_tables <- function(db_path) {
   ) {
     return(out)
   }
-  con <- tryCatch(connect_ro(db_path), error = function(e) NULL)
+  con <- tryCatch(connect_ro(db_path), error = or_log("Opening a database"))
   if (is.null(con)) {
     return(out)
   }
@@ -120,7 +120,7 @@ exportable_custom_fields <- function(db_path) {
   ) {
     return(character(0))
   }
-  con <- tryCatch(connect_ro(db_path), error = function(e) NULL)
+  con <- tryCatch(connect_ro(db_path), error = or_log("Opening a database"))
   if (is.null(con)) {
     return(character(0))
   }
@@ -174,7 +174,8 @@ METADATA_FIXED_COLS <- c("isolate", "organism")
 
 #' Summarize Planned Export Contents
 #'
-#' Calculates isolate, allele, locus counts, and column selections for an export job without writing to disk.
+#' Calculates isolate, allele, locus counts, and column selections for an export
+#' job without writing to disk.
 #'
 #' @param src_path Character path to the source database file.
 #' @param isolates Character vector of isolate IDs selected for export.
@@ -307,7 +308,8 @@ export_preview <- function(
 
 #' Export Database Subset
 #'
-#' Generates a new SQLite database file containing selected isolates, metadata, custom fields, and analysis tables.
+#' Generates a new SQLite database file containing selected isolates, metadata,
+#' custom fields, and analysis tables.
 #'
 #' @param src_path Character path to the source SQLite database file.
 #' @param dest_path Character path for the output SQLite database file.
@@ -386,7 +388,8 @@ export_database <- function(
     unlink(part)
   }
 
-  con <- connect(part, create = TRUE)
+  # Not synchronised: an export cut short is started again.
+  con <- connect(part, synchronous = "off", create = TRUE)
   ok <- FALSE
   on.exit(
     {

@@ -34,8 +34,8 @@ box::use(
 box::use(
   app / logic / db_connect[compact, connect],
   app / logic / db_compat[REF_SOUCHE, connect_ro],
-  app / logic / profile_io[norm_locus],
-  app / logic / logging[log_event],
+  app / logic / locus_names[norm_locus],
+  app / logic / logging[log_event, or_log],
 )
 
 # Minimum proportion of integer profile calls that must resolve locally to consider
@@ -45,13 +45,6 @@ LINK_RATE_OK <- 0.95
 # Minimum share of matching alleles required before warning about potential
 # hashing convention mismatches (e.g., strand differences or trimming).
 SHARED_RATE_WARN <- 0.5
-
-STAGING_TABLES <- c(
-  "imported_sets",
-  "imported_profiles",
-  "imported_sequences",
-  "imported_metadata"
-)
 
 #' Ensure Staging Tables
 #'
@@ -215,7 +208,10 @@ resolve_profile <- function(db_path, parsed, sequences = NULL) {
         "Sequences",
         "fail",
         sprintf(
-          "The sequence file matches only %.0f%% of the allele calls. Check that it belongs to this table.",
+          paste(
+            "The sequence file matches only %.0f%% of the allele calls.",
+            "Check that it belongs to this table."
+          ),
           100 * rate
         )
       ))
@@ -421,7 +417,8 @@ check_staged_metadata <- function(metadata) {
 
 #' List Reserved Isolate Names
 #'
-#' Retrieves names of isolates currently present in the database or staged sets to prevent collisions.
+#' Retrieves names of isolates currently present in the database or staged sets
+#' to prevent collisions.
 #'
 #' @param db_path Path to SQLite database file.
 #' @return Character vector of used isolate names.
@@ -648,7 +645,7 @@ list_imported_sets <- function(db_path) {
     return(empty)
   }
 
-  con <- tryCatch(connect_ro(db_path), error = function(e) NULL)
+  con <- tryCatch(connect_ro(db_path), error = or_log("Opening a database"))
   if (is.null(con)) {
     return(empty)
   }
@@ -746,7 +743,8 @@ imported_profile_long <- function(db_path, set_ids) {
 
 #' Pivot Staged Metadata to Wide Format
 #'
-#' Fetches staged metadata for specified set IDs and formats it into a wide frame compatible with local metadata representations.
+#' Fetches staged metadata for specified set IDs and formats it into a wide
+#' frame compatible with local metadata representations.
 #'
 #' @param db_path Path to SQLite database file.
 #' @param set_ids Vector of target integer set identifiers.

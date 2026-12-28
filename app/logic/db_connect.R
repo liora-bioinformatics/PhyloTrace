@@ -6,6 +6,8 @@
 box::use(
   DBI[dbConnect, dbDisconnect, dbExecute, dbGetQuery],
   RSQLite[SQLite],
+)
+box::use(
   app / logic / logging[log_event],
 )
 
@@ -115,14 +117,16 @@ refuse_foreign_schema <- function(con, schema = "main") {
 #' @param db_path Character path to the SQLite database file.
 #' @param ... Further arguments passed to [DBI::dbConnect()], e.g. `flags`.
 #' @param synchronous SQLite synchronous mode, as for [RSQLite::SQLite()]'s
-#'   `dbConnect()` method (default `"off"`, as there); `NULL` leaves it alone.
+#'   `dbConnect()` method; `NULL` leaves SQLite's own default, `"full"`. The
+#'   default is `"normal"`: with `"off"` a power cut or a crash of the operating
+#'   system can corrupt the file. `"off"` is for a file that is only rebuilt.
 #'   Applied after the busy timeout, best effort.
 #' @param create Logical. `TRUE` to allow SQLite to create `db_path` when it
 #'   does not exist - for a caller whose job is to build a new database file,
 #'   such as the export module's atomic `.part` file. Defaults to `FALSE`.
 #' @return DBI connection object.
 #' @export
-connect <- function(db_path, ..., synchronous = "off", create = FALSE) {
+connect <- function(db_path, ..., synchronous = "normal", create = FALSE) {
   # Do not conjure the database. RSQLite's default flags include SQLITE_CREATE,
   # so a path that no longer resolves - a database deleted, renamed or unmounted
   # while the session is open - comes back as a brand new *empty* file. That is
@@ -134,7 +138,7 @@ connect <- function(db_path, ..., synchronous = "off", create = FALSE) {
   if (
     !isTRUE(create) &&
       (length(db_path) != 1 ||
-        is.na(db_path) ||
+        is.na(db_path) || # nolint: indentation_linter
         !nzchar(db_path) ||
         !file.exists(db_path))
   ) {
@@ -182,6 +186,7 @@ connect <- function(db_path, ..., synchronous = "off", create = FALSE) {
           match.arg(synchronous, c("off", "normal", "full"))
         )
       ),
+      # expected: while the file is locked SQLite keeps its default, FULL, which is safer still
       error = function(e) NULL
     )
   }

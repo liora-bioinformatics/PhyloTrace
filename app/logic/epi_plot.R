@@ -24,7 +24,6 @@ box::use(
     geom_text,
     geom_tile,
     ggplot,
-    ggsave,
     guide_axis,
     guide_legend,
     guides,
@@ -45,12 +44,12 @@ box::use(
   stats[ave, isoreg, setNames],
   viridisLite[viridis],
   rlang[`%||%`],
+  utils[packageVersion],
 )
 box::use(
   app /
     logic /
     date_bins[
-      bin_date_values,
       date_period_end,
       date_precision,
       floor_date_bin,
@@ -795,6 +794,14 @@ EPI_LEGEND_GAP_PT <- 6
 EPI_KEY_TEXT_GAP_PT <- 3
 EPI_BADGE_PAD_PT <- 1.6
 
+# What ggplot2 calls a label's border width. Renamed in 4.0.0; 3.5 knows only
+# the old spelling, so each version drops the other one with a warning.
+.EPI_BADGE_BORDER <- if (packageVersion("ggplot2") >= "4.0.0") {
+  "linewidth"
+} else {
+  "label.size"
+}
+
 # A key square follows its label's size; the air between two keys does not
 # scale with the key but with the type beside it.
 EPI_KEY_FRAC <- 1.15
@@ -1289,7 +1296,7 @@ epi_layout <- function(binned, opts = list()) {
     half <- lane_h * 0.4
 
     badge <- function(x, hjust) {
-      annotate(
+      args <- list(
         "label",
         x = as.Date(x, origin = "1970-01-01"),
         y = y_mid,
@@ -1299,10 +1306,15 @@ epi_layout <- function(binned, opts = list()) {
         size = size,
         hjust = hjust,
         vjust = 0.5,
-        label.size = 0,
         label.padding = unit(EPI_BADGE_PAD_PT, "pt"),
         label.r = unit(1.5, "pt")
       )
+      # A borderless badge, or it reads as a box of its own rather than as
+      # backdrop. ggplot2 4 renamed label.size to linewidth; annotate() hands
+      # params straight to the geom, so it applies no deprecation alias and
+      # the wrong spelling is dropped with a warning on either version.
+      args[[.EPI_BADGE_BORDER]] <- 0
+      do.call(annotate, args)
     }
 
     if (lanes$period[i]) {

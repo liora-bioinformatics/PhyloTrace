@@ -19,7 +19,7 @@ box::use(
 )
 box::use(
   app / logic / db_connect[connect],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
 )
 
 SCHEMA_VERSION <- "1"
@@ -81,7 +81,7 @@ parse_selection <- function(raw) {
   }
   tryCatch(
     as.character(unlist(parse_json(raw, simplifyVector = TRUE), use.names = FALSE)),
-    error = function(e) character(0)
+    error = or_log("Reading an isolate selection", character(0))
   )
 }
 
@@ -112,9 +112,11 @@ parse_selection <- function(raw) {
     analysis_id = integer(0),
     name = character(0),
     plot_type = character(0),
+    inputs_json = character(0),
     thumb_b64 = character(0),
     created = character(0),
     modified = character(0),
+    data_json = character(0),
     stringsAsFactors = FALSE
   )
 }
@@ -535,7 +537,7 @@ delete_analysis <- function(db_path, id) {
 
 #' List Saved Plots for an Analysis
 #'
-#' Fetches plot metadata and thumbnail strings, excluding heavy input JSON bodies.
+#' Everything but the figures: the rows hold what [get_plot()] returns for each.
 #'
 #' @param db_path Character path to the SQLite database file.
 #' @param analysis_id Integer analysis identifier.
@@ -555,7 +557,8 @@ list_plots <- function(db_path, analysis_id) {
 
   .clean(dbGetQuery(
     con,
-    "SELECT id, analysis_id, name, plot_type, thumb_b64, created, modified
+    "SELECT id, analysis_id, name, plot_type, inputs_json, thumb_b64,
+            created, modified, data_json
        FROM phylotrace_plots
       WHERE analysis_id = ?
       ORDER BY id ASC",
@@ -1291,7 +1294,7 @@ REMOVED <- "(removed)"
 # taken out of it, an empty list when it does not hold them.
 .forget_in_plot <- function(plot, isolates) {
   read <- function(json) {
-    x <- tryCatch(parse_json(json), error = function(e) NULL)
+    x <- tryCatch(parse_json(json), error = or_log("Reading a saved plot"))
     if (is.list(x)) x
   }
   write <- function(x) {

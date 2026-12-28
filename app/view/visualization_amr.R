@@ -51,7 +51,6 @@ box::use(
     radioGroupButtons,
     updatePickerInput,
     updateRadioGroupButtons,
-    updateVirtualSelect,
     virtualSelectInput
   ],
   stats[setNames],
@@ -81,6 +80,7 @@ box::use(
       rebalance_layers,
       set_layer_granularity
     ],
+  app / logic / logging[or_log],
   app / logic / viz_export[canvas_export, canvas_image, render_canvas_png],
   app /
     logic /
@@ -2104,7 +2104,7 @@ server <- function(
           } else {
             fitted_aspect()
           },
-          error = function(e) NULL
+          error = or_log("Fitting the AMR plot")
         )
       shiny$req(target)
       if (!isTRUE(all.equal(shiny$isolate(aspect_mirror()), target))) {
@@ -2121,7 +2121,7 @@ server <- function(
       held <- shiny$isolate(hand_aspect())
       held[views] <- NULL
       hand_aspect(held)
-      fitted <- shiny$isolate(tryCatch(fitted_aspect(), error = function(e) NULL))
+      fitted <- shiny$isolate(tryCatch(fitted_aspect(), error = or_log("Fitting the AMR plot")))
       if (!is.null(fitted)) {
         set_aspect(fitted)
       }
@@ -2145,7 +2145,7 @@ server <- function(
     refit_labels <- function() {
       # A screen whose filters leave no gene column still has bars to count;
       # there is nothing to name, and the switches are left as they are.
-      mat <- shiny$isolate(tryCatch(presence_mat(), error = function(e) NULL))
+      mat <- shiny$isolate(tryCatch(presence_mat(), error = or_log("Reading the AMR matrix")))
       if (is.null(mat) || !ncol(mat)) {
         return(invisible(NULL))
       }
@@ -2176,7 +2176,7 @@ server <- function(
       fit <- if (identical(mode(), "prevalence")) {
         NULL
       } else {
-        tryCatch(layout_fit(), error = function(e) NULL)
+        tryCatch(layout_fit(), error = or_log("Fitting the AMR plot"))
       }
       hint <- function(id, shown) {
         shinyjs::toggleClass(id, "d-none", condition = !isTRUE(shown))
@@ -2198,7 +2198,7 @@ server <- function(
       hint(
         "amr_bar_names_hint",
         identical(mode(), "prevalence") &&
-          isFALSE(tryCatch(prevalence_fit()$legible, error = function(e) NULL))
+          isFALSE(tryCatch(prevalence_fit()$legible, error = or_log("Fitting the AMR plot")))
       )
     })
 

@@ -391,11 +391,11 @@ test_that("import module surfaces name clashes and honours rename", {
       pick_file(session, "ext_db", peer)
       do.call(
         session$setInputs,
-        stats::setNames(list("rename"), paste0("action_", idx))
+        stats::setNames(list("rename"), conflict_id("action", idx))
       )
       do.call(
         session$setInputs,
-        stats::setNames(list("B_imp"), paste0("rename_", idx))
+        stats::setNames(list("B_imp"), conflict_id("rename", idx))
       )
 
       expect_equal(accepted(), 2L)
@@ -409,6 +409,41 @@ test_that("import module surfaces name clashes and honours rename", {
   expect_setequal(
     names(isolate_profile_hashes(local)),
     c("A", "B", "B_imp", "C")
+  )
+})
+
+test_that("another file does not inherit the choice made for the last one", {
+  dir <- local_tempdir()
+  local <- file.path(dir, "local.db")
+  first <- file.path(dir, "first.db")
+  second <- file.path(dir, "second.db")
+  build_db(local, default_local(), metadata = meta_df(c("A", "B")))
+  one <- default_peer()
+  one$B[["g2"]] <- seqv("DIVERGED")
+  build_db(first, one, metadata = meta_df(c("B", "C")))
+  # The clash sits in the same row of the second file, but is another isolate.
+  two <- default_peer()
+  names(two)[names(two) == "B"] <- "A"
+  two$A[["g2"]] <- seqv("OTHER")
+  build_db(second, two, metadata = meta_df(c("A", "C")))
+
+  testServer(
+    database_import$server,
+    args = list(db_path = reactive(local), session_reset = reactive(0L)),
+    {
+      pick_file(session, "ext_db", first)
+      idx <- which(classification()$isolate == "B")
+      do.call(
+        session$setInputs,
+        stats::setNames(list("overwrite"), conflict_id("action", idx))
+      )
+      expect_identical(resolutions()$action[idx], "overwrite")
+
+      pick_file(session, "ext_db", second)
+      expect_identical(clashes(), "A")
+      other <- which(classification()$isolate == "A")
+      expect_identical(resolutions()$action[other], "skip")
+    }
   )
 })
 

@@ -1,5 +1,6 @@
 box::use(
   testthat[
+    expect_error,
     expect_false,
     expect_identical,
     expect_null,
@@ -7,7 +8,7 @@ box::use(
     expect_true,
     test_that
   ],
-  withr[local_tempdir],
+  withr[local_options, local_tempdir],
 )
 box::use(
   app /
@@ -538,6 +539,33 @@ test_that("save_metadata_table writes exactly the named cell", {
   expect_identical(after, before)
 })
 
+test_that("a save that cannot take the lock raises, it does not report success", {
+  # PB-103: the rollback used to be swallowed and 0 returned, so the browser
+  # announced "Database changes saved." and dropped the pending edits while
+  # the database still held the old values. A typing run holds this same lock.
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  before <- read_metadata_table(path)
+
+  local_options(phylotrace.busy_timeout = 50L)
+  holder <- DBI::dbConnect(RSQLite::SQLite(), path)
+  on.exit({
+    DBI::dbExecute(holder, "ROLLBACK")
+    DBI::dbDisconnect(holder)
+  })
+  DBI::dbExecute(holder, "BEGIN EXCLUSIVE")
+
+  expect_error(
+    save_metadata_table(path, cell_edit("A", "geo_loc_name_country", "France"))
+  )
+  # And nothing was written.
+  DBI::dbExecute(holder, "ROLLBACK")
+  DBI::dbDisconnect(holder)
+  on.exit()
+  expect_identical(read_metadata_table(path), before)
+})
+
 test_that("an isolate named in no edit is left completely alone", {
   # The actual fix: the old dbWriteTable(overwrite = TRUE) replaced the whole
   # table with whatever full snapshot was passed in, so an isolate simply not
@@ -686,15 +714,18 @@ test_that("save_metadata_table is atomic: a mid-way failure writes nothing", {
   )
   DBI::dbDisconnect(con)
 
-  n <- save_metadata_table(
-    path,
-    rbind(
-      cell_edit("A", "geo_loc_name_country", "France"),
-      cell_edit("B", "geo_loc_name_country", "France")
-    )
+  # The error reaches the caller, which would otherwise report the edits as
+  # saved and drop them.
+  expect_error(
+    save_metadata_table(
+      path,
+      rbind(
+        cell_edit("A", "geo_loc_name_country", "France"),
+        cell_edit("B", "geo_loc_name_country", "France")
+      )
+    ),
+    "UNIQUE"
   )
-
-  expect_identical(n, 0L)
   expect_identical(read_metadata_table(path), before)
 })
 

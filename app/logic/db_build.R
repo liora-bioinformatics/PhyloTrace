@@ -169,8 +169,10 @@ cancel_db_build <- function(build) {
     return(invisible(NULL))
   }
   if (!is.null(build$proc) && build$proc$is_alive()) {
+    # expected: the process may have ended by itself
     tryCatch(build$proc$kill_tree(), error = function(e) NULL)
     # Windows refuses to delete a file a dying process still holds open.
+    # expected: the process may have ended by itself
     tryCatch(build$proc$wait(3000), error = function(e) NULL)
   }
   unlink(c(build$partial, paste0(build$partial, "-journal"), build$coregene, build$log))

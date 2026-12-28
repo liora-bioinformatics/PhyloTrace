@@ -21,7 +21,7 @@ box::use(
 )
 box::use(
   app / logic / db_connect[connect],
-  app / logic / logging[log_event],
+  app / logic / logging[or_log],
 )
 
 #' Typing Provenance Table Definition
@@ -155,7 +155,7 @@ scheme_provenance <- function(db_path) {
     return(empty)
   }
 
-  con <- tryCatch(connect(db_path), error = function(e) NULL)
+  con <- tryCatch(connect(db_path), error = or_log("Opening a database"))
   if (is.null(con)) {
     return(empty)
   }
@@ -166,7 +166,7 @@ scheme_provenance <- function(db_path) {
   }
   overview <- tryCatch(
     dbGetQuery(con, "SELECT key, value FROM scheme_overview"),
-    error = function(e) NULL
+    error = or_log("Reading the scheme overview")
   )
   if (is.null(overview) || !nrow(overview)) {
     return(empty)
@@ -233,38 +233,26 @@ store_provenance <- function(db_path, isolate, fields) {
   columns <- c("isolate", "typed_at", names(fields))
   values <- c(list(isolate, as.character(Sys.time())), unname(lapply(fields, function(x) x[1])))
 
-  con <- tryCatch(connect(db_path), error = function(e) NULL)
-  if (is.null(con)) {
-    return(invisible(FALSE))
-  }
+  con <- connect(db_path)
   on.exit(dbDisconnect(con))
 
-  ok <- tryCatch(
-    {
-      dbExecute(con, PROVENANCE_DDL)
-      updates <- setdiff(columns, IMMUTABLE_COLUMNS)
-      dbExecute(
-        con,
-        sprintf(
-          "INSERT INTO typing_provenance (%s) VALUES (%s)
-           ON CONFLICT(isolate) DO UPDATE SET %s",
-          paste(columns, collapse = ", "),
-          paste(rep("?", length(columns)), collapse = ", "),
-          if (length(updates)) {
-            paste(sprintf("%s = excluded.%s", updates, updates), collapse = ", ")
-          } else {
-            "isolate = excluded.isolate"
-          }
-        ),
-        params = values
-      )
-      TRUE
-    },
-    error = function(e) {
-      log_event("DB", "typing_provenance", conditionMessage(e))
-      FALSE
-    }
+  dbExecute(con, PROVENANCE_DDL)
+  updates <- setdiff(columns, IMMUTABLE_COLUMNS)
+  dbExecute(
+    con,
+    sprintf(
+      "INSERT INTO typing_provenance (%s) VALUES (%s)
+       ON CONFLICT(isolate) DO UPDATE SET %s",
+      paste(columns, collapse = ", "),
+      paste(rep("?", length(columns)), collapse = ", "),
+      if (length(updates)) {
+        paste(sprintf("%s = excluded.%s", updates, updates), collapse = ", ")
+      } else {
+        "isolate = excluded.isolate"
+      }
+    ),
+    params = values
   )
 
-  invisible(isTRUE(ok))
+  invisible(TRUE)
 }

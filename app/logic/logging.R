@@ -5,7 +5,7 @@
 # and typing module log file generation.
 
 box::use(
-  app / logic / paths[app_local_share_path]
+  app / logic / paths[app_local_share_path],
 )
 
 #' Directory path for application log files.
@@ -26,6 +26,7 @@ write_line <- function(line) {
   if (!is.null(f)) {
     tryCatch(
       cat(line, "\n", sep = "", file = f, append = TRUE),
+      # expected: logging never fails the work it reports on; the console still gets the line
       error = function(e) NULL
     )
   }
@@ -37,9 +38,9 @@ write_line <- function(line) {
 #' Writes a timestamped log entry formatted as `<time> | <tag> | <event>[ | <detail>]`
 #' to the active log file and system console.
 #'
-#' @param tag Category identifier for grouping events (e.g., "DB", "TYPING")[cite: 11].
-#' @param event Short description of the event[cite: 11].
-#' @param detail Optional detailed string or metadata payload[cite: 11].
+#' @param tag Category identifier for grouping events (e.g., "DB", "TYPING").
+#' @param event Short description of the event.
+#' @param detail Optional detailed string or metadata payload.
 #' @export
 log_event <- function(tag, event, detail = NULL) {
   write_line(paste0(
@@ -52,13 +53,37 @@ log_event <- function(tag, event, detail = NULL) {
   ))
 }
 
+#' Error Handler That Logs the Error and Returns a Default
+#'
+#' For `tryCatch(..., error = or_log("Reading X", NULL))`: the caller goes on
+#' with `default`, and the log says why. A handler that returns a default
+#' without logging needs an `# expected:` comment on the line above saying why
+#' that is no failure; `quiet_error_linter` in .lintr checks this. A write is
+#' not to be caught here: its error belongs to [guard_db()] or the caller.
+#'
+#' Shiny's silent errors (`req()`, `validate()`) are control flow and are not
+#' logged.
+#'
+#' @param what What was being done, e.g. `"Reading the scheme overview"`.
+#' @param default Value returned in place of the failed expression's.
+#' @return A function of one condition.
+#' @export
+or_log <- function(what, default = NULL) {
+  function(e) {
+    if (!inherits(e, "shiny.silent.error")) {
+      log_event("WARN", paste(what, "failed"), conditionMessage(e))
+    }
+    default
+  }
+}
+
 #' Initialize Session Log File
 #'
 #' Opens a new timestamped log file in `logdir` for a loaded database,
 #' writes header metadata, and sets it as the target sink for future events.
 #'
-#' @param db_path File path of the loaded SQLite database[cite: 11].
-#' @return Invisible character path to the initialized log file[cite: 11].
+#' @param db_path File path of the loaded SQLite database.
+#' @return Invisible character path to the initialized log file.
 #' @export
 start_session_log <- function(db_path) {
   db <- if (length(db_path) == 1 && !is.na(db_path) && nzchar(db_path)) {
@@ -73,6 +98,7 @@ start_session_log <- function(db_path) {
     paste("# opened   :", format(Sys.time(), digits = 3L)),
     strrep("-", 72)
   )
+  # expected: as in write_line()
   tryCatch(writeLines(header, path), error = function(e) NULL)
   .state$file <- path
   log_event("DB", "Database loaded", db)
@@ -102,7 +128,7 @@ use_session_log <- function(path) {
 #' Creates a unique timestamped file path in `logdir` to capture stdout/stderr
 #' streams from typing pipeline execution.
 #'
-#' @return Absolute file path string for typing log output[cite: 11].
+#' @return Absolute file path string for typing log output.
 #' @export
 typing_log_file <- function() {
   tempfile(

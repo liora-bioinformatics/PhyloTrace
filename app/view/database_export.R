@@ -612,6 +612,8 @@ server <- function(
         rows <- input$isolates_table_rows_selected
         tbl <- export_filtered()
         export_checked(if (length(rows)) tbl$isolate[rows] else character(0))
+        # Says what Confirm would do before it is pressed.
+        toggleState("isolates_confirm", condition = length(rows) > 0)
       },
       ignoreNULL = FALSE
     )
@@ -709,14 +711,23 @@ server <- function(
       tbl <- export_filtered()
       shiny$req(meta, tbl)
       rows <- input$isolates_table_rows_selected
-      picked <- if (length(rows)) tbl$isolate[rows] else tbl$isolate
-      if (!length(picked)) {
+      if (!nrow(tbl)) {
         shiny$showNotification(
           "No isolates left to select — widen the time filter.",
           type = "warning"
         )
         return()
       }
+      # An empty selection used to be read as "everything", so "Select none"
+      # followed by Confirm exported the whole database (PB-111).
+      if (!length(rows)) {
+        shiny$showNotification(
+          "Select at least one isolate, or press Cancel to keep the current scope.",
+          type = "warning"
+        )
+        return()
+      }
+      picked <- tbl$isolate[rows]
       selected_isolates(if (setequal(picked, meta$isolate)) NULL else picked)
       shiny$removeModal()
     })

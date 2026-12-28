@@ -186,6 +186,40 @@ test_that("a dropped session's database is handed to the next session once", {
   expect_null(session_restart$take_open_db())
 })
 
+test_that("a database that was not reopened goes to the next session, a few times", {
+  fresh_state()
+  db <- tempfile(fileext = ".db")
+  file.create(db)
+  on.exit(unlink(db))
+  session_restart$begin_session()
+  session_restart$remember_open_db(db)
+  session_restart$remember_open_tab("typing_panel")
+  handed <- 0L
+  while (!is.null(open <- session_restart$take_open_db()) && handed < 20L) {
+    expect_identical(open, list(path = db, tab = "typing_panel"))
+    handed <- handed + 1L
+    session_restart$return_open_db(open)
+  }
+  expect_identical(handed, 5L)
+  # Loading a database starts the count again.
+  session_restart$remember_open_db(db)
+  session_restart$return_open_db(session_restart$take_open_db())
+  expect_identical(session_restart$take_open_db()$path, db)
+})
+
+test_that("work left for a later tick is dropped with its session", {
+  ran <- 0L
+  session <- shiny::MockShinySession$new()
+  value <- shiny::reactiveVal(1L)
+  session_restart$later_in_session(session, function() ran <<- ran + value())
+  later::run_now()
+  expect_identical(ran, 1L)
+  session_restart$later_in_session(session, function() ran <<- ran + value())
+  session$close()
+  later::run_now()
+  expect_identical(ran, 1L)
+})
+
 test_that("a database closed on purpose is never reopened", {
   # Every deliberate exit goes through restart_session(): closing the database,
   # a failed load, the file vanishing, leaving a damaged database.

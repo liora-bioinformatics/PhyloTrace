@@ -553,7 +553,7 @@ test_that("the script builds the reference from the scheme folder it is given", 
       )
     ),
     wd = dir,
-    env = c("current", CONDA_EXE = fake_conda, CLA_TARGET = cla_db),
+    env = c("current", CONDA_DEFAULT_ENV = "", CONDA_EXE = fake_conda, CLA_TARGET = cla_db),
     error_on_status = FALSE
   )
   create <- grep("claMLST create", readLines(calls), value = TRUE)
@@ -598,7 +598,7 @@ test_that("the script reports wgMLST add's exit status after allele calling", {
     pymlst$bash_exe(),
     c(SCRIPT, impl$typing_args(file.path(dir, "x.db"), genome, 0.95, 0.9)),
     wd = dir,
-    env = c("current", CONDA_EXE = fake_conda),
+    env = c("current", CONDA_DEFAULT_ENV = "", CONDA_EXE = fake_conda),
     error_on_status = FALSE
   )
   lines <- strsplit(out$stdout, "\n", fixed = TRUE)[[1]]
@@ -645,7 +645,7 @@ test_that("a strain pyMLST did not add skips classical MLST and AMR (PB-62)", {
       )
     ),
     wd = dir,
-    env = c("current", CONDA_EXE = fake_conda),
+    env = c("current", CONDA_DEFAULT_ENV = "", CONDA_EXE = fake_conda),
     error_on_status = FALSE
   )
   expect_false(any(grepl("claMLST search|abritamr run", readLines(calls))))
@@ -688,11 +688,70 @@ test_that("abritamr logs land in the AMR dir, not the database folder (PB-53)", 
       )
     ),
     wd = dir,
-    env = c("current", CONDA_EXE = fake_conda),
+    env = c("current", CONDA_DEFAULT_ENV = "", CONDA_EXE = fake_conda),
     error_on_status = FALSE
   )
   expect_false(file.exists(file.path(dir, "abritamr.log")))
   expect_true(file.exists(file.path(amr_out, "abritamr.log")))
+})
+
+test_that("tools of the active environment are run directly, others through conda", {
+  dir <- local_tempdir()
+  genome <- file.path(dir, "g1.fna")
+  writeLines(c(">c1", "ACGT"), genome)
+  calls <- file.path(dir, "calls")
+  dir.create(file.path(dir, "amr"))
+  bin <- file.path(dir, "bin")
+  dir.create(bin)
+  for (tool in c("conda", "wgMLST", "blat", "mafft")) {
+    path <- file.path(bin, tool)
+    writeLines(c("#!/bin/bash", sprintf("echo \"%s $*\" >> '%s'", tool, calls)), path)
+    Sys.chmod(path, "0755")
+  }
+  run(
+    pymlst$bash_exe(),
+    c(
+      SCRIPT,
+      impl$typing_args(
+        file.path(dir, "x.db"), "g1.fna", 0.95, 0.9,
+        amr_env = "amrenv", amr_out = file.path(dir, "amr")
+      )
+    ),
+    wd = dir,
+    env = c(
+      "current",
+      PATH = paste(bin, Sys.getenv("PATH"), sep = .Platform$path.sep),
+      CONDA_DEFAULT_ENV = pymlst$conda_env,
+      CONDA_EXE = file.path(bin, "conda")
+    ),
+    error_on_status = FALSE
+  )
+  calls <- readLines(calls)
+  expect_true(any(startsWith(calls, "wgMLST add ")))
+  through_conda <- grep("^conda run", calls, value = TRUE)
+  expect_true(length(through_conda) > 0L)
+  expect_true(all(grepl("-n amrenv ", through_conda, fixed = TRUE)))
+})
+
+test_that("read_new_lines returns the whole log while reading each part once", {
+  path <- file.path(local_tempdir(), "run.log")
+  log <- pymlst$new_log_reader()
+  expect_identical(pymlst$read_new_lines(log, path), character(0))
+  # As bytes: cat() to a file name would write other line ends on Windows.
+  write <- function(text, mode = "ab") {
+    con <- file(path, mode)
+    on.exit(close(con))
+    writeBin(charToRaw(text), con)
+  }
+  write("one\ntw")
+  # The last line is not complete yet, but shown like the others.
+  expect_identical(pymlst$read_new_lines(log, path), c("one", "tw"))
+  write("o\r\n\nthr\u00e9e\n")
+  expect_identical(pymlst$read_new_lines(log, path), readLines(path))
+  expect_identical(pymlst$read_new_lines(log, path), readLines(path))
+  # A new, shorter file under the same name is read from its start.
+  write("new\n", "wb")
+  expect_identical(pymlst$read_new_lines(log, path), "new")
 })
 
 test_that("a scheme folder without allele files builds nothing", {
@@ -720,7 +779,7 @@ test_that("a scheme folder without allele files builds nothing", {
       )
     ),
     wd = dir,
-    env = c("current", CONDA_EXE = fake_conda),
+    env = c("current", CONDA_DEFAULT_ENV = "", CONDA_EXE = fake_conda),
     error_on_status = FALSE
   )
   expect_true(grepl("Classical MLST: incomplete scheme files.", out$stdout, fixed = TRUE))

@@ -13,7 +13,6 @@ box::use(
     layout_sidebar,
     card,
     card_body,
-    layout_columns,
     accordion,
     accordion_panel,
     navset_tab,
@@ -24,12 +23,9 @@ box::use(
     update_tooltip,
   ],
   shinyWidgets[
-    actionGroupButtons,
     radioGroupButtons,
     pickerInput,
-    pickerOptions,
     prepare_choices,
-    updatePickerInput,
     updateVirtualSelect,
     virtualSelectInput
   ],
@@ -52,9 +48,6 @@ box::use(
   app /
     logic /
     field_profile[
-      field_levels,
-      mapping_fields,
-      MAX_SHAPE_LEVELS,
       profile_for,
       scale_categories_for
     ],
@@ -94,7 +87,6 @@ box::use(
     logic /
     viz_helpers[
       HEX_COLOR_RE,
-      meta_vars,
       label_vars,
       point_shapes,
       viz_color,
@@ -102,11 +94,8 @@ box::use(
       granularity_select,
       layer_action_btn,
       update_field_select,
-      update_scale_select,
       scale_select,
-      color_scales,
       suitable_scale_categories,
-      reset_viz_colors,
       apply_controls,
       control_families,
       on_confirmed_reset,
@@ -229,27 +218,6 @@ HEATMAP_STYLE_DEFAULTS <- list(
   # CLASS_STRIP_SCALE so a class reads the same colour as on the AMR tab until
   # the reader picks another in the colour modal.
   strip_scale = tree_plot$CLASS_STRIP_SCALE
-)
-
-# The fields the sidebar's Labels and Clustering accordions own, as opposed to
-# the ones the per-panel colour modal owns.
-#
-# Every panel on a tree carries the same value for these: they describe how the
-# heatmap block as a whole is arranged and labelled, and two matrices side by
-# side with one clustered and one not — or one naming its classes and one not —
-# read as a mistake rather than as a choice. Colour is the opposite case, which
-# is why it stayed per panel.
-HEATMAP_SHARED_FIELDS <- c(
-  "show_gene_names",
-  "show_class_names",
-  "show_element_type",
-  "element_pos",
-  "vocabulary",
-  "cluster",
-  "cluster_distance",
-  "cluster_method",
-  "show_class_strip",
-  "dend_depth"
 )
 
 # The sidebar's list of heatmap panels — one card per AMR element type the user
@@ -2386,46 +2354,6 @@ server <- function(
       shiny$req(generated(), tree_obj())
       tree_status(length(tree_obj()$tip.label), distance_status(), algo(), na_handling())
     })
-
-    # Restrict a variable-mapping color-scale picker's choices to whichever
-    # color_scales categories suit the type of the variable currently mapped
-    # to it (mirrors visualization_map.R's map_col_scale filtering). Tree
-    # variables have no separate Numeric/Bin/Quantile type selector of their
-    # own — app/logic/tree_plot.R's tree_scale() always resolves numeric vs.
-    # discrete purely from is.numeric(), so that's what decides suitability
-    # here too, keeping the picker and the renderer in agreement.
-    filter_scale_choices <- function(input_id, vals) {
-      cats <- if (!length(vals)) {
-        names(color_scales)
-      } else {
-        # Ordered by how well the family suits *this* column, so the first entry
-        # — which is what an unset picker lands on — is the one to use. The
-        # count matters as much as the type: ColorBrewer's qualitative palettes
-        # are tabulated, and asking Set1 for the 46 countries in this database
-        # returns nine colours and draws the other 37 grey. See
-        # scale_categories_for().
-        scale_categories_for(
-          vals,
-          suitable_scale_categories(
-            if (is.numeric(vals)) "Numeric" else "Factor",
-            vals
-          )
-        )
-      }
-      sel <- if (
-        isTRUE(
-          input[[input_id]] %in% unlist(color_scales[cats], use.names = FALSE)
-        )
-      ) {
-        input[[input_id]]
-      } else {
-        color_scales[[cats[1]]][1]
-      }
-      update_scale_select(session, input_id, color_scales[cats], sel)
-      # Mirrored for the same reason as the metadata selects above — the plot
-      # reads the palette from the mirror, not from the echo.
-      set_fitted(input_id, sel)
-    }
 
     # --- Variable mapping layers -------------------------------------------
 

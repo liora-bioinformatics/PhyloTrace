@@ -36,7 +36,6 @@ box::use(
   shinyWidgets[
     radioGroupButtons,
     pickerInput,
-    pickerOptions,
     updateVirtualSelect
   ],
   jsonlite[toJSON],
@@ -74,6 +73,7 @@ box::use(
       rebalance_layers,
       set_layer_granularity,
     ],
+  app / logic / logging[or_log],
   app / logic / viz_anim[render_frames, serve_images],
   app /
     logic /
@@ -1667,7 +1667,7 @@ server <- function(
       } else {
         # The bins may already stand from before this Generate, in which case
         # the epi_bins() observer does not run again to apply the window.
-        apply_restore_window(tryCatch(epi_bins(), error = function(e) NULL))
+        apply_restore_window(tryCatch(epi_bins(), error = or_log("Binning the epi curve")))
       }
     }
 
@@ -2120,33 +2120,33 @@ server <- function(
     # layout and the build, so the two solve the same figure.
     plot_opts <- function() {
       list(
-          mode = mode_for(),
-          col_scale = epi_col_scale(),
-          single_color = input$epi_single_color %||% SINGLE_COLOR_DEFAULT,
-          cumulative_color = input$epi_cumulative_color %||%
-            CUMULATIVE_COLOR_DEFAULT,
-          background = input$epi_background_color %||% BACKGROUND_DEFAULT,
-          text_color = input$epi_text_color %||% TEXT_COLOR_DEFAULT,
-          interval = current_interval(),
-          # The default axis keeps its wording; any other names its variable.
-          x_title = if (!identical(date_field(), epi_plot$EPI_DATE_FIELD)) {
-            field_label(date_field())
-          },
-          square = square_for(),
-          fixed_axis = !isTRUE(input$epi_zoom_axis),
-          label_ends = isTRUE(input$epi_label_ends),
-          show_x_label = isTRUE(input$epi_show_x_label),
-          show_cumulative = show_cumulative_for(),
-          show_moving_avg = show_moving_avg_for(),
-          moving_avg_window = input$epi_moving_avg_window %||%
-            epi_plot$EPI_MOVING_AVG_WINDOW_DEFAULT,
-          moving_avg_align = input$epi_moving_avg_align %||%
-            MOVING_AVG_ALIGN_DEFAULT,
-          moving_avg_color = input$epi_moving_avg_color %||%
-            MOVING_AVG_COLOR_DEFAULT,
-          annos = annotations(),
-          reveal_from = win_start_date(),
-          reveal_to = win_end_date()
+        mode = mode_for(),
+        col_scale = epi_col_scale(),
+        single_color = input$epi_single_color %||% SINGLE_COLOR_DEFAULT,
+        cumulative_color = input$epi_cumulative_color %||%
+          CUMULATIVE_COLOR_DEFAULT,
+        background = input$epi_background_color %||% BACKGROUND_DEFAULT,
+        text_color = input$epi_text_color %||% TEXT_COLOR_DEFAULT,
+        interval = current_interval(),
+        # The default axis keeps its wording; any other names its variable.
+        x_title = if (!identical(date_field(), epi_plot$EPI_DATE_FIELD)) {
+          field_label(date_field())
+        },
+        square = square_for(),
+        fixed_axis = !isTRUE(input$epi_zoom_axis),
+        label_ends = isTRUE(input$epi_label_ends),
+        show_x_label = isTRUE(input$epi_show_x_label),
+        show_cumulative = show_cumulative_for(),
+        show_moving_avg = show_moving_avg_for(),
+        moving_avg_window = input$epi_moving_avg_window %||%
+          epi_plot$EPI_MOVING_AVG_WINDOW_DEFAULT,
+        moving_avg_align = input$epi_moving_avg_align %||%
+          MOVING_AVG_ALIGN_DEFAULT,
+        moving_avg_color = input$epi_moving_avg_color %||%
+          MOVING_AVG_COLOR_DEFAULT,
+        annos = annotations(),
+        reveal_from = win_start_date(),
+        reveal_to = win_end_date()
       )
     }
 
@@ -2226,7 +2226,7 @@ server <- function(
     # nothing.
     shiny$observe({
       shiny$req(aspect_follows_fit())
-      fitted <- tryCatch(epi_layout()$fitted_aspect, error = function(e) NULL)
+      fitted <- tryCatch(epi_layout()$fitted_aspect, error = or_log("Laying out the epi curve"))
       shiny$req(fitted)
       if (!isTRUE(all.equal(shiny$isolate(aspect_mirror()), fitted))) {
         set_aspect(fitted)
@@ -2236,7 +2236,7 @@ server <- function(
     # Say why a switch that is on draws nothing: the layout left those labels
     # off because no legible size fits the room they have.
     shiny$observe({
-      lay <- tryCatch(epi_layout(), error = function(e) NULL)
+      lay <- tryCatch(epi_layout(), error = or_log("Laying out the epi curve"))
       shinyjs::toggleClass(
         "epi_label_ends_hint",
         "d-none",
@@ -2413,7 +2413,7 @@ server <- function(
       keep_layout <<- TRUE
       win <- tryCatch(
         as.Date(unlist(vals$epi_daterange)),
-        error = function(e) NULL
+        error = or_log("Reading a saved date range")
       )
       if (length(win) == 2L && !anyNA(win)) {
         restore_window <<- win

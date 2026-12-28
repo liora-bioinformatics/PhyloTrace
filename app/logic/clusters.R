@@ -34,7 +34,7 @@ box::use(
   app / logic / db_connect[connect],
   app / logic / db_import[isolate_profile_hashes, ready_profile_hashes],
   app / logic / field_labels[CLUSTER_COL_PREFIX],
-  app / logic / logging[log_event],
+  app / logic / logging[log_event, or_log],
   app / logic / phylo[compute_distance],
 )
 
@@ -968,7 +968,7 @@ cluster_preview <- function(
   if (!.usable(db_path)) {
     return(empty)
   }
-  con <- tryCatch(connect(db_path), error = function(e) NULL)
+  con <- tryCatch(connect(db_path), error = or_log("Opening the database for its clusters"))
   if (is.null(con)) {
     return(empty)
   }
@@ -1100,12 +1100,15 @@ cluster_setup_pending <- function(db_path) {
   if (!.usable(db_path)) {
     return(FALSE)
   }
-  con <- tryCatch(connect(db_path), error = function(e) NULL)
+  con <- tryCatch(connect(db_path), error = or_log("Opening the database for its clusters"))
   if (is.null(con)) {
     return(FALSE)
   }
   on.exit(dbDisconnect(con))
-  tables <- tryCatch(dbListTables(con), error = function(e) character(0))
+  tables <- tryCatch(
+    dbListTables(con),
+    error = or_log("Listing the database tables", character(0))
+  )
   if (!"mlst" %in% tables) {
     return(FALSE)
   }
@@ -1117,7 +1120,7 @@ cluster_setup_pending <- function(db_path) {
       "SELECT COUNT(DISTINCT souche) AS n FROM mlst WHERE souche IS NOT ?",
       params = list(REF_SOUCHE)
     )$n,
-    error = function(e) 0L
+    error = or_log("Counting the typed isolates", 0L)
   )
   if (!length(typed) || is.na(typed) || typed < 1L) {
     return(FALSE)
@@ -1127,7 +1130,7 @@ cluster_setup_pending <- function(db_path) {
   }
   runs <- tryCatch(
     dbGetQuery(con, "SELECT COUNT(*) AS n FROM phylotrace_cluster_runs")$n,
-    error = function(e) NA_integer_
+    error = or_log("Counting the cluster definitions", NA_integer_)
   )
   isTRUE(length(runs) == 1L && !is.na(runs) && runs == 0L)
 }
@@ -1229,11 +1232,17 @@ cluster_history <- function(db_path, threshold = NULL) {
 #' @param db_path Character path to the database.
 #' @param threshold Integer allelic distance.
 #' @param overview An already-loaded cgMLST overview, as `cluster_scope()`.
+#' @param keys Already-read profile hashes, as `ready_profile_hashes()`.
 #' @return TRUE when the scope has changed since the run, FALSE when it has
 #'   not, NA when nothing is stored at this threshold or the question cannot
 #'   be answered without re-hashing the database.
 #' @export
-cluster_stale <- function(db_path, threshold, overview = NULL) {
+cluster_stale <- function(
+  db_path,
+  threshold,
+  overview = NULL,
+  keys = ready_profile_hashes(db_path)
+) {
   runs <- cluster_runs(db_path)
   row <- runs[runs$threshold == as.integer(threshold), , drop = FALSE]
   if (!nrow(row)) {
@@ -1242,8 +1251,7 @@ cluster_stale <- function(db_path, threshold, overview = NULL) {
   # Deliberately the reader that refuses to re-hash: this runs on a redraw,
   # and staging a copy of the whole database to answer "is this still
   # current?" would cost more than the answer is worth.
-  keys <- ready_profile_hashes(db_path)
-  if (is.null(keys)) {
+  if (!length(keys)) {
     return(NA)
   }
   # The run's own gate, not the current default or whatever the control says:

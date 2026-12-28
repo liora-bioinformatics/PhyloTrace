@@ -375,10 +375,12 @@ server <- function(
             dom = "t",
             ordering = FALSE,
             # Drawn like the real grid would be: lift the loading overlay.
+            # Hidden, not removed, for the same reason as in sheet_grid.R.
             initComplete = DT$JS(
               "function() {",
               "  $(this.api().table().node())",
-              "    .closest('.db-page_body').find('.loci-table-loading').remove();",
+              "    .closest('.db-page_body').find('.loci-table-loading')",
+              "    .css('display', 'none');",
               "}"
             )
           )
@@ -447,12 +449,7 @@ server <- function(
           ),
           initComplete = DT$JS(sprintf(
             "function(settings) {
-              var api = this.api();
-              var tableNode = api.table().node();
-              // The rows are drawn: lift the loading overlay.
-              $(tableNode).closest('.db-page_body').find('.loci-table-loading').remove();
-              // Only the rows in view are drawn (app/js/dt-grid-window.js).
-              App.attachGridWindow(api);
+              %s
               // The spreadsheet layer (app/js/dt-sheet.js): range
               // selection, clipboard, fill, undo/redo and the dropdown editor
               // for category / yes-no cells.
@@ -463,33 +460,6 @@ server <- function(
               var titles = %s;
               api.columns().every(function(i) {
                 if (titles[i]) $(this.header()).attr('title', titles[i]);
-              });
-
-              // A native date input only accepts YYYY-MM-DD, so a value stored
-              // in any other shape lands in the editor blank — and blurring
-              // that blank would commit it, wiping the date. Recover it from
-              // the cell's own data, which DT has not touched yet.
-              $(tableNode).on('focusin', 'input[type=date]', function() {
-                // Native date inputs have no format option; the displayed
-                // component order/separator follows the browser locale of the
-                // element's `lang`. ja renders yyyy/mm/dd, matching the rest
-                // of the app's date display.
-                this.setAttribute('lang', 'ja');
-                if (this.value) return;
-                var td = $(this).closest('td');
-                if (!td.length) return;
-                var raw = api.cell(td[0]).data();
-                raw = (raw === null || raw === undefined) ? '' : String(raw).trim();
-                if (!raw) return;
-                // A date known only to the month or year has no native-input
-                // form; edit it as text rather than invent a day for it.
-                if (/^\\d{4}(-\\d{1,2})?$/.test(raw)) {
-                  this.type = 'text';
-                  this.value = raw;
-                  return;
-                }
-                var d = new Date(raw);
-                if (!isNaN(d.getTime())) this.value = d.toISOString().split('T')[0];
               });
 
               // With scrollX, DT fixes each column's width once (split into
@@ -512,6 +482,7 @@ server <- function(
               });
               api.columns.adjust();
             }",
+            sheet_grid$GRID_INIT_JS,
             sheet_grid$sheet_attach_js(
               ns("values_table_sheet"),
               isolate_idx,
@@ -696,7 +667,28 @@ server <- function(
     # -- New / edit variable -------------------------------------------------
 
     # Displays modal dialog to create a new custom variable or edit an existing definition.
+    # Changing a definition re-reads the store, and the pending cell edits live
+    # only in this panel, so they would go without a word (PB-108). Blocked
+    # rather than asked: the edits are one Save click away, and the Import
+    # panel is already gated on the same flag.
+    blocked_by_pending <- function(what) {
+      if (!isTRUE(State$pending)) {
+        return(FALSE)
+      }
+      shiny$showNotification(
+        paste0(
+          "Save or discard the pending value edits before ", what, "."
+        ),
+        type = "warning",
+        duration = 6
+      )
+      TRUE
+    }
+
     show_field_modal <- function(def = NULL) {
+      if (blocked_by_pending("changing the variables")) {
+        return(invisible(NULL))
+      }
       editing <- !is.null(def)
       type <- if (editing) def$type[[1]] else "text"
 
@@ -853,7 +845,58 @@ server <- function(
       )
     })
 
+    # Taking an allowed value away leaves every isolate holding it with a value
+    # the variable no longer allows, which only shows up when that cell is
+    # edited. Say how many and ask first, as the removals do (PB-116).
     shiny$observeEvent(input$confirm_edit, {
+      id <- editing_id()
+      shiny$req(!is.null(id))
+
+      lost <- guard_db_read(
+        "Checking the allowed values",
+        custom_fields$values_losing_levels(
+          db_path(),
+          id,
+          .split_levels(input$var_levels)
+        )
+      )
+      if (length(lost)) {
+        shiny$showModal(shiny$modalDialog(
+          title = "Values would no longer be allowed",
+          shiny$tags$p(sprintf(
+            "%d stored value(s) use %s you are taking away:",
+            sum(lost),
+            if (length(lost) == 1) "a value" else "values"
+          )),
+          shiny$tags$ul(lapply(
+            names(lost),
+            function(v) shiny$tags$li(sprintf("%s (%d)", v, lost[[v]]))
+          )),
+          shiny$tags$p(
+            class = "text-muted small mb-0",
+            paste(
+              "They stay in the database but can no longer be chosen, so the",
+              "next edit of such a cell has to replace them."
+            )
+          ),
+          footer = shiny$tagList(
+            shiny$modalButton("Cancel"),
+            shiny$actionButton(
+              ns("confirm_edit_lossy"),
+              "Save anyway",
+              class = "btn-danger"
+            )
+          ),
+          easyClose = TRUE
+        ))
+        return()
+      }
+      save_edit()
+    })
+
+    shiny$observeEvent(input$confirm_edit_lossy, save_edit())
+
+    save_edit <- function() {
       id <- editing_id()
       shiny$req(!is.null(id))
 
@@ -879,7 +922,7 @@ server <- function(
       shiny$removeModal()
       editing_id(NULL)
       reload()
-    })
+    }
 
     help$server("help", topic = "custom_variables")
 
@@ -947,6 +990,9 @@ server <- function(
     shiny$observeEvent(input$remove_btn, {
       selected <- input$remove_picker
       shiny$req(length(selected) > 0)
+      if (blocked_by_pending("removing variables")) {
+        return()
+      }
       defs <- fields()
       names_sel <- defs$name[defs$id %in% as.integer(selected)]
 

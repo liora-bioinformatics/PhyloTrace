@@ -21,7 +21,7 @@
 
 box::use(
   later[later],
-  shiny[stopApp],
+  shiny[isolate, stopApp, withReactiveDomain],
   shinyjs[runjs],
 )
 box::use(
@@ -54,6 +54,33 @@ restart_timeout <- function() {
 # ends without the user closing the database (PB-88): see remember_open_db().
 .state$open_db <- NULL
 .state$open_tab <- NULL
+# How often that database was handed on without having finished loading.
+.state$reopens <- 0L
+MAX_REOPENS <- 5L
+
+#' Run Something on a Later Tick, if the Session Still Exists
+#'
+#' `later()` for work that belongs to a session. The connection can drop before
+#' the tick comes (a machine that dozes off again while waking); the session's
+#' reactives are destroyed by then, and an error in a `later()` callback stops
+#' the whole app, not just that session.
+#'
+#' @param session The Shiny session the work belongs to.
+#' @param fun Function without arguments, run isolated in that session.
+#' @param delay Seconds to wait.
+#' @return Called for its side effect.
+#' @export
+later_in_session <- function(session, fun, delay = 0) {
+  later(
+    function() {
+      if (!session$isClosed()) {
+        withReactiveDomain(session, isolate(fun()))
+      }
+    },
+    delay = delay
+  )
+  invisible(NULL)
+}
 
 #' Restart the Shiny Session
 #'
@@ -127,6 +154,7 @@ take_start_tab <- function() {
 remember_open_db <- function(path) {
   .state$open_db <- path
   .state$open_tab <- NULL
+  .state$reopens <- 0L
   invisible(NULL)
 }
 
@@ -146,6 +174,26 @@ remember_open_tab <- function(tab) {
 forget_open_db <- function() {
   .state$open_db <- NULL
   .state$open_tab <- NULL
+  .state$reopens <- 0L
+}
+
+#' Give Back a Database That Was Not Reopened
+#'
+#' For a session that ends before it has loaded what [take_open_db()] gave it:
+#' the next one tries again. Only a few times in a row, as the load itself may
+#' be what ends the session.
+#'
+#' @param open What `take_open_db()` returned.
+#' @return Called for its side effect.
+#' @export
+return_open_db <- function(open) {
+  tries <- .state$reopens + 1L
+  if (is.null(.state$open_db) && tries < MAX_REOPENS) {
+    .state$open_db <- open$path
+    .state$open_tab <- open$tab
+    .state$reopens <- tries
+  }
+  invisible(NULL)
 }
 
 #' Take the Database a Dropped Session Had Open
@@ -162,7 +210,9 @@ take_open_db <- function() {
     return(NULL)
   }
   open <- list(path = .state$open_db, tab = .state$open_tab)
+  tries <- .state$reopens
   forget_open_db()
+  .state$reopens <- tries
   if (!file.exists(open$path)) {
     return(NULL)
   }

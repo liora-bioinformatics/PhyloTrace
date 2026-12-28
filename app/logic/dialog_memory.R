@@ -16,6 +16,7 @@ box::use(
 
 box::use(
   app / logic / file_browser,
+  app / logic / logging[or_log],
 )
 
 # Seconds a remembered folder may take to answer before it is given up on
@@ -87,7 +88,7 @@ read_store <- function() {
   }
   data <- tryCatch(
     fromJSON(path, simplifyVector = FALSE),
-    error = function(e) NULL,
+    error = or_log("Reading the remembered folders"),
     warning = function(w) NULL
   )
   dirs <- if (is.list(data)) data$dirs
@@ -117,7 +118,7 @@ write_config <- function(data, path) {
       }
       TRUE
     },
-    error = function(e) FALSE,
+    error = or_log("Writing a settings file", FALSE),
     warning = function(w) FALSE
   )
 }
@@ -200,6 +201,7 @@ probe_dir <- function(path, timeout = PROBE_TIMEOUT) {
       cleanup = TRUE,
       windows_hide_window = TRUE
     ),
+    # expected: no process to ask; the folder is checked directly
     error = function(e) NULL
   )
   if (is.null(proc)) {
@@ -208,6 +210,7 @@ probe_dir <- function(path, timeout = PROBE_TIMEOUT) {
   proc$wait(timeout * 1000)
   if (proc$is_alive()) {
     # A process stuck on a dead mount may not even die; it is left behind.
+    # expected: a process stuck on a dead mount cannot be killed
     tryCatch(proc$kill(), error = function(e) NULL)
     return(NA)
   }
@@ -266,5 +269,5 @@ nearest_dir <- function(path, probe = probe_dir) {
 #' @return The remembered folder or its nearest existing parent, or `NA`.
 #' @export
 recall <- function(key) {
-  tryCatch(nearest_dir(stored(key)), error = function(e) NA_character_)
+  tryCatch(nearest_dir(stored(key)), error = or_log("Finding the remembered folder", NA_character_))
 }

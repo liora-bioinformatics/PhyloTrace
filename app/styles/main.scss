@@ -2504,6 +2504,18 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     height: 100%;
 }
 
+// The grids of Browse Entries and Custom Variables run edge to edge.
+.db-page_body:is(.edit-table, .values-table),
+.card-body:has(> .db-page_body:is(.edit-table, .values-table)) {
+    padding: 0 !important;
+}
+
+// Their body holds a flattened copy of the header, whose padding stood as a
+// blank strip above the first row.
+.db-page_body .dataTables_scrollBody>table>thead {
+    visibility: collapse;
+}
+
 .db-page_body {
     overflow: hidden;
     padding: 0.5rem;
@@ -3689,11 +3701,7 @@ td {
 // the first 6px of scroll. Zeroing it here removes both the shift and the
 // matching gap under the last body row.
 //
-// Scoped to plain .db-page_body tables (fields_table today) only: .edit-table
-// and .isolate-selection-table run their own, separately-tuned scroll setups
-// (FixedColumns, capped-height pickers) that this hasn't been verified
-// against, so they're deliberately excluded rather than assumed safe.
-.db-page_body:not(.edit-table) .dataTables_scroll table.dataTable {
+.db-page_body .dataTables_scroll table.dataTable {
     margin-top: 0 !important;
     margin-bottom: 0 !important;
 }
@@ -4396,6 +4404,13 @@ table.dataTable thead>tr>th.sorting {
         margin-top: 0 !important;
         margin-bottom: 0 !important;
     }
+}
+
+// A table being recalculated stays until its successor is there. Shiny hides
+// it at once, which blanked the card for every change; its fade and spinner,
+// which wait a second, still tell a slow one.
+[data-shiny-busy-spinners] :is(.scheme-info-layout, .loci-info-layout) .recalculating.html-widget-output>* {
+    visibility: inherit;
 }
 
 // Neither has column names, so their header is an empty row.
@@ -7558,6 +7573,10 @@ table.dataTable thead>tr>th.sorting {
     line-height: 1.35;
 }
 
+.cluster-stale {
+    color: var(--bs-warning-text-emphasis);
+}
+
 // The database column this definition is (or would be) stored as. Set as code
 // because that is what it is - a column name to be typed in a filter or read
 // in an export - not prose to be skimmed.
@@ -7577,6 +7596,13 @@ table.dataTable thead>tr>th.sorting {
     gap: 0 1.25rem;
     min-height: 1.4rem;
     margin: -0.3rem 0 0.8rem;
+}
+
+// Shiny gives an output the height of its spinner while it recalculates, so
+// the links, the button and the (mostly empty) warning slot grew and shrank on
+// every change and moved the card below. They keep their own height.
+.cluster-settings .shiny-html-output.recalculating {
+    min-height: 0;
 }
 
 // Allelic distance and completeness gate, side by side.
@@ -8338,12 +8364,20 @@ table.dataTable.overview-table thead>tr>th,
 }
 
 // Logo and name in the browser version's navbar (main.R), on one line.
+// No taller than the tabs beside it: as an inline box, the brand put an empty
+// line above and below its block content.
+.navbar-brand:has(> #navbar-title) {
+    display: inline-flex;
+    padding-block: 0;
+    vertical-align: middle;
+}
+
 #navbar-title {
     display: flex;
     align-items: center;
 
     img {
-        height: 2em;
+        height: 1.9em;
         margin-right: 5px;
     }
 }

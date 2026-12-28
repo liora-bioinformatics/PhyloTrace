@@ -21,7 +21,8 @@ box::use(
 )
 box::use(
   app / logic / db_connect[connect],
-  app / logic / logging[log_event],
+  app / logic / fasta[fasta_records],
+  app / logic / logging[log_event, or_log],
 )
 
 #' Algorithm specification identifier for GA4GH-compatible sorted sequence digests.
@@ -67,27 +68,7 @@ sha512t24u <- function(x) {
 
 # Parse FASTA records and discard headers, returning normalized sequence strings
 .read_fasta <- function(path) {
-  lines <- readLines(path, warn = FALSE)
-  header <- startsWith(lines, ">")
-  if (!any(header)) {
-    return(character(0))
-  }
-
-  record <- cumsum(header)[!header]
-  body <- lines[!header]
-  body <- body[record > 0L]
-  record <- record[record > 0L]
-  if (!length(body)) {
-    return(character(0))
-  }
-
-  seqs <- vapply(
-    split(body, record),
-    function(x) paste0(x, collapse = ""),
-    character(1),
-    USE.NAMES = FALSE
-  )
-  seqs <- .normalize(seqs)
+  seqs <- .normalize(fasta_records(readLines(path, warn = FALSE))$sequence)
   seqs[nzchar(seqs)]
 }
 
@@ -180,45 +161,34 @@ store_genome_hash <- function(db_path, strain, genome_file, digest = NULL) {
   if (is.null(digest$file_sha256) || is.na(digest$file_sha256)) {
     digest$file_sha256 <- tryCatch(
       .file_sha256(genome_file),
-      error = function(e) NA_character_
+      error = or_log("Hashing an assembly file", NA_character_)
     )
   }
 
   con <- connect(db_path)
   on.exit(dbDisconnect(con))
 
-  ok <- tryCatch(
-    {
-      dbExecute(con, GENOME_HASHES_DDL)
-      dbExecute(
-        con,
-        "INSERT OR REPLACE INTO genome_hashes
-           (isolate, genome_digest, file_sha256, algorithm, n_contigs,
-            total_length, file_bytes, hashed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        params = list(
-          strain,
-          digest$genome_digest,
-          digest$file_sha256,
-          digest$algorithm,
-          digest$n_contigs,
-          digest$total_length,
-          digest$file_bytes,
-          as.character(Sys.time())
-        )
-      )
-      TRUE
-    },
-    error = function(e) FALSE
+  dbExecute(con, GENOME_HASHES_DDL)
+  dbExecute(
+    con,
+    "INSERT OR REPLACE INTO genome_hashes
+       (isolate, genome_digest, file_sha256, algorithm, n_contigs,
+        total_length, file_bytes, hashed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    params = list(
+      strain,
+      digest$genome_digest,
+      digest$file_sha256,
+      digest$algorithm,
+      digest$n_contigs,
+      digest$total_length,
+      digest$file_bytes,
+      as.character(Sys.time())
+    )
   )
+  log_event("DB", "genome_hashes", "stored")
 
-  log_event(
-    "DB",
-    "genome_hashes",
-    if (isTRUE(ok)) "stored" else "failed"
-  )
-
-  invisible(ok)
+  invisible(TRUE)
 }
 
 #' Read One Isolate's Recorded Assembly Digests
@@ -252,26 +222,22 @@ genome_hash_row <- function(db_path, isolate) {
     return(empty)
   }
 
-  con <- tryCatch(connect(db_path), error = function(e) NULL)
-  if (is.null(con)) {
-    return(empty)
-  }
+  # A failed read is raised, not returned as `empty`: the caller would store
+  # the isolate's provenance as if it had no recorded assembly.
+  con <- connect(db_path)
   on.exit(dbDisconnect(con))
 
   if (!"genome_hashes" %in% dbListTables(con)) {
     return(empty)
   }
-  res <- tryCatch(
-    dbGetQuery(
-      con,
-      "SELECT genome_digest, file_sha256, algorithm, n_contigs, total_length,
-              file_bytes
-         FROM genome_hashes WHERE isolate = ?",
-      params = list(isolate)
-    ),
-    error = function(e) NULL
+  res <- dbGetQuery(
+    con,
+    "SELECT genome_digest, file_sha256, algorithm, n_contigs, total_length,
+            file_bytes
+       FROM genome_hashes WHERE isolate = ?",
+    params = list(isolate)
   )
-  if (is.null(res) || !nrow(res)) {
+  if (!nrow(res)) {
     return(empty)
   }
   as.list(res[1, , drop = FALSE])
@@ -345,7 +311,7 @@ genome_hash_map <- function(db_path) {
 classify_genome <- function(strain, file, recorded, known_strains) {
   digest <- tryCatch(
     genome_digest(file, with_file_sha256 = FALSE),
-    error = function(e) NULL
+    error = or_log("Hashing an assembly")
   )
   classify_with_digest(strain, digest, recorded, known_strains)
 }
@@ -413,6 +379,7 @@ HASH_WORKER_RESERVE <- 2L
     !hostile_frontend &&
     tryCatch(
       isTRUE(parallel::mccollect(parallel::mcparallel(TRUE))[[1L]]),
+      # expected: the question is whether forking works at all
       error = function(e) FALSE,
       warning = function(e) FALSE
     )
@@ -463,7 +430,10 @@ resolve_hash_workers <- function(
   if (!is.na(override)) {
     return(max(1L, min(suppressWarnings(as.integer(override)), n_items)))
   }
-  cores <- tryCatch(detectCores(logical = TRUE), error = function(e) NA_integer_)
+  cores <- tryCatch(
+    detectCores(logical = TRUE),
+    error = or_log("Counting the processor cores", NA_integer_)
+  )
   if (is.na(cores) || cores < 2L) {
     return(1L)
   }
@@ -499,7 +469,7 @@ genome_digests <- function(files, workers = 1L, with_file_sha256 = TRUE) {
   one <- function(f) {
     tryCatch(
       genome_digest(f, with_file_sha256 = with_file_sha256),
-      error = function(e) NULL
+      error = or_log("Hashing an assembly")
     )
   }
   if (workers <= 1L || length(files) < 2L) {
@@ -507,7 +477,7 @@ genome_digests <- function(files, workers = 1L, with_file_sha256 = TRUE) {
   }
   out <- tryCatch(
     mclapply(files, one, mc.cores = workers, mc.preschedule = TRUE),
-    error = function(e) NULL
+    error = or_log("Hashing assemblies in parallel")
   )
   if (is.null(out)) {
     # fork() refused at run time (a sandboxed front-end, an rlimit) - fall back
@@ -714,17 +684,19 @@ stop_genome_check <- function(job) {
     return(invisible(character(0)))
   }
   for (proc in job$procs) {
+    # expected: the process may have ended by itself
     tryCatch(proc$kill_tree(), error = function(e) NULL)
   }
   # Until a process is gone it holds its stderr file open, and Windows refuses
   # to delete an open file.
   for (proc in job$procs) {
+    # expected: the process may have ended by itself
     tryCatch(proc$wait(2000), error = function(e) NULL)
   }
   err <- unlist(lapply(job$stderr[file.exists(job$stderr)], function(path) {
     tryCatch(
       tail(readLines(path, warn = FALSE), 3),
-      error = function(e) character(0)
+      error = or_log("Reading the errors of the genome check", character(0))
     )
   }))
   unlink(c(job$files, job$out, job$stderr))

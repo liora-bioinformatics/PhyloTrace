@@ -25,6 +25,9 @@
 box::use(
   DBI[dbExecute, dbGetQuery, dbListTables],
 )
+box::use(
+  app / logic / logging[or_log],
+)
 
 # Metadata field reserved for tracking provenance source labels.
 #' @export
@@ -75,7 +78,7 @@ db_uuid <- function(con, schema = "main") {
       con,
       sprintf("SELECT name FROM %s.sqlite_master WHERE type = 'table'", schema)
     )$name,
-    error = function(e) character(0)
+    error = or_log("Listing a database's tables", character(0))
   )
   if (!"phylotrace_meta" %in% tbls) {
     return(NA_character_)
@@ -85,7 +88,7 @@ db_uuid <- function(con, schema = "main") {
       con,
       sprintf("SELECT value FROM %s.phylotrace_meta WHERE key = 'uuid'", schema)
     )$value,
-    error = function(e) character(0)
+    error = or_log("Reading a database's uuid", character(0))
   )
   if (!length(val) || is.na(val[[1]]) || !nzchar(val[[1]])) {
     return(NA_character_)
@@ -111,7 +114,8 @@ db_uuid <- function(con, schema = "main") {
 
 #' Generate Unique Source Label
 #'
-#' Constructs a collision-free source label by appending numeric suffixes when encountering duplicates.
+#' Constructs a collision-free source label by appending numeric suffixes when
+#' encountering duplicates.
 #'
 #' @param file_name Character string indicating file source name.
 #' @param taken Character vector of labels currently in use.
@@ -140,7 +144,7 @@ unique_source_label <- function(file_name, taken = character(0)) {
     sprintf("SELECT label FROM %s", SOURCES_TABLE)
   )$label
 
-  tbls <- tryCatch(dbListTables(con), error = function(e) character(0))
+  tbls <- tryCatch(dbListTables(con), error = or_log("Listing a database's tables", character(0)))
   if ("metadata" %in% tbls) {
     in_rows <- tryCatch(
       dbGetQuery(
@@ -151,7 +155,7 @@ unique_source_label <- function(file_name, taken = character(0)) {
           SOURCE_COL
         )
       )$label,
-      error = function(e) character(0)
+      error = or_log("Reading the sources in use", character(0))
     )
     labels <- c(labels, in_rows)
   }
@@ -219,7 +223,8 @@ register_source <- function(
 #' Returns all source database records present in the local database registry.
 #'
 #' @param con Active DBI database connection.
-#' @return Data frame listing registered source labels and import timestamps ordered by `last_imported` descending.
+#' @return Data frame listing registered source labels and import timestamps
+#'   ordered by `last_imported` descending.
 #' @export
 list_sources <- function(con) {
   if (!SOURCES_TABLE %in% dbListTables(con)) {

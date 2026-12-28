@@ -17,9 +17,18 @@ if (file.exists("dev/startShiny.R")) {
 # otherwise hit shiny::runApp()'s default, unset `browser` option and fail.
 browser_opt <- getOption("browser", "")
 if (!is.character(browser_opt) || !nzchar(browser_opt)) {
-  options(browser = "xdg-open")
+  # On Windows NULL is the default browser.
+  options(browser = if (.Platform$OS.type != "windows") "xdg-open")
 }
 rm(browser_opt)
+
+# Opens the app with a one-time token in its address, which main.R then requires
+# (app/logic/own_page.R): `runApp(launch.browser = getOption(...))`.
+options(phylotrace.launch_browser = function(url) {
+  token <- paste(openssl::rand_bytes(16), collapse = "")
+  Sys.setenv(PHYLOTRACE_TOKEN = token)
+  utils::browseURL(paste0(sub("/$", "", url), "/?token=", token))
+})
 
 # Anything that draws with no device open (grid.grabExpr() under
 # ggplotify::as.ggplot() in the tree build, for one) makes R open the default

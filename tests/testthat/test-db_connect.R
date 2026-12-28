@@ -58,14 +58,15 @@ test_that("create = TRUE is how a caller that builds a database opts in", {
   expect_true(file.exists(path))
 })
 
-test_that("connect sets the synchronous mode RSQLite would, after the wait", {
+test_that("connect protects the file against a power cut unless told otherwise", {
   path <- file.path(local_tempdir(), "db.db")
   sync <- function(...) {
     con <- db_connect$connect(path, ..., create = TRUE)
     on.exit(dbDisconnect(con))
     dbGetQuery(con, "PRAGMA synchronous")[[1]]
   }
-  expect_identical(sync(), 0L)
+  expect_identical(sync(), 1L)
+  expect_identical(sync(synchronous = "off"), 0L)
   expect_identical(sync(synchronous = NULL), 2L)
 })
 

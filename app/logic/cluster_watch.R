@@ -44,6 +44,7 @@ box::use(
     load_clusters,
     save_clusters,
   ],
+  app / logic / logging[or_log],
   app / logic / phylo[compute_distance],
 )
 
@@ -225,7 +226,10 @@ watch_clusters <- function(db_path, dist_fn = compute_distance) {
     error = NA_character_
   )
 
-  before <- tryCatch(.assignment(db_path, threshold), error = function(e) NULL)
+  before <- tryCatch(
+    .assignment(db_path, threshold),
+    error = or_log("Reading the stored clusters")
+  )
   if (is.null(before)) {
     head$error <- "The stored assignment could not be read."
     return(head)

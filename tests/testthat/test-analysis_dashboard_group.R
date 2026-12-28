@@ -1,7 +1,7 @@
 box::use(
   jsonlite[toJSON],
-  shiny[isolate, reactive, testServer],
-  testthat[expect_identical, expect_null, expect_setequal, test_that],
+  shiny[isolate, observe, reactive, testServer],
+  testthat[expect_identical, expect_match, expect_null, expect_setequal, test_that],
   withr[local_tempdir],
 )
 box::use(
@@ -11,6 +11,8 @@ box::use(
   app / logic / db_store,
   app / view / analysis_dashboard / group,
 )
+
+impl <- environment(group$server)
 
 # A database with an Analysis whose recorded universe is the isolates that
 # existed when it was set up.
@@ -154,5 +156,45 @@ test_that("a fixed selection drops isolates removed from the database", {
     db_events$bump(bus, "isolates")
     session$flushReact()
     expect_identical(isolate(current_isolates()), "A")
+  }))
+})
+
+test_that("a change to one plot reads all plots once and redraws only its box", {
+  dir <- local_tempdir()
+  fx <- fixture(dir)
+  add <- function(name) {
+    analysis_store$upsert_plot(fx$path, fx$id, NULL, name, "tree", "{}", NA_character_)
+  }
+  fx$ids <- c(add("one"), add("two"))
+  bus <- db_events$new_bus()
+  with_group(fx, bus, quote({
+    box <- function(i) output[[paste0("box_", fx$ids[i], "-box_container")]]$html
+    before <- c(box(1), box(2))
+    expect_match(before[1], "one", fixed = TRUE)
+
+    # A box reads its row as often as it is drawn.
+    drawn <- integer(0)
+    rows <- lapply(fx$ids, function(id) impl$steady(function() impl$plot_of(plots(), id)))
+    lapply(seq_along(fx$ids), function(i) {
+      observe({
+        rows[[i]]()
+        drawn <<- c(drawn, i)
+      })
+    })
+    session$flushReact()
+    expect_setequal(drawn, c(1L, 2L))
+
+    drawn <- integer(0)
+    analysis_store$rename_plot(fx$path, fx$ids[2], "renamed")
+    db_events$bump(bus, "analyses")
+    session$flushReact()
+    expect_identical(drawn, 2L)
+    expect_identical(as.character(box(1)), as.character(before[1]))
+    expect_match(box(2), "renamed", fixed = TRUE)
+
+    drawn <- integer(0)
+    db_events$bump(bus, "analyses")
+    session$flushReact()
+    expect_identical(drawn, integer(0))
   }))
 })

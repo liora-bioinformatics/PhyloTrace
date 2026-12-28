@@ -1773,11 +1773,13 @@ test_that("the binned column is written back, so scale and data agree", {
 # NAs — which is what "the strip has a header and a legend but no tiles" is.
 .tile_rows <- function(p) {
   b <- suppressWarnings(suppressMessages(ggplot2::ggplot_build(p)))
-  keep <- which(vapply(
+  # unname: a named `p$layers` (ggtree 4) would carry its names through
+  # `which()` into the result.
+  keep <- unname(which(vapply(
     p$layers,
     function(l) grepl("Tile", class(l$geom)[1]),
     logical(1)
-  ))
+  )))
   vapply(keep, function(i) sum(!is.na(b$data[[i]]$xmax)), integer(1))
 }
 
@@ -3590,8 +3592,10 @@ test_that("a negative branch length is drawn as zero, not backwards", {
 
   p <- .built_tree(tree, meta, .annot_opts())
   b <- suppressWarnings(suppressMessages(ggplot2::ggplot_build(p)))
+  # inherits, not an exact class name: ggtree 4 draws the branches with
+  # ggiraph's GeomInteractiveSegment, which extends GeomSegment.
   seg <- which(vapply(
-    p$layers, function(l) identical(class(l$geom)[1], "GeomSegment"), logical(1)
+    p$layers, function(l) inherits(l$geom, "GeomSegment"), logical(1)
   ))[[1]]
 
   # Nothing is drawn to the left of the root.
@@ -4026,8 +4030,15 @@ test_that("the room a label has and the size the fit picks are one solve", {
 }
 
 # Where each geom sits in the finished plot's layer stack, by class name.
+# The geom of each layer, by its base name. ggtree 4 draws through ggiraph,
+# whose geoms extend the plain ones under an "Interactive" name; the tests here
+# are about which geom drew a layer, not which package's variant of it.
 .geom_classes <- function(p) {
-  vapply(p$layers, function(l) class(l$geom)[1], character(1))
+  unname(sub(
+    "^GeomInteractive",
+    "Geom",
+    vapply(p$layers, function(l) class(l$geom)[1], character(1))
+  ))
 }
 
 test_that("a highlight is drawn behind the branches it groups", {
@@ -4056,7 +4067,7 @@ test_that("each highlight keeps its own colour", {
 
   p <- .built_tree(f$tree, f$meta, opts)
   rects <- p$layers[which(.geom_classes(p) == "GeomHilightRect")]
-  fills <- vapply(rects, function(l) l$aes_params$fill, character(1))
+  fills <- unname(vapply(rects, function(l) l$aes_params$fill, character(1)))
   expect_setequal(fills, c("#4E79A7", "#F28E2B"))
 })
 
@@ -4071,7 +4082,7 @@ test_that("a later highlight draws over an earlier one", {
 
   p <- .built_tree(f$tree, f$meta, opts)
   rects <- p$layers[which(.geom_classes(p) == "GeomHilightRect")]
-  fills <- vapply(rects, function(l) l$aes_params$fill, character(1))
+  fills <- unname(vapply(rects, function(l) l$aes_params$fill, character(1)))
   expect_identical(fills, c("#4E79A7", "#F28E2B"))
 })
 
@@ -4764,7 +4775,7 @@ test_that("the builder draws headers at the gain the canvas was sized for", {
 # The size a built tree sets its isolate names at.
 .tiplab_drawn_size <- function(tree, meta, opts) {
   p <- .built_tree(tree, meta, opts)
-  geoms <- vapply(p$layers, function(l) class(l$geom)[1], character(1))
+  geoms <- .geom_classes(p)
   p$layers[[which(geoms == "GeomTextGGtree")[[1]]]]$aes_params$size
 }
 

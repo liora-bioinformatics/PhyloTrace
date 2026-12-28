@@ -16,7 +16,7 @@ box::use(
   ],
   rlang[`%||%`],
   shiny,
-  shinyjs[disabled, toggleState],
+  shinyjs[toggleState],
   shinyWidgets[show_toast, updateVirtualSelect, virtualSelectInput],
   stats[median, setNames],
   utils[head],
@@ -145,7 +145,8 @@ ui <- function(id) {
           hint = sprintf(
             paste(
               "Completeness is the share of the scheme's loci called per isolate;",
-              "below %s%% an isolate is flagged in Diagnostics. The median completeness shows the collection's average."
+              "below %s%% an isolate is flagged in Diagnostics.",
+              "The median completeness shows the collection's average."
             ),
             format(LOW_COMPLETENESS)
           )
@@ -1721,7 +1722,10 @@ clusters_server <- function(
     # To the minute on screen; the export has the seconds.
     rows$When <- sub("(:[0-9]{2}):[0-9]{2}$", "\\1", rows$When)
     overview_ui$data_table(rows, filter = "none")
-  })
+  },
+  # Rows sent along with both tables of this panel: fetched by a second request
+  # they left the card on an empty table after every change of definition.
+  server = FALSE)
 
   shiny$observe({
     ui_mounted()
@@ -1744,7 +1748,7 @@ clusters_server <- function(
     # this table must never do.
     if (awaiting()) {
       return(overview_ui$message_table(
-        "Press Compute clusters to see what these settings give."
+        "No clusters computed yet"
       ))
     }
     if (saved()) {
@@ -1758,7 +1762,7 @@ clusters_server <- function(
       ))
     }
     overview_ui$data_table(rows())
-  })
+  }, server = FALSE)
 
   # One card for both halves of the question: what the controls give, and
   # whether that is what is saved. Tiles rather than a paragraph, because every
@@ -1778,70 +1782,62 @@ clusters_server <- function(
     # whether it exists yet: it is the name of the thing the whole card
     # describes. It used to have a sentence of its own under the tiles,
     # which also repeated the badge in words.
-    headline <- shiny$p(
-      class = "cluster-identity",
-      shiny$span(class = paste("badge", state[[2]]), state[[1]]),
-      shiny$tags$code(cluster_column(threshold()), class = "cluster-variable"),
-      shiny$span(sprintf(
-        "\u2264 %d alleles \u00b7 gate %g%% \u00b7 %s",
-        threshold(),
-        gate(),
-        CLUSTER_NA_LABELS[[na_policy()]]
-      ))
-    )
-
-    # The settings are known, so the line above is true; the figures are not,
-    # so there are none. Showing the last run's tiles under a changed
-    # distance would be a lie the reader has no way to spot.
-    if (awaiting()) {
-      return(shiny$tagList(
-        headline,
-        shiny$p(
-          class = "cluster-note text-muted small mb-0",
-          sprintf(
-            paste(
-              "Nothing is computed yet. This database holds more than %s",
-              "isolates, so the run is made when you ask for it rather than",
-              "on every change of a setting."
-            ),
-            format(auto_max, big.mark = ",")
-          )
-        )
-      ))
+    headline <- function(note = NULL) {
+      shiny$p(
+        class = "cluster-identity",
+        shiny$span(class = paste("badge", state[[2]]), state[[1]]),
+        shiny$tags$code(cluster_column(threshold()), class = "cluster-variable"),
+        shiny$span(sprintf(
+          "\u2264 %d alleles \u00b7 gate %g%% \u00b7 %s",
+          threshold(),
+          gate(),
+          CLUSTER_NA_LABELS[[na_policy()]]
+        )),
+        note
+      )
     }
 
-    seen <- figures()
+    # The settings are known before the figures are. The tiles stay, without a
+    # value: the last run's would be wrong here, and a card that empties and
+    # fills again moves the table below it.
+    waiting <- awaiting()
+    seen <- if (!waiting) figures()
+    stale <- saved() && isTRUE(cluster_stale(db_path(), threshold(), overview(), keys()))
+    figure <- function(x) if (waiting) "\u2013" else fmt(x)
+
     shiny$tagList(
-      headline,
+      headline(if (waiting) {
+        shiny$span(class = "text-muted", "No clusters computed yet")
+      } else if (stale) {
+        # On this line, like every other state, so that it takes no height.
+        shiny$span(
+          class = "cluster-stale",
+          title = paste(
+            "The labels still describe the run that produced them.",
+            "Update the definition to bring them up to date."
+          ),
+          shiny$icon("triangle-exclamation"),
+          "Isolates changed since this was saved"
+        )
+      }),
       overview_ui$stat_grid(
-        stat_tile("Clusters", fmt(seen$clusters), "object-group"),
-        stat_tile("Clustered", fmt(seen$clustered), "vial"),
+        stat_tile("Clusters", figure(seen$clusters), "object-group"),
+        stat_tile("Clustered", figure(seen$clustered), "vial"),
         # Count and share together: 52 isolates means nothing without knowing
         # it is a quarter of everything clustered, and one cluster swallowing
         # most of the collection is the first sign the distance is too loose.
         stat_tile(
           "Largest",
-          if (seen$clustered > 0L) {
+          if (!waiting && seen$clustered > 0L) {
             sprintf("%s (%s)", fmt(seen$largest), share_of_total(seen$largest, seen$clustered))
           } else {
-            fmt(seen$largest)
+            figure(seen$largest)
           },
           "arrow-up-wide-short"
         ),
-        stat_tile("Unclustered", fmt(seen$unclustered), "circle-minus"),
-        stat_tile("Below gate", fmt(seen$excluded), "circle-exclamation")
-      ),
-      if (saved() && isTRUE(cluster_stale(db_path(), threshold(), overview()))) {
-        shiny$div(
-          class = "alert alert-warning p-2 mb-2 small",
-          shiny$icon("triangle-exclamation"),
-          paste(
-            " The isolates have changed since this was saved. The labels still",
-            "describe the run that produced them; save again to bring them up",
-            "to date."
-          )
-        )
-      }
+        stat_tile("Unclustered", figure(seen$unclustered), "circle-minus"),
+        stat_tile("Below gate", figure(seen$excluded), "circle-exclamation")
+      )
       # The warning that a save would retire labels is not repeated here. It
       # is about the Save button, it lives beside the Save button, and said
       # in both cards at once it read as two different problems.
@@ -1858,22 +1854,32 @@ clusters_server <- function(
   # carries no control it does not need. Present but inert once the figures
   # on screen are of these settings, rather than disappearing: a button that
   # comes and goes under the pointer is how the wrong one gets pressed.
+  #
+  # Held in a reactiveVal so the button is drawn once per database: redrawn
+  # with every setting, it flashed between its two states.
+  asks <- shiny$reactiveVal(FALSE)
+  shiny$observe(asks(!auto()))
+
   output$compute_ui <- shiny$renderUI({
     render_info("output$compute_ui")
-    if (auto()) {
+    if (!asks()) {
       return(NULL)
     }
-    button <- shiny$actionButton(
-      ns("compute_clusters"),
-      "Compute clusters",
-      class = "btn-outline-primary btn-sm w-100",
-      icon = shiny$icon("play")
-    )
     # Drawn in the right state: the toggle below may have been sent before
     # there was a button to receive it. Without settings yet there is nothing
     # to compute, and the toggle follows once there are.
+    # expected: `req()` stops while the settings are not in yet
     needed <- tryCatch(shiny$isolate(awaiting()), error = function(e) FALSE)
-    shiny$div(class = "cluster-compute", if (needed) button else disabled(button))
+    shiny$div(
+      class = "cluster-compute",
+      shiny$actionButton(
+        ns("compute_clusters"),
+        "Compute clusters",
+        class = "btn-outline-primary btn-sm w-100",
+        icon = shiny$icon("play"),
+        disabled = !needed
+      )
+    )
   })
 
   shiny$observe({

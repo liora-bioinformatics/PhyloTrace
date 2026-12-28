@@ -243,28 +243,31 @@ pubmlst_steps <- function(row) {
     ids$scheme
   )
   ps_loci <- sprintf(
-    '$Loci = @((curl.exe -fsS "$Api/schemes/%s/loci" | Out-String | ConvertFrom-Json).loci | Where-Object { $_ })',
+    paste(
+      '$Loci = @((curl.exe -fsS "$Api/schemes/%s/loci" | Out-String | ConvertFrom-Json).loci',
+      "| Where-Object { $_ })"
+    ),
     ids$scheme
   )
   # Last line: all loci saved, or how many are missing. $SAVED / $Saved is set
   # by the lines before it.
   summary_sh <- function(where) {
     c(
-      'TOTAL=$(echo $LOCI | wc -w)',
+      "TOTAL=$(echo $LOCI | wc -w)",
       'if [ "$TOTAL" -gt 0 ] && [ "$SAVED" -eq "$TOTAL" ]; then',
       sprintf('  echo "All $TOTAL loci saved in %s"', where),
-      'else',
+      "else",
       '  echo "INCOMPLETE: $SAVED of $TOTAL loci saved. See the note below the commands."',
-      'fi'
+      "fi"
     )
   }
   summary_ps <- function(where) {
     c(
-      'if ($Loci.Count -gt 0 -and $Saved -eq $Loci.Count) {',
+      "if ($Loci.Count -gt 0 -and $Saved -eq $Loci.Count) {",
       sprintf('  "All $($Loci.Count) loci saved in %s"', where),
-      '} else {',
+      "} else {",
       '  "INCOMPLETE: $Saved of $($Loci.Count) loci saved. See the note below the commands."',
-      '}'
+      "}"
     )
   }
   stopped_note <- function(what) {
@@ -287,11 +290,11 @@ pubmlst_steps <- function(row) {
       'mkdir -p "$DIR" && cd "$DIR"',
       sprintf('curl -fsS -o profiles.tsv "$API/schemes/%s/profiles_csv"', ids$scheme),
       loci_list,
-      'SAVED=0',
-      'for url in $LOCI; do',
+      "SAVED=0",
+      "for url in $LOCI; do",
       '  curl -fsS --retry 3 -o "${url##*/}.fasta" "$url/alleles_fasta" || break',
-      '  SAVED=$((SAVED + 1))',
-      'done',
+      "  SAVED=$((SAVED + 1))",
+      "done",
       summary_sh("$PWD")
     )
     ps_commands <- c(

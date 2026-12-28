@@ -13,20 +13,32 @@
 # Rebuild from scratch:   conda env create -f environment.yml
 # Update an existing env:  conda env update -f environment.yml --prune
 #
-# pyMLST is pinned to 2.2.2 via pip — the version the typing/parsing logic in
-# loop-pymlst.sh + pymlst.R is written against — and installed non-editable so
-# it stays self-contained (an editable install from a since-deleted checkout is
-# what originally broke scheme downloads).
+# ## Versions
 #
-# r-visnetwork is pinned to fpaskali's patched build, not conda-forge's stock
-# one — keep the exact pin.
+# Nothing is pinned to keep it old. A fresh solve takes the newest build of
+# everything, so an install picks up upstream security fixes instead of
+# carrying a version we froze months ago. The three constraints below are
+# compatibility bounds, not preferences, and each says what would break:
+#
+#   - `r-visnetwork` is fpaskali's patched build, not conda-forge's stock one.
+#     It is built for R 4.3, which is the only reason `r-base` is held at 4.3.
+#     Nothing else in the file needs an old R. Lifting this is PHYL-171.
+#   - `pymlst` is capped below 3: `loop-pymlst.sh` and `app/logic/pymlst.R`
+#     parse its command-line output, so a new major version could change what
+#     typing reads without any error. Within 2.x it takes the newest.
+#
+# `environment.lock` records the exact builds a release shipped, which is a
+# separate question from what a fresh install should take; regenerate it from
+# a clean environment when cutting a release.
 name: PhyloTrace
 channels:
   - fpaskali
   - conda-forge
   - bioconda
 dependencies:
-  - r-base
+  # Held at 4.3 only by the r-visnetwork build below (PHYL-171); takes the
+  # newest 4.3.x, so patch-level fixes still arrive.
+  - r-base=4.3.*
   - nodejs
   # --- R packages the app imports directly ---
   - r-ape
@@ -72,6 +84,8 @@ dependencies:
   - r-tibble
   - r-tidyr
   - r-viridislite
+  # The patched fork, not conda-forge's stock package. Built for R 4.3, which
+  # is what holds r-base back; see PHYL-171.
   - r-visnetwork=2.1.4=r43_0
   - r-waiter
   - r-withr
@@ -81,13 +95,13 @@ dependencies:
   - bioconductor-complexheatmap
   - r-circlize
   # --- cgMLST / classical MLST typing (pyMLST toolchain) ---
-  - python=3.12
-  - blat=35
-  - mafft=7.525
+  - python
+  - blat
+  - mafft
   # --- AMR screening (blast + hmmer come in transitively) ---
-  - abritamr=1.0.19
-  - ncbi-amrfinderplus=3.12.8
-  # --- pyMLST itself (pip, pinned, non-editable) ---
+  - abritamr
+  - ncbi-amrfinderplus
+  # --- pyMLST itself (pip, non-editable so it stays self-contained) ---
   - pip
   - pip:
-      - pymlst==2.2.2
+      - pymlst>=2.2.2,<3

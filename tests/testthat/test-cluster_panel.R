@@ -308,17 +308,16 @@ test_that("a large database waits to be asked, and a saved definition does not",
     )
     settle(session)
 
-    # Nothing is stored at 7, so nothing is computed: the settings are shown,
-    # the figures are not, and the card says why rather than leaving the
-    # previous run's tiles up under a distance they do not belong to.
+    # Nothing is stored at 7, so nothing is computed: the tiles keep their
+    # place without a figure, so neither card changes height.
     summary <- links(output$cluster_summary)
-    expect_true(grepl("Nothing is computed yet", summary, fixed = TRUE))
-    expect_false(grepl("stat-box", summary, fixed = TRUE))
+    expect_true(grepl("No clusters computed yet", summary, fixed = TRUE))
+    expect_identical(lengths(regmatches(summary, gregexpr("\u2013", summary))), 5L)
     expect_true(grepl("compute_clusters", links(output$compute_ui), fixed = TRUE))
 
     session$setInputs(compute_clusters = 1)
     settle(session)
-    expect_true(grepl("stat-box", links(output$cluster_summary), fixed = TRUE))
+    expect_false(grepl("\u2013", links(output$cluster_summary), fixed = TRUE))
 
     # A saved definition's figures are read off its run row, so the size of
     # the database never comes into it.
@@ -326,7 +325,7 @@ test_that("a large database waits to be asked, and a saved definition does not",
     settle(session)
     summary <- links(output$cluster_summary)
     expect_true(grepl("stat-box", summary, fixed = TRUE))
-    expect_false(grepl("Nothing is computed yet", summary, fixed = TRUE))
+    expect_false(grepl("No clusters computed yet", summary, fixed = TRUE))
   })
 })
 

@@ -39,7 +39,7 @@ box::use(
   app / logic / field_types[FIXED_FIELD_TYPES, TYPE_LABELS],
   app / logic / geo[match_state],
   app / logic / logging[log_event],
-  app / logic / profile_io[read_text_lines, unguard_cells],
+  app / logic / profile_io[decode_xml_refs, read_text_lines, sniff_sep, unguard_cells],
   app / logic / pymlst[existing_strains],
 )
 
@@ -116,19 +116,6 @@ CATEGORY_MAX_LEVELS <- 100L
   as.character(x)
 }
 
-# Picks the delimiter that splits the header line into the most fields.
-.sniff_sep <- function(first) {
-  if (!length(first)) {
-    stop("The file is empty.")
-  }
-  counts <- vapply(
-    c("\t", ";", ","),
-    function(s) lengths(regmatches(first, gregexpr(s, first, fixed = TRUE))),
-    integer(1)
-  )
-  if (all(counts == 0L)) "\t" else names(counts)[which.max(counts)]
-}
-
 # Blank or duplicated headers get a positional stand-in so every column can be
 # addressed by name.
 .fix_headers <- function(headers) {
@@ -185,14 +172,17 @@ read_import_table <- function(path, sheet = NULL) {
     if (is.null(df)) {
       df <- data.frame()
     }
-    df[] <- lapply(df, .cell_text)
+    names(df) <- decode_xml_refs(names(df))
+    # A workbook may hold a non-ASCII character as an XML reference; it is the
+    # character the user supplied that gets stored (PB-102).
+    df[] <- lapply(df, function(col) decode_xml_refs(.cell_text(col)))
   } else {
     # Read as bytes so a Latin-1 / Windows-1252 file is converted rather than
     # cut off at its first non-UTF-8 character.
     lines <- read_text_lines(path)
     df <- read.table(
       text = lines,
-      sep = .sniff_sep(lines[1]),
+      sep = sniff_sep(lines[1]),
       header = TRUE,
       quote = "\"",
       comment.char = "",

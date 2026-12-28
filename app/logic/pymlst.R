@@ -2,22 +2,23 @@
 
 box::use(
   DBI[
+    dbAppendTable,
     dbListTables,
-    dbReadTable,
     dbGetQuery,
-    dbWriteTable,
     dbExecute,
     dbBegin,
     dbCommit,
     dbRollback,
     dbDisconnect,
+    dbWithTransaction,
   ],
   openssl[sha256],
   processx[process],
 )
 box::use(
   app / logic / db_connect[connect],
-  app / logic / logging[log_event],
+  app / logic / locus_names[bare_locus],
+  app / logic / logging[log_event, or_log],
 )
 
 #' Classical MLST Results Table
@@ -176,7 +177,8 @@ typing_args <- function(
 #' @param db_path Character string. Path to target SQLite database.
 #' @param genome_files Character vector. Input genome assembly file paths.
 #' @param log_file Character string. Output log destination file path.
-#' @param script_path Character string. Path to `loop-pymlst.sh`. Defaults to `"app/logic/loop-pymlst.sh"`.
+#' @param script_path Character string. Path to `loop-pymlst.sh`. Defaults to
+#'   `"app/logic/loop-pymlst.sh"`.
 #' @param identity Numeric. cgMLST BLAT identity cutoff (0 to 1). Defaults to `CG_IDENTITY_DEFAULT`.
 #' @param coverage Numeric. cgMLST BLAT coverage cutoff (0 to 1). Defaults to `CG_COVERAGE_DEFAULT`.
 #' @param env Character string. Conda environment name. Defaults to `conda_env`.
@@ -246,7 +248,8 @@ start_typing <- function(
       )
     ),
     wd = dirname(db_path),
-    # cleanup_tree terminates child Python subprocesses to prevent orphaned locks on the SQLite database
+    # cleanup_tree terminates child Python subprocesses to prevent orphaned
+    # locks on the SQLite database
     cleanup_tree = TRUE,
     # cleanup_tree needs a living R. When R is killed or crashes, processx's
     # supervisor stops the script; otherwise it would type every remaining
@@ -357,10 +360,6 @@ parse_allele_spec <- function(spec) {
   data.frame(gene = gene[ok], allele = allele[ok], stringsAsFactors = FALSE)
 }
 
-# Locus names travel through pyMLST's clean_geneid() (underscores become
-# hyphens), so profile columns and reported loci are compared stripped down.
-norm_locus <- function(x) gsub("[^[:alnum:]]", "", tolower(x))
-
 #' Look Up a Sequence Type in the Scheme's Profile Table
 #'
 #' @description Resolves an allele profile against the scheme's own profile
@@ -393,7 +392,7 @@ st_from_profile <- function(alleles, profiles) {
     return(NA_character_)
   }
 
-  columns <- match(norm_locus(called$gene), norm_locus(names(profiles)))
+  columns <- match(bare_locus(called$gene), bare_locus(names(profiles)))
   if (anyNA(columns)) {
     return(NA_character_)
   }
@@ -456,13 +455,65 @@ cg_save_failed <- function(chunk) {
   any(vapply(CG_SAVE_ERRORS, grepl, logical(1), x = chunk, fixed = TRUE))
 }
 
+#' Read a Growing Log File
+#'
+#' @description `new_log_reader()` remembers how far a file has been read, so
+#'   `read_new_lines()`, called again and again while a typing run writes to it,
+#'   reads each part of the file once.
+#'
+#' @param log What `new_log_reader()` returned.
+#' @param path Path of the log file; one that does not exist has no lines.
+#' @return `read_new_lines()`: every line so far, as `readLines()` gives them.
+#' @export
+new_log_reader <- function() {
+  log <- new.env(parent = emptyenv())
+  log$at <- 0
+  log$lines <- character(0)
+  log$rest <- raw(0)
+  log
+}
+
+#' @rdname new_log_reader
+#' @export
+read_new_lines <- function(log, path) {
+  size <- file.size(path)
+  if (is.na(size) || size < log$at) {
+    log$at <- 0
+    log$lines <- character(0)
+    log$rest <- raw(0)
+  }
+  if (!is.na(size) && size > log$at) {
+    con <- file(path, "rb")
+    on.exit(close(con))
+    seek(con, log$at)
+    new <- readBin(con, "raw", size - log$at)
+    log$at <- log$at + length(new)
+    new <- c(log$rest, new)
+    ends <- which(new == as.raw(10L))
+    done <- if (length(ends)) ends[[length(ends)]] else 0L
+    log$lines <- c(log$lines, .raw_lines(new[seq_len(done)]))
+    log$rest <- new[seq_along(new) > done]
+  }
+  c(log$lines, .raw_lines(log$rest))
+}
+
+.raw_lines <- function(x) {
+  if (!length(x)) {
+    return(character(0))
+  }
+  con <- rawConnection(x)
+  on.exit(close(con))
+  readLines(con, warn = FALSE)
+}
+
 #' Parse Typing Run Logs into Structured Table
 #'
 #' @description Parses raw output logs from `loop-pymlst.sh` into a structured
 #'   per-strain summary data frame used for real-time progress monitoring and reporting.
 #'
 #' @param log_lines Character vector or scalar string containing raw log lines.
-#' @param strains Character vector of expected strain identifiers (assembly names without extension).
+#' @param strains Character vector of expected strain identifiers (assembly
+#'   names without extension).
 #' @param profiles Data frame of the scheme's profiles (optional, see
 #'   `st_from_profile()`). Resolves the
 #'   Sequence Types `claMLST search` leaves undetermined.
@@ -722,6 +773,27 @@ cg_outcome <- function(results) {
   ifelse(results$status == "Running" & cg_done, "Added", results$status)
 }
 
+#' Share of the Scheme's Loci a Strain Actually Kept
+#'
+#' pyMLST reports how many genes it found and, separately, how many of those it
+#' then removed for low coverage or a failed coding-sequence test. Completeness
+#' used to be computed from "found" alone, so the removed genes counted as
+#' called and a run reported more complete than the database it wrote (PB-106).
+#'
+#' @param found Loci located, as `parse_typing_log()` reports them.
+#' @param removed Loci pyMLST dropped again; `NA` counts as none.
+#' @param locus_count Loci in the scheme; `NA` or 0 gives `NA`.
+#' @return Numeric percentage, one per element of `found`.
+#' @export
+cg_completeness <- function(found, removed, locus_count) {
+  if (is.null(locus_count) || is.na(locus_count) || locus_count <= 0) {
+    return(rep(NA_real_, length(found)))
+  }
+  removed <- as.numeric(removed)
+  removed[is.na(removed)] <- 0
+  round(pmax(as.numeric(found) - removed, 0) / locus_count * 100, 1)
+}
+
 #' Parse Allele Calling Tool Versions
 #'
 #' @description Extracts the versions of the tools behind allele calling from a
@@ -782,7 +854,7 @@ db_species <- function(db_path) {
       "SELECT species FROM mlst_type
        WHERE species IS NOT NULL AND species != '' LIMIT 1"
     ),
-    error = function(e) NULL
+    error = or_log("Reading the database's species")
   )
   if (is.null(res) || !nrow(res)) {
     return(NA_character_)
@@ -813,7 +885,7 @@ clamlst_alembic <- function(cla_db_path) {
 
   con <- tryCatch(
     connect(cla_db_path, synchronous = NULL),
-    error = function(e) NULL
+    error = or_log("Opening the MLST reference")
   )
   if (is.null(con)) {
     return(NA_character_)
@@ -822,7 +894,7 @@ clamlst_alembic <- function(cla_db_path) {
 
   av <- tryCatch(
     dbGetQuery(con, "SELECT version_num FROM alembic_version LIMIT 1"),
-    error = function(e) NULL
+    error = or_log("Reading the MLST reference's version")
   )
   if (is.null(av) || !nrow(av)) {
     return(NA_character_)
@@ -929,7 +1001,7 @@ store_clamlst_results <- function(
   n_iso <- 0L
   n_rows <- 0L
   dbBegin(con)
-  ok <- tryCatch(
+  tryCatch(
     {
       for (i in seq_len(nrow(results))) {
         isolate <- as.character(results$strain[i])
@@ -989,28 +1061,25 @@ store_clamlst_results <- function(
           )
         }
       }
-      TRUE
     },
-    error = function(e) FALSE
+    error = function(e) {
+      dbRollback(con)
+      stop(e)
+    }
   )
-  if (isTRUE(ok)) {
-    dbCommit(con)
-  } else {
-    dbRollback(con)
-  }
+  dbCommit(con)
 
   log_event(
     "DB",
     "classical_mlst",
     sprintf(
-      "%d isolate(s), %d allele row(s) %s",
+      "%d isolate(s), %d allele row(s) written",
       n_iso,
-      n_rows,
-      if (isTRUE(ok)) "written" else "failed (rolled back)"
+      n_rows
     )
   )
 
-  invisible(ok)
+  invisible(TRUE)
 }
 
 #' Query Stored Strain Names
@@ -1155,9 +1224,40 @@ strain_gene_counts <- function(db_path, strains) {
   counts
 }
 
+# Ids whose stored hash is not the hash of the sequence that now carries that
+# id. Read in chunks by id, so a database larger than memory is still checked
+# and a run stops at the first mismatch when only the answer "any?" is wanted.
+#
+# This is what the two row counts cannot see: one sequence deleted and another
+# added leaves both tables the same size, and SQLite hands the freed id to the
+# new row, so the hash left behind now describes a different sequence (PB-114).
+# Export, import and profile staging match alleles by these hashes.
+#
+# ponytail: reads and hashes every sequence, about a second per 200 MB; a
+# recorded marker of the last verified state would skip it if that ever hurts.
+stale_hash_ids <- function(con, limit = Inf, chunk = 20000L) {
+  out <- integer(0)
+  after <- -1
+  repeat {
+    rows <- dbGetQuery(
+      con,
+      "SELECT s.id, s.sequence, h.hash FROM sequences s
+         JOIN hashes h ON h.id = s.id
+        WHERE s.id > ? ORDER BY s.id LIMIT ?",
+      params = list(after, chunk)
+    )
+    if (!nrow(rows)) break
+    after <- rows$id[[nrow(rows)]]
+    out <- c(out, rows$id[as.character(sha256(rows$sequence)) != rows$hash])
+    if (length(out) >= limit) break
+  }
+  out
+}
+
 #' Check Pending Sequence Hashes
 #'
-#' @description Checks if sequence SHA256 hashes are missing or out of sync with the `sequences` table.
+#' @description Checks if sequence SHA256 hashes are missing or out of sync with
+#'   the `sequences` table.
 #'
 #' @param db_path Character string. Target SQLite database file path.
 #'
@@ -1188,18 +1288,29 @@ hashes_pending <- function(db_path) {
 
   n_seq <- dbGetQuery(con, "SELECT COUNT(*) AS n FROM sequences")$n
   n_hash <- dbGetQuery(con, "SELECT COUNT(*) AS n FROM hashes")$n
-  n_seq != n_hash
+  if (n_seq != n_hash) {
+    return(TRUE)
+  }
+
+  # A hash whose sequence is gone, and then a hash that no longer matches the
+  # sequence its id now names: neither moves the two counts (PB-114).
+  orphans <- dbGetQuery(
+    con,
+    "SELECT COUNT(*) AS n FROM hashes WHERE id NOT IN (SELECT id FROM sequences)"
+  )$n
+  orphans > 0 || length(stale_hash_ids(con, limit = 1L)) > 0
 }
 
 #' Populate Database Sequence Hashes
 #'
-#' @description Computes SHA256 hashes for unindexed sequence entries and updates the `hashes` table.
+#' @description Computes SHA256 hashes for unindexed sequence entries and
+#'   updates the `hashes` table. Hashes whose sequence was deleted or replaced
+#'   outside PhyloTrace are dropped first, so they are recomputed rather than
+#'   left describing a sequence that is no longer there (PB-114).
 #'
 #' @param db_path Character string. Target SQLite database file path.
 #' @export
 hash_database <- function(db_path) {
-  message("Checking database hashing status ...")
-
   # Bail out quietly when the database is gone or is not a pyMLST file: the load
   # and reload paths call this before any module reads, so an uncaught error
   # here (e.g. "no such table: sequences" on a database deleted mid-session)
@@ -1214,60 +1325,63 @@ hash_database <- function(db_path) {
     return(invisible(FALSE))
   }
 
-  con <- connect(db_path, synchronous = NULL)
-  on.exit(dbDisconnect(con))
-
-  if (!any("sequences" == dbListTables(con))) {
-    message("Database has no 'sequences' table; skipping hash maintenance")
+  # Two counts, against reading every sequence of a database that has them all.
+  if (!hashes_pending(db_path)) {
     return(invisible(FALSE))
   }
 
-  sequences <- dbReadTable(con, "sequences")
-  updated <- FALSE
+  con <- connect(db_path)
+  on.exit(dbDisconnect(con))
 
-  if (any("hashes" == dbListTables(con))) {
-    # case 'hash' table is present in database
-    # hashing only unindexed sequences
-
-    hash_table <- dbReadTable(con, "hashes")
-
-    if (nrow(sequences) != nrow(hash_table)) {
-      # Case sequence ids missing in hash_table
-      new <- sequences[!sequences$id %in% hash_table$id, ]
-      new$hash <- vapply(
-        new$sequence,
-        sha256,
-        character(1)
-      )
-
-      hash_table <- rbind(hash_table, new[, c("id", "hash")])
-
-      message(paste(nrow(new), "sequence hashes added"))
-      updated <- TRUE
+  added <- dbWithTransaction(con, {
+    keyed <- "hashes" %in% dbListTables(con) &&
+      any(dbGetQuery(con, "PRAGMA table_info(hashes)")$pk > 0)
+    if (!keyed) {
+      # Also gives a table written by an earlier version its key.
+      dbExecute(con, "CREATE TABLE hashes_keyed (id INTEGER PRIMARY KEY, hash TEXT)")
+      if ("hashes" %in% dbListTables(con)) {
+        dbExecute(
+          con,
+          "INSERT OR IGNORE INTO hashes_keyed SELECT id, hash FROM hashes WHERE id IS NOT NULL"
+        )
+        dbExecute(con, "DROP TABLE hashes")
+      }
+      dbExecute(con, "ALTER TABLE hashes_keyed RENAME TO hashes")
     }
-  } else {
-    # case no 'hash' table present
-    # hashing the whole database
-    hash_table <- data.frame(
-      id = sequences$id,
-      hash = vapply(sequences$sequence, sha256, character(1))
+    # Dropped before anything is added, because the insert below skips an id
+    # the hash table already holds - which is what kept a stale hash in place.
+    dropped <- dbExecute(
+      con,
+      "DELETE FROM hashes WHERE id NOT IN (SELECT id FROM sequences)"
     )
-
-    message(paste(
-      "Hash table initiated;",
-      nrow(hash_table),
-      "sequence hashes added"
-    ))
-    updated <- TRUE
-  }
-
-  # Avoid rewriting the table or modifying file mtime if no new hashes were generated
-  if (updated) {
-    dbWriteTable(con, "hashes", hash_table, overwrite = TRUE)
-    log_event(
-      "DB",
-      "hashes",
-      sprintf("rewritten, %d sequence hash(es)", nrow(hash_table))
+    stale <- stale_hash_ids(con)
+    if (length(stale)) {
+      dbExecute(
+        con,
+        sprintf(
+          "DELETE FROM hashes WHERE id IN (%s)",
+          paste(rep("?", length(stale)), collapse = ",")
+        ),
+        params = as.list(stale)
+      )
+    }
+    new <- dbGetQuery(
+      con,
+      "SELECT id, sequence FROM sequences WHERE id NOT IN (SELECT id FROM hashes)"
     )
-  }
+    if (nrow(new)) {
+      new$hash <- as.character(sha256(new$sequence))
+      dbAppendTable(con, "hashes", new[, c("id", "hash")])
+    }
+    c(added = nrow(new), gone = dropped, stale = length(stale))
+  })
+  log_event(
+    "DB",
+    "hashes",
+    sprintf(
+      "%d sequence hash(es) added, %d without a sequence and %d out of date removed",
+      added[["added"]], added[["gone"]], added[["stale"]]
+    )
+  )
+  invisible(sum(added) > 0L)
 }
