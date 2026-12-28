@@ -17,6 +17,7 @@ box::use(
   shiny[moduleServer, reactive, testServer],
   testthat[
     expect_equal,
+    expect_error,
     expect_false,
     expect_identical,
     expect_null,
@@ -368,6 +369,127 @@ test_that("the picker marks the default and lines its separators up", {
     # a figure space, so both separators stand in the same column.
     expect_true(grepl("5 alleles\u2007 -", choices, fixed = TRUE))
     expect_true(grepl("20 alleles -", choices, fixed = TRUE))
+  })
+})
+
+test_that("the panel opens on the default definition, once per database", {
+  db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+
+    sent <- recorder(session)
+    mounted(1L)
+    settle(session)
+
+    # The default definition is selected and its values are in the controls,
+    # rather than an empty "New definition ..." form the user has to leave.
+    expect_identical(sent()[["definition"]]$value, "5")
+    expect_identical(as.integer(sent()[["cluster_threshold"]]$value), 5L)
+    # Shown, not edited: a saved definition arrives locked.
+    expect_true(grepl("cancel_edit|edit_definition", links(output$definition_edit)))
+
+    # And it decides only the opening state: picking "New definition ..."
+    # afterwards stands, which it could not if an empty selection simply
+    # resolved to the default.
+    session$setInputs(definition = "__new__")
+    settle(session)
+    expect_identical(sent()[["definition"]]$value, "__new__")
+  })
+})
+
+test_that("a panel that was never mounted selects nothing", {
+  # The opening selection ends in update*Input(), and the panels are inserted
+  # with nav_insert after this module's first flush - so it has to wait, or
+  # it addresses controls the page does not hold yet and is dropped unheard.
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    sent <- recorder(session)
+    settle(session)
+    expect_null(sent()[["definition"]])
+  })
+})
+
+test_that("the three links run in one size, with the editor last", {
+  ui <- paste(as.character(database_cgmlst$ui("cg")), collapse = "")
+  # Widest scope first, and the link that unlocks the controls next to them.
+  expect_true(
+    regexpr("cg-distance_source", ui, fixed = TRUE) <
+      regexpr("cg-history_link", ui, fixed = TRUE)
+  )
+  expect_true(
+    regexpr("cg-history_link", ui, fixed = TRUE) <
+      regexpr("cg-definition_edit", ui, fixed = TRUE)
+  )
+  expect_true(
+    regexpr("cg-definition_edit", ui, fixed = TRUE) <
+      regexpr("cg-cluster_threshold", ui, fixed = TRUE)
+  )
+  # Label history is no longer a control of the clusters table's header.
+  expect_false(grepl("cg-show_history", ui, fixed = TRUE))
+
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na",
+      definition = "20"
+    )
+    settle(session)
+    # All three carry the one class that sets their size, so none of them
+    # can come out smaller for sitting inside a .small paragraph.
+    expect_true(grepl("cluster-link", links(output$distance_source), fixed = TRUE))
+    expect_true(grepl("cluster-link", links(output$history_link), fixed = TRUE))
+    expect_true(grepl("cluster-link", links(output$definition_edit), fixed = TRUE))
+  })
+})
+
+test_that("the history offers no link before there is a history", {
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na",
+      definition = "__new__"
+    )
+    settle(session)
+    # req() in the renderUI, so the slot stays empty rather than rendering a
+    # link into a dialog that has nothing in it yet.
+    expect_error(output$history_link, class = "shiny.silent.error")
+  })
+})
+
+test_that("the retire warning is a banner, and is said in only one card", {
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 5,
+      # The saved definition is at gate 0, so this is a redefinition.
+      cluster_gate = 90,
+      cluster_na = "ignore_na",
+      definition = "5"
+    )
+    settle(session)
+
+    beside_button <- links(output$definition_state)
+    expect_true(grepl("alert-warning", beside_button, fixed = TRUE))
+    expect_true(grepl("Nothing is written until you do", beside_button, fixed = TRUE))
+
+    # The summary card used to carry the same sentence, which read as two
+    # different problems rather than one.
+    expect_false(grepl("retires", links(output$cluster_summary), fixed = TRUE))
   })
 })
 

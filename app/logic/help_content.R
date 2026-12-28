@@ -256,8 +256,97 @@ box::use(
   )
 }
 
+# The Clusters panel of the cgMLST Overview: what a cluster definition is,
+# what its two names promise, and what neither of them promises.
+.cgmlst_clusters <- function() {
+  tagList(
+    tags$h1("Clusters"),
+    tags$p(
+      "A cluster is a group of isolates joined by single linkage: every",
+      "member is within the allelic distance of at least one other member.",
+      "PhyloTrace computes them from the cgMLST profiles already in the",
+      "database and contacts no one to do it."
+    ),
+
+    tags$h2("A cluster definition"),
+    tags$p(
+      "Three settings decide what counts as a cluster. Saving them makes a",
+      tags$strong("definition"), "and issues a label for every cluster it",
+      "finds. A database may hold several definitions at different",
+      "distances; one of them is its", tags$strong("default"), "which the",
+      "panel and the minimum spanning tree open on."
+    ),
+    .terms(
+      list("Allelic distance", paste(
+        "How many loci two isolates may differ at and still be linked.",
+        "The smaller the number, the tighter the cluster. Where the scheme",
+        "publishes a figure of its own, that is the starting point."
+      )),
+      list("Completeness gate", paste(
+        "The share of the scheme's loci an isolate must have called before",
+        "it is clustered at all. An isolate below the gate is counted under",
+        "Below gate and joins nothing: a poorly typed genome otherwise",
+        "looks close to everything."
+      )),
+      list("Missing values", paste(
+        "What to do with a locus one isolate has and the other does not.",
+        "Ignoring the pair is the usual choice and is what the public",
+        "schemes do; counting it as a difference is stricter."
+      ))
+    ),
+
+    tags$h2("What a cluster is called"),
+    tags$p(
+      "Every cluster gets two names, because no single name can be both",
+      "stable here and reproducible elsewhere."
+    ),
+    .terms(
+      list("Label", paste(
+        "PT-0007 and the like. Issued once, in this database, at this",
+        "distance, and kept as the cluster grows or absorbs another - so a",
+        "label quoted in a report six months ago still means the same",
+        "group. It is yours: another laboratory's PT-0007 is a different",
+        "cluster."
+      )),
+      list("Anchor", paste(
+        "The smallest allele-profile hash among the members. Another",
+        "laboratory holding the same isolates computes the same anchor",
+        "without asking anyone, which is what makes a cluster citable",
+        "outside this database. It changes if a member with a smaller hash",
+        "joins."
+      ))
+    ),
+    tags$p(
+      class = "help-note",
+      "Label history records every label that was issued, grew, absorbed",
+      "another, was split by a removal or stopped being used, together with",
+      "the settings each definition was saved under - so a label in an old",
+      "report can be traced even after the definition has changed."
+    ),
+
+    tags$h2("What a threshold does not promise"),
+    tags$ul(
+      tags$li(paste(
+        "It bounds the distance to the nearest member, not the width of the",
+        "cluster. A chain of near-identical isolates can span far more than",
+        "the threshold end to end."
+      )),
+      tags$li(paste(
+        "Membership depends on which isolates are present. Adding one",
+        "intermediate isolate can merge two groups that were separate, which",
+        "is why labels are inherited rather than recomputed."
+      )),
+      tags$li(paste(
+        "A cluster is a reason to look, not a conclusion. Epidemiological",
+        "context decides whether it is an outbreak."
+      ))
+    )
+  )
+}
+
 # Registered help pages, by topic.
 .TOPICS <- list(
+  cgmlst_clusters = .cgmlst_clusters,
   custom_variables = .custom_variables,
   getting_help = .getting_help
 )
