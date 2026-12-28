@@ -472,7 +472,8 @@ server <- function(id) {
     dist_cache <- new_dist_cache(db_rev)
 
     # FALSE from the click on a database until its first page is drawn. Holds
-    # back the reads that would otherwise run ahead of it.
+    # back the reads that would otherwise run ahead of it; they follow behind the
+    # same loading screen.
     db_opened <- reactiveVal(FALSE)
 
     TYPING_vals <- typing$server(
@@ -1081,20 +1082,25 @@ server <- function(id) {
           later_in_session(session, function() {
             nav_select(id = "tabs", selected = start_tab)
             ui_mounted(ui_mounted() + 1L)
-            # The overlay stays until the page under it is drawn. Which output
-            # that is depends on the tab, so the page is asked when the server
-            # has had nothing to do for half a second - or after 30, so that
-            # nothing can leave the user behind the overlay.
+            # The overlay stays until the page under it is drawn. The page is
+            # asked: it is once the server has had nothing to do for half a
+            # second. Browse Entries can take longer to ask for its table, so
+            # without rows in it the wait is three seconds, which a database
+            # without isolates then takes. After a minute it ends regardless, so
+            # that nothing can leave the user behind the overlay.
             runjs(sprintf(
               paste0(
                 "(function(){var quiet=0,n=0,t=setInterval(function(){",
                 "var busy=$('html').hasClass('shiny-busy')||",
                 "$('.recalculating:visible').length>0;",
+                "var need=%s&&!$('#%s tbody td').length?30:5;",
                 "quiet=busy?0:quiet+1;",
-                "if(quiet>=5||++n>=300){clearInterval(t);",
+                "if(quiet>=need||++n>=600){clearInterval(t);",
                 "Shiny.setInputValue('%s',Date.now(),{priority:'event'});}",
                 "},100);})();"
               ),
+              if (identical(start_tab, "browse_entries")) "true" else "false",
+              ns("database-browse_entries-metadata_table"),
               ns("page_drawn")
             ))
           })
@@ -1104,15 +1110,18 @@ server <- function(id) {
 
     observeEvent(input$page_drawn, {
       path <- db_path()
-      if (!is.null(db_load_waiter)) {
-        db_load_waiter$hide()
-      }
-      # In a tick of its own, so that the page is on screen before the reads
-      # held back until now begin.
+      w <- db_load_waiter
+      req(w)
+      # Read before the overlay goes: on a large database this takes seconds in
+      # which the app could not answer.
+      w$update(html = loading_stage_html("Reading cgMLST profiles ..."))
+      # In a tick of its own, so that the line above is on screen first.
       later_in_session(session, function() {
+        # After the flush in which the panels take up what is read here.
+        on.exit(later_in_session(session, function() w$hide(), delay = 0.1))
         db_opened(TRUE)
         prompt_for_clusters(path)
-      }, delay = 0.2)
+      }, delay = 0.1)
     })
 
     # Increment data_reset so every subscribed module observer fires and
