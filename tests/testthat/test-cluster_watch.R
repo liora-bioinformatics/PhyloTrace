@@ -16,6 +16,7 @@ box::use(
     expect_false,
     expect_identical,
     expect_length,
+    expect_match,
     expect_named,
     expect_setequal,
     expect_true,
@@ -31,6 +32,7 @@ box::use(
       assignment_diff,
       watch_clusters,
       watch_joined,
+      watch_modal,
       watch_summary,
     ],
   app /
@@ -43,6 +45,7 @@ box::use(
       load_clusters,
       save_clusters,
     ],
+  app / logic / database_functions[remove_isolates],
   app / logic / phylo[compute_distance],
 )
 
@@ -178,6 +181,15 @@ test_that("the diff tells an arrival, a merge, a split-off and a retirement apar
   expect_equal(fresh$joined, 2L)
   expect_identical(fresh$members, "y, z")
 
+  # Split: the rest of a cluster under a new label, not a cluster nobody knew.
+  parted <- assignment_diff(
+    c(a = "PT-0001", b = "PT-0001", c = "PT-0001", d = "PT-0001"),
+    c(a = "PT-0001", b = "PT-0001", c = "PT-0002", d = "PT-0002")
+  )
+  expect_identical(parted$event, "split")
+  expect_identical(parted$absorbed, "PT-0001")
+  expect_equal(parted$joined, 0L)
+
   # Unchanged is silent, and so is a reordering of the same assignment.
   expect_equal(nrow(assignment_diff(before, before)), 0L)
   expect_equal(nrow(assignment_diff(before, rev(before))), 0L)
@@ -298,6 +310,51 @@ test_that("a watch re-runs every saved definition and never retires a label", {
   )))
   still <- c(cluster_table(db, 1)$label, cluster_table(db, 11)$label)
   expect_true(all(spent %in% still))
+})
+
+test_that("removing the isolate that linked a cluster takes its label off the rest", {
+  db <- watch_db(c("A", "B", "C", "F"))
+  save_clusters(db, 1)
+  label <- cluster_table(db, 1)$label
+  expect_length(label, 1L)
+
+  # A-B-C-F is a chain, so without B nothing ties A to C and F.
+  remove_isolates(db, "B")
+  watch <- watch_clusters(db)
+
+  expect_length(watch, 1L)
+  expect_true(is.na(watch[[1]]$error))
+  expect_identical(watch[[1]]$events$event, "shrunk")
+  expect_identical(watch[[1]]$events$members, "A")
+  expect_equal(watch_joined(watch), 0L)
+  expect_match(as.character(watch_modal(watch)), "left: ", fixed = TRUE)
+  log <- cluster_history(db, 1)
+  expect_identical(log$detail[log$event == "shrunk"], "1 isolate left")
+  now <- load_clusters(db)
+  now <- setNames(now[[cluster_column(1)]], now$isolate)
+  expect_identical(unname(now[c("C", "F")]), c(label, label))
+  expect_false(identical(now[["A"]], label))
+})
+
+test_that("removing every isolate leaves the watch standing", {
+  db <- watch_db()
+  save_clusters(db, 1)
+  remove_isolates(db, c("A", "B", "C", "D"))
+  watch <- watch_clusters(db)
+  expect_true(all(vapply(watch, function(w) is.na(w$error), logical(1))))
+})
+
+test_that("definitions that differ in their distance only share one matrix", {
+  db <- watch_db()
+  save_clusters(db, 1)
+  save_clusters(db, 5)
+  save_clusters(db, 11, na_policy = "category")
+  calls <- 0L
+  watch_clusters(db, dist_fn = function(db_path, policy, isolates) {
+    calls <<- calls + 1L
+    compute_distance(db_path, policy, isolates)
+  })
+  expect_equal(calls, 2L)
 })
 
 test_that("a definition that cannot run is reported rather than skipped", {

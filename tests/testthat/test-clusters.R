@@ -44,7 +44,9 @@ box::use(
       delete_clusters,
       load_clusters,
       save_clusters,
+      stale_definitions,
     ],
+  app / logic / database_functions[remove_isolates],
   app / logic / mst_plot[mst_clusters],
   app / logic / phylo[compute_distance, mst_from_distance],
   DBI[dbConnect, dbDisconnect, dbExecute],
@@ -341,6 +343,18 @@ test_that("staleness is reported, never repaired behind the user", {
   save_clusters(db, 5)
   expect_false(cluster_stale(db, 5))
   expect_true(is.na(cluster_stale(db, 7)))
+})
+
+test_that("the definitions behind their isolates are named, and only those", {
+  db <- fixture_db()
+  expect_identical(stale_definitions(db), integer(0))
+  save_clusters(db, 1)
+  save_clusters(db, 5)
+  expect_identical(stale_definitions(db), integer(0))
+
+  remove_isolates(db, "B")
+  save_clusters(db, 5)
+  expect_identical(stale_definitions(db), 1L)
 })
 
 test_that("a database with nothing stored yields no columns", {

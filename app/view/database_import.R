@@ -49,7 +49,7 @@ box::use(
 )
 
 box::use(
-  app / logic / cluster_watch[watch_clusters, watch_modal, watch_summary],
+  app / logic / cluster_watch[raise_cluster_alerts],
   app / logic / custom_fields[CUSTOM_TYPES],
   app / logic / database_functions[metadata_columns],
   app / logic / db_compat[check_import_compatibility],
@@ -84,7 +84,6 @@ box::use(
     ],
   app / logic / field_labels[field_labels_for],
   app / logic / functions[panel_card, stat_tile, transfer_cards],
-  app / logic / logging[log_event],
   app /
     logic /
     profile_io[
@@ -1467,18 +1466,7 @@ server <- function(
       # restore puts back a file that carries its own stored assignment, and
       # re-running the definitions over it would report the difference between
       # two points in history as if it were news.
-      watch <- tryCatch(
-        watch_clusters(db_path()),
-        error = or_log("Comparing the saved clusters", list())
-      )
-      if (length(watch)) {
-        log_event(
-          "CLUSTER",
-          "phylotrace_cluster_runs",
-          paste(watch_summary(watch), collapse = "; ")
-        )
-        showModal(watch_modal(watch))
-      }
+      raise_cluster_alerts(db_path())
     })
 
     # -- Rollback ------------------------------------------------------------

@@ -7561,7 +7561,9 @@ table.dataTable thead>tr>th.sorting {
     }
 
     &.is-merged,
-    &.is-grown {
+    &.is-grown,
+    &.is-split,
+    &.is-shrunk {
         color: var(--bs-warning-text-emphasis);
         background-color: var(--bs-warning-bg-subtle);
     }

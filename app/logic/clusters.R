@@ -109,7 +109,7 @@ CLUSTER_INCOMPLETE <- "Not clustered (incomplete)"
 # label: the first says what the definition was created as, the second what
 # about it changed.
 .EVENTS <- c(
-  "new", "grown", "split", "merged", "retired", "defined", "redefined"
+  "new", "grown", "shrunk", "split", "merged", "retired", "defined", "redefined"
 )
 .HISTORY_SUBJECT_RE <- paste0(
   "(", .LABEL_RE, ")|(^", CLUSTER_COL_PREFIX, "t[0-9]{1,9}$)"
@@ -348,6 +348,7 @@ assign_cluster_labels <- function(
   # ever carried - not only the ones the cluster table still lists.
   next_serial <- max(c(0L, .serial_of(used)), na.rm = TRUE) + 1L
   events <- list()
+  clustered <- unlist(members, use.names = FALSE)
   for (i in seq_len(n)) {
     if (!is.na(labels[[i]])) {
       absorbed <- setdiff(prior[[i]], labels[[i]])
@@ -375,6 +376,16 @@ assign_cluster_labels <- function(
             length(joined),
             if (length(joined) == 1L) "" else "s"
           )
+        )
+      }
+      # In no cluster any more. Only a removal does this: under single linkage
+      # an added isolate never takes a link away.
+      left <- setdiff(names(previous)[previous == labels[[i]]], clustered)
+      if (length(left)) {
+        events[[length(events) + 1L]] <- c(
+          "shrunk",
+          labels[[i]],
+          sprintf("%d isolate%s left", length(left), if (length(left) == 1L) "" else "s")
         )
       }
       next
@@ -493,6 +504,8 @@ cluster_scope <- function(
 #' @param dist_fn Function with `phylo$compute_distance()`'s signature. Pass a
 #'   session distance cache's `get()` so the matrix the user was just shown is
 #'   the one that gets saved, rather than an identical one computed again.
+#' @param overview,keys An already-loaded cgMLST overview and the isolates'
+#'   profile hashes, for a caller running several definitions in a row.
 #' @return The run row, invisibly, as a one-row data frame.
 #' @export
 save_clusters <- function(
@@ -500,7 +513,9 @@ save_clusters <- function(
   threshold,
   min_completeness = CLUSTER_MIN_COMPLETENESS,
   na_policy = CLUSTER_NA_POLICY,
-  dist_fn = compute_distance
+  dist_fn = compute_distance,
+  overview = NULL,
+  keys = NULL
 ) {
   stopifnot(.usable(db_path))
   thr <- as.integer(threshold)
@@ -508,8 +523,8 @@ save_clusters <- function(
   gate <- .gate(min_completeness)
   policy <- .policy(na_policy)
 
-  scope <- cluster_scope(db_path, NULL, gate)
-  keys <- isolate_profile_hashes(db_path)
+  scope <- cluster_scope(db_path, overview, gate)
+  keys <- keys %||% isolate_profile_hashes(db_path)
   dist <- if (length(scope$eligible) > 1L) {
     dist_fn(db_path, policy, scope$eligible)
   } else {
@@ -946,10 +961,13 @@ cluster_preview <- function(
   clustered <- unlist(members, use.names = FALSE) %||% character(0)
   lab <- rep(labels, lengths(members))
   lone <- setdiff(scope$eligible, clustered)
+  isolate <- c(clustered, lone, scope$excluded)
 
   data.frame(
-    threshold = threshold,
-    isolate = c(clustered, lone, scope$excluded),
+    # Repeated by hand: nothing recycles to no rows, and there are none once
+    # every isolate was removed.
+    threshold = rep(threshold, length(isolate)),
+    isolate = isolate,
     label = c(lab, rep(NA_character_, length(lone) + length(scope$excluded))),
     status = c(
       rep("clustered", length(clustered)),
@@ -1259,6 +1277,28 @@ cluster_stale <- function(
   # was saved, and a different gate is a different assignment, not a stale one.
   scope <- cluster_scope(db_path, overview, row$min_completeness[[1]])
   !identical(.scope_digest(scope$eligible, keys), row$isolates_digest[[1]])
+}
+
+#' The saved definitions whose isolates changed since they were run.
+#'
+#' Reads every isolate's profile hash, which takes seconds on a thousand
+#' isolates, and only when a definition is saved: for when a database is opened
+#' or a report is written, not for a redraw.
+#'
+#' @param db_path Character path to the database.
+#' @return Integer vector of allelic distances, empty when all are current.
+#' @export
+stale_definitions <- function(db_path) {
+  thresholds <- cluster_runs(db_path)$threshold
+  keys <- if (length(thresholds)) ready_profile_hashes(db_path)
+  if (!length(keys)) {
+    return(integer(0))
+  }
+  overview <- load_cgmlst_overview(db_path)
+  Filter(
+    function(thr) isTRUE(cluster_stale(db_path, thr, overview, keys)),
+    thresholds
+  )
 }
 
 #' The stored assignments as one wide frame.

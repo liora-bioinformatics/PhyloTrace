@@ -6,6 +6,7 @@ box::use(
 )
 box::use(
   app / logic / analysis_store,
+  app / logic / clusters[cluster_column, save_clusters],
   app / logic / database_functions[remove_isolates],
   app / logic / db_events,
   app / logic / db_store,
@@ -109,6 +110,22 @@ test_that("a figure is described as its settings have it", {
   # A gene is named by the layer's title, its field is only a position.
   gene <- described("MST", '{".layers":[{"field":"amr_g17","title":"blaOXA-23"},{"field":"__cluster__","title":"Clusters"}]}')
   expect_match(gene, "Mapped variables</th><td>blaOXA-23<", fixed = TRUE)
+})
+
+test_that("a figure says when the cluster labels it maps are out of date", {
+  fx <- fixture(local_tempdir())
+  save_clusters(fx$path, 5)
+  id <- analysis_store$upsert_plot(
+    fx$path, fx$id, NULL, "P", "MST",
+    sprintf('{"engine":{".layers":[{"field":"%s"}]}}', cluster_column(5)),
+    PNG, figure_b64 = PNG
+  )
+  figure <- function() {
+    run_all(report_analysis$analysis_report(context(fx), report_analysis$plot_element(id)))[2]
+  }
+  expect_false(grepl("Out of date", figure(), fixed = TRUE))
+  remove_isolates(fx$path, "B")
+  expect_match(figure(), "Out of date", fixed = TRUE)
 })
 
 test_that("plot settings are never read from a file they name", {

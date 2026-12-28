@@ -17,6 +17,7 @@ box::use(
     tagList,
     reactive,
     reactiveVal,
+    req,
     isolate,
     showNotification,
     removeNotification,
@@ -50,10 +51,11 @@ box::use(
     app_version_label,
     release_stage_badge
   ],
-  app / logic / clusters[cluster_setup_pending],
+  app / logic / cluster_watch[raise_cluster_alerts],
+  app / logic / clusters[cluster_column, cluster_setup_pending, stale_definitions],
   app / logic / database_functions[sync_metadata_table],
   app / logic / db_compat[check_db_loadable],
-  app / logic / db_events[bump_all, new_bus],
+  app / logic / db_events[bump, bump_all, new_bus],
   app / logic / db_guard[db_failed, guard_db, report_db_failure],
   app / logic / db_integrity[routine_check],
   app / logic / db_store[new_store],
@@ -508,6 +510,9 @@ server <- function(id) {
     # to define a cluster over, and sending its owner to the panel before they
     # have typed anything is the noise this is meant not to be.
     prompt_for_clusters <- function(path) {
+      # Whatever the database open before this one had to say.
+      removeNotification("no-cluster-definition", session = session)
+      removeNotification("clusters-out-of-date", session = session)
       if (!length(path) || is.na(path) || !file.exists(path)) {
         return(invisible(NULL))
       }
@@ -516,7 +521,7 @@ server <- function(id) {
         error = or_log("Checking for cluster definitions", FALSE)
       )
       if (!isTRUE(pending)) {
-        return(invisible(NULL))
+        return(prompt_for_stale_clusters(path))
       }
       showNotification(
         ui = tagList(
@@ -547,6 +552,74 @@ server <- function(id) {
       )
       invisible(NULL)
     }
+
+    # Typing, a merge and a removal update the saved definitions themselves.
+    # What is left - a file changed elsewhere, a run that failed, a release
+    # that rates completeness differently - is asked about: labels should not
+    # move because a file was opened.
+    prompt_for_stale_clusters <- function(path) {
+      stale <- tryCatch(
+        stale_definitions(path),
+        error = or_log("Checking the cluster definitions", integer(0))
+      )
+      if (!length(stale)) {
+        return(invisible(NULL))
+      }
+      showNotification(
+        ui = tagList(
+          icon("triangle-exclamation"),
+          " ",
+          tags$strong("Cluster labels are out of date"),
+          tags$br(),
+          sprintf(
+            paste(
+              "The isolates changed since %s last ran. Until updated, plots,",
+              "reports and Browse Entries show the old labels."
+            ),
+            paste(cluster_column(stale), collapse = ", ")
+          ),
+          div(
+            class = "mt-1",
+            actionButton(
+              ns("update_clusters"),
+              label = "Update all definitions",
+              icon = icon("rotate"),
+              class = "btn-sm btn-primary w-100"
+            )
+          )
+        ),
+        id = "clusters-out-of-date",
+        duration = NULL,
+        closeButton = TRUE,
+        type = "warning",
+        session = session
+      )
+      invisible(NULL)
+    }
+
+    observeEvent(input$update_clusters, {
+      req(db_path())
+      changed <- raise_cluster_alerts(db_path())
+      bump(db_rev, "clusters")
+      if (!length(changed)) {
+        showNotification(
+          "Cluster definitions updated. No label changed.",
+          type = "message",
+          duration = 5,
+          session = session
+        )
+      }
+    })
+
+    # Any run saved since makes the notice old. It is back on the next opening
+    # if a definition is still behind.
+    observeEvent(
+      db_rev$clusters,
+      removeNotification("clusters-out-of-date", session = session),
+      ignoreInit = TRUE,
+      # Ahead of the redraw the same change sets off, which can take seconds.
+      priority = 10
+    )
 
     # The button on the prompt a database with no cluster definition shows when
     # it opens.

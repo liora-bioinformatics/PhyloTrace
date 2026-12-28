@@ -310,10 +310,10 @@ the name is theirs: SeqSphere raises a **cluster alert** by comparing each
 newly imported sample against the whole database; MIMOSA and SIEGA do the same
 with configurable triggers.
 
-`app/logic/cluster_watch.R` runs after new isolates land — at the end of a
-typing run and after a profile merge, at the same moment `db_events` announces
-them, which is the first point the database is both changed and consistent. It
-re-runs every saved definition, diffs the assignment and puts up a dialog when
+`app/logic/cluster_watch.R` runs after the isolates change — at the end of a
+typing run, after a profile merge and after a removal, at the same moment
+`db_events` announces them, which is the first point the database is both
+changed and consistent. It re-runs every saved definition, diffs the assignment and puts up a dialog when
 there is something to say.
 
 - **A saved definition is the opt-in.** There is no separate watch switch:
@@ -328,9 +328,11 @@ there is something to say.
   Nothing here can retire a cited label on its own, because the definition's
   own parameters are re-used unchanged; only a user changing the gate or the
   policy can, and that still asks first.
-- **Four events, worst first:** a cluster that did not exist (`new`), two that
-  joined (`merged`), one that gained isolates it did not have (`grown`), one
-  no longer in use (`retired`). `grown` is new to the history too — a label
+- **Six events, worst first:** a cluster that did not exist (`new`), two that
+  joined (`merged`), one that gained isolates it did not have (`grown`), a part
+  that got a label of its own (`split`), one whose isolates are partly in no
+  cluster any more (`shrunk`), one no longer in use (`retired`). `split` and
+  `shrunk` follow a removal: adding isolates never takes a link away. `grown` is new to the history too — a label
   that merely gained members used to keep its name and leave no trace, which
   is the single most common way an outbreak announces itself. Two more are
   about the assignment rather than a label and carry the column name instead
@@ -351,12 +353,19 @@ there is something to say.
   read back out of a file that may be a colleague's — is escaped without
   anyone having to remember `escape`.
 - **Cost.** One single-linkage run per saved definition over every typed
-  isolate. On a 299-isolate *Legionella* set with two definitions that is
-  about six seconds, after a typing run that took minutes. It is O(n²) in
-  isolates, so a much larger collection will feel it; the alternative is not
-  checking. Nothing can be shown while it runs — R is blocked, so a progress
-  message could not reach the browser — but the client-side busy shield is
-  already up for the whole flush.
+  isolate. The distance matrix is most of it and is O(n²) in isolates, so
+  definitions with the same gate and missing-value policy share one. Nothing
+  can be shown while it runs — R is blocked, so a progress message could not
+  reach the browser — but the client-side busy shield is already up for the
+  whole flush.
+- **Removing isolates counts too.** Under single linkage a removed isolate can
+  be the link between two groups, and until the definitions run again both
+  carry one label.
+- **Everything else is asked, not done.** A file changed elsewhere, a run that
+  failed or a release that rates completeness differently leaves a definition
+  behind its isolates. Opening the database then offers to update all of them:
+  labels should not move because a file was opened. Until then a report that
+  uses the labels says they are out of date.
 - **Not after a restore.** A restore puts back a file carrying its own stored
   assignment; re-running the definitions over it would report the difference
   between two points in history as if it were news.

@@ -42,6 +42,7 @@ box::use(
 )
 
 box::use(
+  app / logic / cluster_watch[raise_cluster_alerts],
   app /
     logic /
     custom_fields[
@@ -2244,8 +2245,12 @@ server <- function(
         "metadata",
         "custom_fields",
         "amr",
-        "schema"
+        "schema",
+        "clusters"
       )
+      # A removed isolate can be the link that held a cluster together, so the
+      # saved definitions are run again, as after typing or a merge.
+      raise_cluster_alerts(db_path())
       showNotification(
         paste0(length(isolates), " isolate(s) removed from the database."),
         type = "message",

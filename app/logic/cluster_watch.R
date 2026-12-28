@@ -44,7 +44,9 @@ box::use(
     load_clusters,
     save_clusters,
   ],
-  app / logic / logging[or_log],
+  app / logic / cgmlst_overview[load_cgmlst_overview],
+  app / logic / db_import[isolate_profile_hashes],
+  app / logic / logging[log_event, or_log],
   app / logic / phylo[compute_distance],
 )
 
@@ -59,21 +61,25 @@ box::use(
 #' Ordered by how much they should interrupt someone: a cluster that did not
 #' exist is the thing surveillance is for; two that merged redraw a boundary
 #' already in a report; one that merely grew is routine but still the single
-#' most common way an outbreak announces itself. `retired` closes the set so a
-#' label leaving the assignment is never silent.
+#' most common way an outbreak announces itself. `split` and `shrunk` follow a
+#' removal: a part of a cluster under a new label, and isolates left in no
+#' cluster. `retired` closes the set so a label leaving the assignment is never
+#' silent.
 #'
 #' @export
-WATCH_EVENTS <- c("new", "merged", "grown", "retired")
+WATCH_EVENTS <- c("new", "merged", "grown", "split", "shrunk", "retired")
 
 #' How each event reads as a badge, and after a count.
 #'
-#' Only `new` names a thing and so has a plural; the other three are what the
+#' Only `new` names a thing and so has a plural; the others are what the
 #' cluster did, and "2 grew" needs none.
 #' @export
 WATCH_LABELS <- c(
   new = "new cluster",
   merged = "merged",
   grown = "grew",
+  split = "split off",
+  shrunk = "shrank",
   retired = "retired"
 )
 
@@ -83,6 +89,8 @@ WATCH_LABELS_PLURAL <- c(
   new = "new clusters",
   merged = "merged",
   grown = "grew",
+  split = "split off",
+  shrunk = "shrank",
   retired = "retired"
 )
 
@@ -116,8 +124,9 @@ WATCH_LABELS_PLURAL <- c(
 #'
 #' @param before,after Named character vectors, isolate -> label.
 #' @return Data frame of `event`, `label`, `isolates`, `joined` (count),
-#'   `absorbed` (comma-separated labels, `""` when none) and `members`
-#'   (comma-separated isolate names that joined, `""` when none), ordered by
+#'   `absorbed` (comma-separated labels, `""` when none; for a `split` the one
+#'   it came from) and `members` (comma-separated isolate names that joined, or
+#'   for `shrunk` that left, `""` when none), ordered by
 #'   [WATCH_EVENTS] and then by how many isolates joined.
 #' @export
 assignment_diff <- function(before, after) {
@@ -128,8 +137,20 @@ assignment_diff <- function(before, after) {
     members <- names(after)[after == label]
     joined <- setdiff(members, names(before))
     absorbed <- setdiff(unique(unname(before[intersect(members, names(before))])), label)
+    left <- setdiff(names(before)[before == label], names(after))
+    if (length(left)) {
+      rows[[length(rows) + 1L]] <- data.frame(
+        event = "shrunk",
+        label = label,
+        isolates = length(members),
+        joined = 0L,
+        absorbed = "",
+        members = paste(sort(left), collapse = ", "),
+        stringsAsFactors = FALSE
+      )
+    }
     event <- if (!label %in% was) {
-      "new"
+      if (length(absorbed)) "split" else "new"
     } else if (length(absorbed)) {
       "merged"
     } else if (length(joined)) {
@@ -181,7 +202,7 @@ assignment_diff <- function(before, after) {
 
 #' Re-run every saved cluster definition and report what changed.
 #'
-#' Call it after isolates have been added and the database is consistent again
+#' Call it after isolates have been added or removed and the database is consistent again
 #' - the same moment `db_events$bump()` is called for `isolates`, never during
 #' a typing run, when pyMLST is still writing from another process.
 #'
@@ -207,13 +228,42 @@ watch_clusters <- function(db_path, dist_fn = compute_distance) {
   # Lowest distance first, so the report reads from the tightest definition
   # outwards - the order an investigator narrows in.
   runs <- runs[order(runs$threshold), , drop = FALSE]
+
+  # Read once for all of them. A failure here is left to each definition's own
+  # run, which reads again and reports what went wrong.
+  overview <- tryCatch(
+    load_cgmlst_overview(db_path),
+    error = or_log("Reading the cgMLST overview")
+  )
+  keys <- tryCatch(
+    isolate_profile_hashes(db_path),
+    error = or_log("Reading the profile hashes")
+  )
+  shared <- .remember(dist_fn)
   out <- lapply(seq_len(nrow(runs)), function(i) {
-    .watch_one(db_path, runs[i, , drop = FALSE], dist_fn)
+    .watch_one(db_path, runs[i, , drop = FALSE], shared, overview, keys)
   })
   Filter(function(x) !is.null(x), out)
 }
 
-.watch_one <- function(db_path, run, dist_fn) {
+# `dist_fn`, computing each matrix once: definitions usually differ in their
+# distance only, and the matrix is most of what a run costs.
+.remember <- function(dist_fn) {
+  seen <- list()
+  function(...) {
+    args <- list(...)
+    for (entry in seen) {
+      if (identical(entry$args, args)) {
+        return(entry$value)
+      }
+    }
+    value <- dist_fn(...)
+    seen[[length(seen) + 1L]] <<- list(args = args, value = value)
+    value
+  }
+}
+
+.watch_one <- function(db_path, run, dist_fn, overview = NULL, keys = NULL) {
   threshold <- run$threshold[[1]]
   head <- list(
     threshold = threshold,
@@ -241,7 +291,9 @@ watch_clusters <- function(db_path, dist_fn = compute_distance) {
       threshold,
       run$min_completeness[[1]],
       run$na_policy[[1]],
-      dist_fn = dist_fn
+      dist_fn = dist_fn,
+      overview = overview,
+      keys = keys
     ),
     error = function(e) e
   )
@@ -325,9 +377,13 @@ MAX_NAMES <- 6L
     names_ <- .names_of(e$members)
     extra <- max(0L, length(names_) - MAX_NAMES)
     detail <- if (nzchar(e$absorbed)) {
-      shiny$span("absorbed ", shiny$strong(e$absorbed))
+      shiny$span(
+        if (e$event == "split") "from " else "absorbed ",
+        shiny$strong(e$absorbed)
+      )
     } else if (length(names_)) {
       shiny$span(
+        if (e$event == "shrunk") "left: ",
         paste(head(names_, MAX_NAMES), collapse = ", "),
         if (extra > 0L) shiny$tags$em(sprintf(" +%d more", extra))
       )
@@ -476,4 +532,29 @@ watch_joined <- function(watch) {
     return(0L)
   }
   sum(vapply(watch, function(w) sum(w$events$joined), integer(1)))
+}
+
+#' Bring every saved definition up to date, and say what changed.
+#'
+#' What every change of the isolate pool ends in: typing, a merge, a removal
+#' and the notice on opening a database. An addition to those, so no failure of
+#' it may take the caller down.
+#'
+#' @param db_path Character path to the database.
+#' @return The [watch_clusters()] result, invisibly.
+#' @export
+raise_cluster_alerts <- function(db_path) {
+  watch <- tryCatch(
+    watch_clusters(db_path),
+    error = or_log("Updating the cluster definitions", list())
+  )
+  if (length(watch)) {
+    log_event(
+      "CLUSTER",
+      "phylotrace_cluster_runs",
+      paste(watch_summary(watch), collapse = "; ")
+    )
+    shiny$showModal(watch_modal(watch))
+  }
+  invisible(watch)
 }
