@@ -291,7 +291,7 @@ mst_controls <- function(ns, options_ui = NULL) {
               icon = shiny$icon("tag"),
               input_switch(ns("mst_show_clusters"), "Show clusters", TRUE),
               # The bridge to the stored nomenclature (Database > cgMLST
-              # Overview > Clusters). Picking a saved definition sets the two
+              # Clusters). Picking a saved definition sets the two
               # controls that decide the shading - the distance and the
               # missing-value policy - so the picture is of the assignment
               # that was named, not of something near it. Moving either
@@ -957,7 +957,7 @@ server <- function(
           sprintf(
             paste(
               "%d is this database's default distance, set in",
-              "Database > cgMLST Overview > Clusters."
+              "Database > cgMLST Clusters."
             ),
             value
           )

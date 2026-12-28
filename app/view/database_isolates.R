@@ -1,6 +1,6 @@
 # app/view/database_isolates.R
 
-#' "Isolate Overview" interface of the Database menu: where the isolates came
+#' "Isolate Provenance" interface of the Database menu: where the isolates came
 #' from, the assemblies they were typed from, which analyses they went through,
 #' how those assemblies are distributed and the record diagnostics of every
 #' isolate and typing run.

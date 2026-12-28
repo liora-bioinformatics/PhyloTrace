@@ -661,8 +661,8 @@ server <- function(
     })
 
     # Names of the appended cluster columns, one per stored threshold. Never
-    # editable: they are computed from the allele profiles, and the Clusters
-    # panel of the cgMLST Overview is the one place that writes them.
+    # editable: they are computed from the allele profiles, and cgMLST
+    # Clusters is the one place that writes them.
     cluster_cols <- reactive({
       df <- metadata_base()
       if (is.null(df)) {

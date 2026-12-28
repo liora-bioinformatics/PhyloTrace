@@ -548,16 +548,14 @@ server <- function(id) {
       invisible(NULL)
     }
 
-    # Asks cgMLST Overview for its Clusters tab, bumped by the button on the
-    # prompt a database with no cluster definition shows when it opens.
-    show_clusters <- reactiveVal(0L)
+    # The button on the prompt a database with no cluster definition shows when
+    # it opens.
     observeEvent(input$open_clusters, {
       removeNotification("no-cluster-definition", session = session)
-      nav_select(id = "tabs", selected = "cgmlst_overview")
-      show_clusters(isolate(show_clusters()) + 1L)
+      nav_select(id = "tabs", selected = "cgmlst_clusters")
     })
 
-    # Asks MLST Overview for its Scheme Setup tab, bumped by the Typing
+    # Asks Classical MLST for its Scheme Setup tab, bumped by the Typing
     # sidebar's "Set one up" link (no classical MLST scheme yet).
     show_scheme_setup <- reactiveVal(0L)
     observeEvent(
@@ -574,7 +572,6 @@ server <- function(id) {
       db_path = db_path,
       session_reset = data_reset,
       show_scheme_setup = show_scheme_setup,
-      show_clusters = show_clusters,
       ui_mounted = ui_mounted,
       db_rev = db_rev,
       store = store,

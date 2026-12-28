@@ -211,7 +211,7 @@ materialize_mlst_scheme <- function(db_path, dir) {
     stop(sprintf(
       paste(
         "The stored MLST scheme has unusable locus names (%s).",
-        "Replace the scheme in MLST Overview > Scheme Setup."
+        "Replace the scheme in Classical MLST > Scheme Setup."
       ),
       paste0("'", head(info$loci[bad], 5L), "'", collapse = ", ")
     ))

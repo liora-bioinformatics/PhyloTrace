@@ -221,7 +221,7 @@ cgmlst_step <- function(ns) {
             "is the allelic distance this database clusters at, so enter the one",
             "published for this scheme if there is one. It can also be set, and",
             "turned into a saved cluster definition, in Database >",
-            "cgMLST Overview > Clusters once isolates have been typed."
+            "cgMLST Clusters once isolates have been typed."
           ),
           shiny$div(
             class = "setup-grid allow-free-text",
@@ -286,7 +286,7 @@ cgmlst_step <- function(ns) {
           optional = TRUE,
           locked_hint = NEEDS_ALLELES,
           hint = paste(
-            "Gene names, products and positions shown in the cgMLST overview (CSV,",
+            "Gene names, products and positions shown in cgMLST Typing (CSV,",
             "TSV or Excel). Loci without a row remain unannotated."
           ),
           shiny$div(
@@ -1570,7 +1570,7 @@ server <- function(id) {
           value = if (is.na(distance)) {
             paste(
               "Not set. Clusters open at 10 alleles and carry no label until a",
-              "definition is saved in Database > cgMLST Overview > Clusters."
+              "definition is saved in Database > cgMLST Clusters."
             )
           } else {
             sprintf(

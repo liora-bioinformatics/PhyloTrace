@@ -31,11 +31,11 @@ box::use(
   app / logic / clusters[save_clusters],
   app / logic / db_events,
   app / logic / dist_cache[new_dist_cache],
-  app / view / database_cgmlst,
+  app / view / database_clusters,
   dev / mock_database[mock_database],
 )
 
-impl <- attr(database_cgmlst, "namespace")
+impl <- attr(database_clusters, "namespace")
 
 # A real database, because everything the panel shows is read from one. Small
 # and fixed-seed: what is under test is the panel's state machine, not the
@@ -428,7 +428,7 @@ test_that("a panel that was never mounted selects nothing", {
 test_that("the picker starts on nothing, so binding it is not a pick", {
   # A browser reports the widget's starting value after the server has chosen
   # the default definition. Starting on "__new__" made that report undo it.
-  ui <- paste(as.character(database_cgmlst$ui("cg")), collapse = "")
+  ui <- paste(as.character(database_clusters$ui("cg")), collapse = "")
   expect_true(grepl("\"autoSelectFirstOption\":false", ui, fixed = TRUE))
   expect_false(grepl("\"selectedValue\":\"__new__\"", ui, fixed = TRUE))
 
@@ -450,7 +450,7 @@ test_that("the picker starts on nothing, so binding it is not a pick", {
 })
 
 test_that("the label history follows the distance and exports it", {
-  ui <- paste(as.character(database_cgmlst$ui("cg")), collapse = "")
+  ui <- paste(as.character(database_clusters$ui("cg")), collapse = "")
   expect_true(
     regexpr("cg-definition_state", ui, fixed = TRUE) <
       regexpr("cg-cg_history", ui, fixed = TRUE)
@@ -573,7 +573,7 @@ test_that("a database with nothing saved is told where its distance comes from",
 test_that("the retire warning renders after the buttons, never above them", {
   # Position is the point of the slot: above the pair it changed height as
   # the distance was typed and walked both buttons down the card.
-  ui <- as.character(database_cgmlst$ui("cg"))
+  ui <- as.character(database_clusters$ui("cg"))
   body <- paste(ui, collapse = "")
   expect_true(grepl("cg-definition_state", body, fixed = TRUE))
   expect_true(

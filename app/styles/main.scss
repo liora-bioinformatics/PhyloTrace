@@ -6135,6 +6135,7 @@ html .shiny-bound-output[id^="app-typing-"] {
 .tab-pane[data-value="custom_fields"],
 .tab-pane[data-value="visualization_panel"],
 .tab-pane[data-value="cgmlst_overview"],
+.tab-pane[data-value="cgmlst_clusters"],
 .tab-pane[data-value="mlst_overview"],
 .tab-pane[data-value="amr_overview"],
 .tab-pane[data-value="isolate_overview"] {
@@ -7438,8 +7439,18 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Clusters panel (database_cgmlst.R).
-//
+// cgMLST Clusters (database_clusters.R). The one overview without tabs, so it
+// brings the padding their card body gives the others.
+.tab-pane[data-value="cgmlst_clusters"]>.db-section {
+    padding: 1rem;
+}
+
+// The label history ends in the corner the help button floats in: its expand
+// button sits beside that rather than on top of it.
+.cluster-aside .bslib-full-screen-enter {
+    right: 4rem;
+}
+
 // The summary card sits in the wide main column, not the 400px aside the
 // other stat grids live in, so its tiles flow across the width instead of
 // stacking two-up.
@@ -7452,7 +7463,7 @@ table.dataTable thead>tr>th.sorting {
     line-height: 1.35;
 }
 
-// The Clusters tab's main column: the summary card over the cluster table,
+// The main column of cgMLST Clusters: the summary card over the cluster table,
 // spaced like the stacked cards of every other cgMLST panel (.scheme-info-main
 // sets the same gap).
 .cluster-results,
@@ -7900,7 +7911,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// The selected profile of AMR Overview's Distribution tab: the longest card of
+// The selected profile of AMR Screening's Distribution tab: the longest card of
 // the aside, so it takes twice the height of the bar cards beside it.
 .scheme-info-layout>.scheme-aside.overview-aside>.html-fill-item:has(.overview-profile) {
     flex-grow: 2;
@@ -7958,23 +7969,6 @@ table.dataTable thead>tr>th.sorting {
     font-size: 1.1rem;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
     background: var(--bs-body-bg);
-}
-
-// Help button at the end of a tab row: smaller than a tab, so the row keeps its
-// height, and centred on it.
-.card-header-tabs>li:has(.help-tab) {
-    align-self: center;
-}
-
-.help-tab {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.6rem;
-    height: 1.6rem;
-    padding: 0;
-    border-radius: 50%;
-    font-size: 0.8rem;
 }
 
 // Help dialog: a portrait sheet of paper, taller than wide, that scrolls
@@ -8073,7 +8067,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Right end of a table card's header: a switch (AMR Overview's element type),
+// Right end of a table card's header: a switch (AMR Screening's element type),
 // the export button and the hint, in that order.
 .overview-header-end {
     display: flex;
@@ -8105,7 +8099,7 @@ table.dataTable thead>tr>th.sorting {
     margin-block: -0.25rem;
 }
 
-// AMR Overview's element-type picker (Distribution) and source switch (tab
+// AMR Screening's element-type picker (Distribution) and source switch (tab
 // bar): one equal-width column per choice instead of widths following each
 // label's text. `1fr` columns size to the widest label; the hidden `.btn-check`
 // inputs are absolutely positioned and take no column.
@@ -8122,7 +8116,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// AMR Overview's source switch, at the right end of the tab bar. The tabs sit
+// AMR Screening's source switch, at the right end of the tab bar. The tabs sit
 // on the header's bottom edge, so a flex item would line up with them; taken
 // out of the flow it centres on the whole 49px header instead.
 .card-header:has(.amr-source-switch) {
@@ -8159,7 +8153,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Details of one selected call (AMR Overview's Elements tab): label column and
+// Details of one selected call (AMR Screening's Elements tab): label column and
 // value column, the values free to wrap.
 .overview-detail {
     overflow-y: auto;
@@ -8206,7 +8200,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Several calls of one element in an isolate (AMR Overview) are set apart.
+// Several calls of one element in an isolate (AMR Screening) are set apart.
 .overview-detail dl+dl {
     margin-top: 0.75rem;
     padding-top: 0.75rem;
@@ -8218,6 +8212,7 @@ table.dataTable thead>tr>th.sorting {
 // the tab bar keeps, with the title centred whether or not an export button
 // sits beside it.
 .tab-pane[data-value="cgmlst_overview"],
+.tab-pane[data-value="cgmlst_clusters"],
 .tab-pane[data-value="mlst_overview"],
 .tab-pane[data-value="amr_overview"],
 .tab-pane[data-value="isolate_overview"] {
@@ -8297,7 +8292,7 @@ table.dataTable.overview-table thead>tr>th,
     font-family: monospace;
 }
 
-// The AMR Overview's carrier search keeps to its column: a long selected label
+// The AMR Screening's carrier search keeps to its column: a long selected label
 // is cut with an ellipsis instead of widening the control, and its options wrap.
 .loci-controls .selectize-control {
     width: 100%;
@@ -8324,7 +8319,7 @@ table.dataTable.overview-table thead>tr>th,
     overflow-wrap: anywhere;
 }
 
-// Server-side selectize dropdowns (AMR Overview's carrier search) stay inside
+// Server-side selectize dropdowns (AMR Screening's carrier search) stay inside
 // the window like every other picker.
 .selectize-dropdown-content {
     max-height: min(18rem, 45vh);

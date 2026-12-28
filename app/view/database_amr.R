@@ -1,6 +1,6 @@
 # app/view/database_amr.R
 
-#' "AMR Overview" interface of the Database menu: the screening setup, every
+#' "AMR Screening" interface of the Database menu: the screening setup, every
 #' detected element with its call quality, the Resistance, Virulence and Stress
 #' distributions and the provenance diagnostics of every AMR screen in the
 #' database, read from AMRFinderPlus's calls or abritamr's curated summary.

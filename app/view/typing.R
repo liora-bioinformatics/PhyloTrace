@@ -3905,7 +3905,7 @@ server <- function(
     )
 
     # Clicks on the "Set one up" link of the Classical MLST step; main.R takes
-    # the user to Database > MLST Overview > Scheme Setup.
+    # the user to Database > Classical MLST > Scheme Setup.
     open_scheme_setup <- reactive(input$open_scheme_setup)
 
     list(

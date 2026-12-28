@@ -1,7 +1,7 @@
 # app/view/database_mlst.R
 
-#' "MLST Overview" interface of the Database menu: the classical MLST twin of
-#' the cgMLST Overview, with the scheme, its loci, the ST distribution and the
+#' "Classical MLST" interface of the Database menu: the classical MLST twin of
+#' cgMLST Typing, with the scheme, its loci, the ST distribution and the
 #' provenance diagnostics of every classical call in the database.
 
 box::use(

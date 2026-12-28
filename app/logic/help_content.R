@@ -256,7 +256,7 @@ box::use(
   )
 }
 
-# The Clusters panel of the cgMLST Overview: what a cluster definition is,
+# cgMLST Clusters: what a cluster definition is,
 # what its two names promise, and what neither of them promises.
 .cgmlst_clusters <- function() {
   tagList(

@@ -211,7 +211,7 @@ says which one the app opens on, not which one is right.
 
 - `app/logic/clusters.R` — the whole feature: components, anchors, label
   inheritance, the four tables, the appender and the caption.
-- Database > cgMLST Overview > **Clusters** writes an assignment; it is the
+- Database > **cgMLST Clusters** writes an assignment; it is the
   only place that does. The panel's figures and table follow the three
   controls as they move and write nothing; **Save** commits. Above
   `CLUSTER_AUTO_MAX` typed isolates (500) they stop following and a **Compute

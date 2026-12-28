@@ -1,9 +1,8 @@
 # app/view/help.R
 #
 # "?" button that opens a help page in a portrait, paper-like dialog: floating
-# at the bottom right of a module or at the end of its tab row for that module's
-# page, or in the navbar for the general Help page (how to get help, support,
-# the database check).
+# at the bottom right of a module for that module's page, or in the navbar for
+# the general Help page (how to get help, support, the database check).
 # `topic` may also be a reactive, so a single instance can later follow
 # whichever module is open.
 
@@ -18,21 +17,16 @@ box::use(
 )
 
 #' @param variant `"fab"` floats the button over its module (`.help-fab`),
-#'   `"tab"` is a small one for the end of a tab row (`.help-tab`),
 #'   `"navbar"` is a bare button for the navbar's utility cluster.
 #' @export
-ui <- function(id, variant = c("fab", "tab", "navbar")) {
+ui <- function(id, variant = c("fab", "navbar")) {
   ns <- shiny$NS(id)
 
   shiny$actionButton(
     ns("open"),
     label = NULL,
     icon = shiny$icon("question"),
-    class = switch(
-      match.arg(variant),
-      fab = "help-fab",
-      tab = "help-tab"
-    ),
+    class = if (match.arg(variant) == "fab") "help-fab",
     title = "Help",
     `aria-label` = "Help"
   )

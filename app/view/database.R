@@ -2,14 +2,17 @@
 
 box::use(
   bslib[as_fill_carrier, nav_menu, nav_panel],
-  shiny[NS, div, moduleServer, reactive],
+  shiny[NS, div, moduleServer, reactive, req],
 )
 box::use(
+  app / logic / cgmlst_overview[load_cgmlst_overview],
   app / logic / db_events,
+  app / logic / db_guard[guard_db_read],
   app / logic / db_store,
   app / view / database_amr,
   app / view / database_browser,
   app / view / database_cgmlst,
+  app / view / database_clusters,
   app / view / database_custom,
   app / view / database_export,
   app / view / database_import,
@@ -31,22 +34,27 @@ db_menu <- list(
   ),
   list(
     value = "isolate_overview",
-    label = "Isolate Overview",
+    label = "Isolate Provenance",
     module = database_isolates
   ),
   list(
     value = "cgmlst_overview",
-    label = "cgMLST Overview",
+    label = "cgMLST Typing",
     module = database_cgmlst
   ),
   list(
+    value = "cgmlst_clusters",
+    label = "cgMLST Clusters",
+    module = database_clusters
+  ),
+  list(
     value = "mlst_overview",
-    label = "MLST Overview",
+    label = "Classical MLST",
     module = database_mlst
   ),
   list(
     value = "amr_overview",
-    label = "AMR Overview",
+    label = "AMR Screening",
     module = database_amr
   ),
   list(
@@ -94,12 +102,9 @@ server <- function(
   id,
   db_path = shiny::reactive(NULL),
   session_reset = shiny::reactive(0L),
-  # Advances to bring MLST Overview's Scheme Setup tab to the front (main.R
-  # selects MLST Overview itself).
+  # Advances to bring Classical MLST's Scheme Setup tab to the front (main.R
+  # selects Classical MLST itself).
   show_scheme_setup = shiny::reactive(0L),
-  # Advances to bring cgMLST Overview's Clusters tab to the front (main.R
-  # selects cgMLST Overview itself).
-  show_clusters = shiny::reactive(0L),
   ui_mounted = shiny::reactive(0L),
   db_rev = db_events$new_bus(),
   # TRUE while a typing run writes to the database; Import blocks merge and
@@ -114,6 +119,19 @@ server <- function(
   store = db_store$new_store(db_path = db_path, db_rev = db_rev)
 ) {
   moduleServer(id, function(input, output, session) {
+    # Every cgMLST figure of the database, summarised once per change and
+    # shared by cgMLST Typing and cgMLST Clusters: it is the heaviest read
+    # either does. `isolates` because typing, removal and merges move every
+    # count; `schema` because a merge or restore can replace the scheme itself.
+    cg_overview <- reactive({
+      req(db_path())
+      db_events$depend(db_rev, "isolates", "schema")
+      guard_db_read(
+        "Loading the cgMLST overview",
+        load_cgmlst_overview(db_path())
+      )
+    })
+
     # Start each interface module's server under its own namespace and forward
     # session_reset so each sub-module can reset its own state.
     # Browse Entries' and Custom Variables' return values (pending) are
@@ -140,12 +158,10 @@ server <- function(
         # type needs), so both need to know when their markup was rebuilt.
         import = list(ui_mounted = ui_mounted, typing_active = typing_active),
         export = list(ui_mounted = ui_mounted, store = store),
-        # The Clusters panel seeds its distance control from the scheme when a
-        # database opens, which is before these panels are in the page.
-        cgmlst_overview = list(
-          ui_mounted = ui_mounted,
-          show_clusters = show_clusters
-        ),
+        cgmlst_overview = list(overview = cg_overview),
+        # Seeds its distance control from the scheme when a database opens,
+        # which is before these panels are in the page.
+        cgmlst_clusters = list(overview = cg_overview, ui_mounted = ui_mounted),
         mlst_overview = list(show_setup = show_scheme_setup),
         list()
       )
