@@ -248,24 +248,20 @@ xlsx_id <- function(button_id) paste0(button_id, "_xlsx")
 #'
 #' @return A tag list of two download buttons.
 #' @export
-export_buttons <- function(button_id, small = TRUE) {
-  # In a card header the pair sits among other controls and is set small to
-  # match them; in a dialog's footer it stands beside Close, which is not,
-  # and three buttons of two heights in one row read as a mistake.
-  cls <- paste(c(if (small) "btn-sm", "loci-export-btn"), collapse = " ")
+export_buttons <- function(button_id) {
   shiny$tagList(
     shiny$downloadButton(
       xlsx_id(button_id),
       "XLSX",
       icon = shiny$icon("file-excel"),
-      class = cls,
+      class = "btn-sm loci-export-btn",
       title = "Download this table as an Excel workbook"
     ),
     shiny$downloadButton(
       button_id,
       "CSV",
       icon = shiny$icon("file-csv"),
-      class = cls,
+      class = "btn-sm loci-export-btn",
       title = "Download this table as a comma-separated text file"
     )
   )
@@ -630,7 +626,7 @@ key_value_table <- function(keys, values) {
   )
   datatable(
     rows,
-    class = "stripe row-border order-column",
+    class = "stripe row-border order-column key-value-table",
     colnames = rep("", ncol(rows)),
     rownames = FALSE,
     escape = FALSE,

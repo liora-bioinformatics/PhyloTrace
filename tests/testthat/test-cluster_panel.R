@@ -126,18 +126,22 @@ test_that("the module's own echo of a selection writes nothing", {
   # the guard that report runs the pick handler and writes all three controls
   # - over whatever the user was typing.
   db <- fixture()
-  testServer(panel(db), {
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
     session$setInputs(
-      cluster_threshold = 7,
+      cluster_threshold = 5,
       cluster_gate = 0,
       cluster_na = "ignore_na"
     )
+    mounted(1L)
+    settle(session)
+    session$setInputs(edit_definition = 1L, cluster_threshold = 7)
     settle(session)
     sent <- recorder(session)
 
-    # Nothing is saved at 7, so "__new__" is what the picker was given; the
-    # client reporting it back is this module's own echo.
-    session$setInputs(definition = "__new__")
+    # The default definition is what the picker was given; the client
+    # reporting it back is this module's own echo.
+    session$setInputs(definition = "5")
     settle(session)
 
     expect_false("cluster_threshold" %in% names(sent()))
@@ -399,7 +403,9 @@ test_that("the panel opens on the default definition, once per database", {
     # resolved to the default.
     session$setInputs(definition = "__new__")
     settle(session)
-    expect_identical(sent()[["definition"]]$value, "__new__")
+    expect_true(grepl("Default: cluster_t5", links(output$distance_source), fixed = TRUE))
+    # The widget shows the pick already, so it is not sent back to it.
+    expect_identical(sent()[["definition"]]$value, "5")
   })
 })
 
@@ -420,54 +426,71 @@ test_that("a panel that was never mounted selects nothing", {
   })
 })
 
-test_that("the three links run in one size, with the editor last", {
+test_that("the picker starts on nothing, so binding it is not a pick", {
+  # A browser reports the widget's starting value after the server has chosen
+  # the default definition. Starting on "__new__" made that report undo it.
   ui <- paste(as.character(database_cgmlst$ui("cg")), collapse = "")
-  # Widest scope first, and the link that unlocks the controls next to them.
-  expect_true(
-    regexpr("cg-distance_source", ui, fixed = TRUE) <
-      regexpr("cg-history_link", ui, fixed = TRUE)
-  )
-  expect_true(
-    regexpr("cg-history_link", ui, fixed = TRUE) <
-      regexpr("cg-definition_edit", ui, fixed = TRUE)
-  )
-  expect_true(
-    regexpr("cg-definition_edit", ui, fixed = TRUE) <
-      regexpr("cg-cluster_threshold", ui, fixed = TRUE)
-  )
-  # Label history is no longer a control of the clusters table's header.
-  expect_false(grepl("cg-show_history", ui, fixed = TRUE))
+  expect_true(grepl("\"autoSelectFirstOption\":false", ui, fixed = TRUE))
+  expect_false(grepl("\"selectedValue\":\"__new__\"", ui, fixed = TRUE))
 
+  db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    sent <- recorder(session)
+    mounted(1L)
+    session$setInputs(definition = "")
+    settle(session)
+    expect_identical(sent()[["definition"]]$value, "5")
+    expect_true(grepl("Current default", links(output$distance_source), fixed = TRUE))
+  })
+})
+
+test_that("the label history follows the distance and exports it", {
+  ui <- paste(as.character(database_cgmlst$ui("cg")), collapse = "")
+  expect_true(
+    regexpr("cg-definition_state", ui, fixed = TRUE) <
+      regexpr("cg-cg_history", ui, fixed = TRUE)
+  )
   db <- fixture()
   testServer(panel(db), {
     session$setInputs(
       cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+    log <- utils::read.csv(output$export_history)
+    expect_identical(names(log), c("When", "Event", "Subject", "Detail"))
+    expect_true("defined" %in% log$Event)
+    expect_true("cluster_t5" %in% log$Subject)
+
+    # Nothing is saved here, so nothing has happened here.
+    session$setInputs(cluster_threshold = 7)
+    settle(session)
+    expect_true(grepl("message-table", links(output$cg_history), fixed = TRUE))
+  })
+})
+
+test_that("Make Default pins the definition picked, not the distance typed", {
+  db <- fixture()
+  testServer(panel(db), {
+    session$setInputs(
+      cluster_threshold = 20,
       cluster_gate = 0,
       cluster_na = "ignore_na",
       definition = "20"
     )
     settle(session)
-    # All three carry the one class that sets their size, so none of them
-    # can come out smaller for sitting inside a .small paragraph.
-    expect_true(grepl("cluster-link", links(output$distance_source), fixed = TRUE))
-    expect_true(grepl("cluster-link", links(output$history_link), fixed = TRUE))
-    expect_true(grepl("cluster-link", links(output$definition_edit), fixed = TRUE))
-  })
-})
-
-test_that("the history offers no link before there is a history", {
-  db <- fixture()
-  testServer(panel(db), {
-    session$setInputs(
-      cluster_threshold = 5,
-      cluster_gate = 0,
-      cluster_na = "ignore_na",
-      definition = "__new__"
-    )
+    session$setInputs(edit_definition = 1L, cluster_threshold = 7)
     settle(session)
-    # req() in the renderUI, so the slot stays empty rather than rendering a
-    # link into a dialog that has nothing in it yet.
-    expect_error(output$history_link, class = "shiny.silent.error")
+    session$setInputs(set_local_distance = 1L)
+    settle(session)
+    expect_true(grepl("Current default", links(output$distance_source), fixed = TRUE))
   })
 })
 
@@ -506,7 +529,7 @@ test_that("the default line says which of the four states the panel is in", {
     # Definitions exist and none is picked: the line names the default rather
     # than offering to pin a distance that is not a definition.
     line <- links(output$distance_source)
-    expect_true(grepl("cluster_t5 is this database", line, fixed = TRUE))
+    expect_true(grepl("Default: cluster_t5", line, fixed = TRUE))
     expect_false(grepl("set_local_distance", line, fixed = TRUE))
     # The sentence that used to appear under every definition.
     expect_false(grepl("No distance is published", line, fixed = TRUE))
@@ -515,7 +538,7 @@ test_that("the default line says which of the four states the panel is in", {
     session$setInputs(definition = "5")
     settle(session)
     line <- links(output$distance_source)
-    expect_true(grepl("This is the database's default", line, fixed = TRUE))
+    expect_true(grepl("Current default", line, fixed = TRUE))
     expect_false(grepl("set_local_distance", line, fixed = TRUE))
 
     # Another saved definition: the one way to change the default.

@@ -241,21 +241,18 @@ says which one the app opens on, not which one is right.
   definition can retire a label a report already cites, so no version of it is
   purely additive. A dialog that appears only for the worst case is one nobody
   reads. What differs between them is what each says, not whether it is asked.
-- **Label history** is behind a button on the table rather than a card of its
-  own. It is reference material — the way a label quoted in an old report is
-  traced — not a reading anyone takes while working, and it earns its keep
-  only because the panel no longer logs anything for a parameter the user was
-  merely trying out (see *Exploring is not naming*). It opens on the
-  definition's own birth — a `defined` row carrying the distance, the gate,
-  the policy and what the first run produced — and then every label event
-  after it, so a reader tracing an old label finds the question it answers
-  and not only the answer. It is a plain table, built from htmltools tags:
-  a DT handed to `showModal()` as a static tag is never initialised, which
-  is how a history with entries once opened empty. Copy and Download hand
-  back the same four columns as tab-separated text.
+- **Label history** is a card of its own under the definition it belongs to,
+  following the distance the controls are on. It is how a label quoted in an
+  old report is traced, and it stays readable because the panel logs nothing
+  for a parameter the user was merely trying out (see *Exploring is not
+  naming*). It starts with the definition's own birth - a `defined` row
+  carrying the distance, the gate, the policy and what the first run produced -
+  and then holds every label event after it, newest first, so a reader tracing
+  an old label finds the question it answers and not only the answer. It
+  exports as a workbook or CSV like every other table.
 - **One definition is the database's default**, and it is the one the
   Clusters panel and every new MST open on. The first definition saved in a
-  database takes it; after that, *Make this the default* — under the picker,
+  database takes it; after that, *Make Default* — under the picker,
   where the definition is chosen — moves it, and the picker's own options
   mark which one holds it. Deleting the last definition gives it back.
 - Until a definition exists there is no default *definition*, only a default

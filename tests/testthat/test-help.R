@@ -37,6 +37,7 @@ test_that("an unregistered topic says so rather than failing", {
 test_that("only the module variant of the button floats", {
   expect_true(has(help$ui("h"), "help-fab"))
   expect_false(has(help$ui("h", variant = "navbar"), "help-fab"))
+  expect_true(has(help$ui("h", variant = "tab"), "help-tab"))
 })
 
 test_that("the database check is disabled with the reason it cannot run", {

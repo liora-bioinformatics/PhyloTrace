@@ -4388,6 +4388,22 @@ table.dataTable thead>tr>th.sorting {
     padding: 0;
 }
 
+// The key/value tables (overview_ui$key_value_table()) fill theirs the same way.
+.scheme-info-layout .card-body:has(> .datatables) {
+    padding: 0;
+
+    table.dataTable {
+        margin-top: 0 !important;
+        margin-bottom: 0 !important;
+    }
+}
+
+// Neither has column names, so their header is an empty row.
+table.dataTable.key-value-table>thead,
+table.dataTable.message-table>thead {
+    display: none;
+}
+
 .loci-table-body {
     overflow: hidden;
     // The table is the card's content, not something placed inside it: the
@@ -4435,8 +4451,17 @@ table.dataTable thead>tr>th.sorting {
     // body on every draw to size the columns. A popup open during a draw (a
     // filter just applied) is copied open, and its absolute position lets it
     // escape the zero-height copy: a second, dead slider below the real one.
+    // Collapsed rather than hidden, as its padding still stood as a blank strip
+    // above the first row.
     .dataTables_scrollBody>table>thead {
-        visibility: hidden;
+        visibility: collapse;
+    }
+
+    // DataTables' 6px around every table, meant for the controls it can show
+    // above and below one.
+    table.dataTable {
+        margin-top: 0 !important;
+        margin-bottom: 0 !important;
     }
 
     .dataTables_scrollBody {
@@ -6136,8 +6161,13 @@ html .shiny-bound-output[id^="app-typing-"] {
     // border, which this header replaces with the inset shadow; the active
     // tab then poked its side borders 1px into the card body. Ending flush
     // with the header lets its body-coloured bottom border cover the shadow.
+    //
+    // No colour transition: a panel with a large table keeps the browser busy
+    // while it opens, and the fade then left the old tab highlighted for up to
+    // half a second over the new panel.
     >.card-header-tabs .nav-link {
         margin-bottom: 0;
+        transition: none;
     }
 }
 
@@ -7410,8 +7440,30 @@ table.dataTable thead>tr>th.sorting {
 // The Clusters tab's main column: the summary card over the cluster table,
 // spaced like the stacked cards of every other cgMLST panel (.scheme-info-main
 // sets the same gap).
-.cluster-results {
+.cluster-results,
+.cluster-aside {
     gap: var(--bs-gutter-x, 1.5rem);
+}
+
+// Detail is the one column of the label history that can be long: cut to what
+// the narrow card has left (full text on hover) instead of scrolling sideways.
+.cluster-aside .overview-table tbody td:last-child {
+    --dt-col-cap: 6rem;
+}
+
+// The definition keeps the height of its controls and the label history takes
+// the rest, down to a few rows; on a shorter window the column scrolls.
+.cluster-aside {
+    overflow-y: auto;
+
+    >.card {
+        flex-shrink: 0;
+    }
+
+    >.card:last-child {
+        flex: 1 0 13rem;
+        min-height: 13rem;
+    }
 }
 
 // Cluster-alert dialog (app/logic/cluster_watch.R) ---------------------------
@@ -7517,32 +7569,23 @@ table.dataTable thead>tr>th.sorting {
     font-size: 0.9em;
 }
 
-// The note under a control explains that control, so it sits against it
-// rather than a field's width away from it.
-.cluster-settings .cluster-note {
-    margin-top: -0.5rem;
-    margin-bottom: 0.9rem;
+// Under the picker: whether this is the default, and the way to its settings.
+// A fixed line, so the controls below stay put whatever it says.
+.cluster-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1.25rem;
+    min-height: 1.4rem;
+    margin: -0.3rem 0 0.8rem;
 }
 
-// The run of links under the picker. They sit one per line, tight against
-// each other, so the three read as one group rather than three remarks.
-.cluster-settings .cluster-edit {
-    display: inline-block;
-    margin-top: -0.4rem;
-    margin-bottom: 0.3rem;
+// Allelic distance and completeness gate, side by side.
+.cluster-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
 }
 
-// The last of them answers the controls below it, so it keeps the card's own
-// gap - the label of the distance input was otherwise nearer to the link
-// above it than to its own field.
-.cluster-settings .cluster-edit-last {
-    margin-bottom: 0.9rem;
-}
-
-// One size for all three, in rem rather than em. Two of them sit inside a
-// .small paragraph and one does not, so an em-relative size compounded in
-// the first case and the same link came out smaller in one slot than in
-// another.
 .cluster-settings .cluster-link {
     font-size: 0.875rem;
 }
@@ -7585,15 +7628,9 @@ table.dataTable thead>tr>th.sorting {
     margin-bottom: 0;
 }
 
-// Which definition the database opens on. It follows a link rather than a
-// control, so it does not take .cluster-note's pull upwards; and it is the
-// one slot in this card whose content changes with the picker, so it is
-// given a floor to stand on - a line and a link are not the same height, and
-// without one the three controls under it would shift by the difference.
-.cluster-settings .cluster-default .cluster-note {
-    margin-top: 0;
-    margin-bottom: 0.3rem;
-    min-height: 1.4em;
+// Before any definition exists the line is a sentence instead.
+.cluster-links .cluster-note {
+    margin: 0;
 }
 
 // The definition picker's options are read by scanning one field down the
@@ -7601,87 +7638,6 @@ table.dataTable thead>tr>th.sorting {
 // `definition_labels()` pads with line the separators up into columns.
 .vscomp-dropbox-container .vscomp-option-text {
     font-variant-numeric: tabular-nums;
-}
-
-// Label history (database_cgmlst.R). A plain table, not a DataTable: it is
-// four columns of text in a dialog, and a widget handed to showModal() as a
-// static tag never initialises - which is how a history with entries came to
-// open empty.
-// The history's own scroll port. The dialog body is padded, and a sticky
-// header stops at the content box, not the padding box - so rows scrolled
-// past went on showing in the strip above it. Here there is no strip.
-.history-scroll {
-    overflow-y: auto;
-    max-height: calc(100vh - 16rem);
-}
-
-.history-table {
-    width: 100%;
-    font-size: 0.8rem;
-    border-collapse: collapse;
-
-    th {
-        position: sticky;
-        top: 0;
-        // Above the rows that pass under it, not merely in front of their
-        // backgrounds: with border-collapse the cell borders belong to the
-        // table, and a header on the same layer shows them through.
-        z-index: 3;
-        padding: 0.3rem 0.5rem;
-        background-color: var(--bs-body-bg);
-        border-bottom: 1px solid var(--bs-border-color);
-        font-size: 0.68rem;
-        font-weight: 600;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-        color: var(--bs-secondary-color);
-        text-align: left;
-    }
-
-    td {
-        padding: 0.3rem 0.5rem;
-        border-bottom: 1px solid var(--bs-border-color-translucent);
-        vertical-align: top;
-    }
-
-    tr:last-child td {
-        border-bottom: 0;
-    }
-
-    code {
-        color: inherit;
-    }
-}
-
-// A timestamp is scanned, never read as prose, so it gets tabular figures and
-// is kept off two lines.
-.history-when {
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-    color: var(--bs-secondary-color);
-}
-
-// The event is the one word the eye looks for when tracing a label, so it is
-// set apart from the detail beside it rather than reading as the start of it.
-.history-event {
-    display: inline-block;
-    padding: 0.05rem 0.4rem;
-    border-radius: 0.25rem;
-    background-color: rgba(var(--bs-body-color-rgb), 0.07);
-    font-size: 0.72rem;
-    letter-spacing: 0.02em;
-}
-
-// The three that are not routine: a definition's birth, its replacement, and
-// a label going out of use. Tinted, not coloured in - the history is read in
-// full, and a list where every other row shouts is read in none.
-.history-event.is-defined {
-    background-color: rgba(var(--bs-success-rgb), 0.15);
-}
-
-.history-event.is-redefined,
-.history-event.is-retired {
-    background-color: rgba(var(--bs-warning-rgb), 0.2);
 }
 
 .overview-section {
@@ -7976,6 +7932,23 @@ table.dataTable thead>tr>th.sorting {
     font-size: 1.1rem;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
     background: var(--bs-body-bg);
+}
+
+// Help button at the end of a tab row: smaller than a tab, so the row keeps its
+// height, and centred on it.
+.card-header-tabs>li:has(.help-tab) {
+    align-self: center;
+}
+
+.help-tab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 0.8rem;
 }
 
 // Help dialog: a portrait sheet of paper, taller than wide, that scrolls

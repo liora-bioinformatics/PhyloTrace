@@ -101,6 +101,8 @@ export function attachColumnWidths(api) {
   var widths = {};
   // Body cell style and text cap per column index, read from a drawn cell.
   var styles = {};
+  // Width of the scroll port the columns were last spread over (`fill()`).
+  var fitted = 0;
 
   function tables() {
     return wrapper.querySelectorAll(".dataTables_scroll table");
@@ -194,6 +196,15 @@ export function attachColumnWidths(api) {
     wrapper.style.setProperty("--dt-pinned-width", total + "px");
   }
 
+  // Whether the table asked to fill its card, and the width it has for it.
+  function fills() {
+    return getComputedStyle(wrapper).getPropertyValue("--dt-fill").trim() === "1";
+  }
+  function room() {
+    var body = wrapper.querySelector(".dataTables_scrollBody");
+    return body ? body.clientWidth : 0;
+  }
+
   /**
    * Spreads the width the columns did not use over the columns that can use
    * it, for a table that asked for it with `--dt-fill: 1`.
@@ -211,18 +222,17 @@ export function attachColumnWidths(api) {
    * narrow table still reaches the edge.
    */
   function fill(capped) {
-    if (getComputedStyle(wrapper).getPropertyValue("--dt-fill").trim() !== "1") return;
-    var body = wrapper.querySelector(".dataTables_scrollBody");
-    var avail = body ? body.clientWidth : 0;
+    if (!fills()) return;
+    var avail = room();
+    fitted = avail;
     if (!avail) return;
     var cols = api.columns(":visible").indexes().toArray();
     var total = cols.reduce(function (sum, col) {
       return sum + widths[col];
     }, 0);
-    // SLACK per column is already in `widths`; a gap smaller than one pixel
-    // per column is not worth a redistribution that could round the table
-    // past its own scroll port.
-    var spare = avail - total - cols.length;
+    // Widths and scroll port are whole pixels, so the table ends exactly at
+    // the edge.
+    var spare = avail - total;
     if (spare <= 0) return;
     var targets = cols.filter(function (col) {
       return capped[col];
@@ -300,10 +310,15 @@ export function attachColumnWidths(api) {
     setTimeout(refit, 0);
   });
   // A table rendered in a hidden pane has no layout to measure; it is sized
-  // once it is first shown.
-  new ResizeObserver(function () {
-    if (wrapper.offsetWidth && !Object.keys(widths).length) refit();
-  }).observe(wrapper);
+  // once it is first shown. One that fills its card is sized again when the
+  // room changes: the window, or a scrollbar that came or went.
+  var observer = new ResizeObserver(function () {
+    if (!wrapper.offsetWidth) return;
+    if (!Object.keys(widths).length || (fills() && room() !== fitted)) refit();
+  });
+  observer.observe(wrapper);
+  var port = wrapper.querySelector(".dataTables_scrollBody");
+  if (port) observer.observe(port);
   // Text measured before the web font loaded is measured in its fallback.
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(refit);
   refit();

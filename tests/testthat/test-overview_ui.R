@@ -241,24 +241,6 @@ test_that("a table card offers both export formats, and both are registered", {
   )))
 })
 
-test_that("the export pair drops btn-sm where it stands beside a full button", {
-  # In a card header it matches the controls around it; in a dialog footer
-  # it stands next to Close, and two heights in one row read as a mistake.
-  header <- paste(as.character(overview_ui$export_buttons("x")), collapse = "")
-  footer <- paste(
-    as.character(overview_ui$export_buttons("x", small = FALSE)),
-    collapse = ""
-  )
-  expect_true(grepl("btn-sm", header, fixed = TRUE))
-  expect_false(grepl("btn-sm", footer, fixed = TRUE))
-  # Same two ids and the same two icons either way.
-  for (ui in list(header, footer)) {
-    expect_true(grepl("fa-file-excel", ui, fixed = TRUE))
-    expect_true(grepl("fa-file-csv", ui, fixed = TRUE))
-    expect_true(grepl("loci-export-btn", ui, fixed = TRUE))
-  }
-})
-
 test_that("a workbook sheet is named within Excel's limits", {
   # openxlsx refuses a sheet name over 31 characters or holding any of
   # []:*?/\\, and an export's file stem is free to contain both.

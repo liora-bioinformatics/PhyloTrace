@@ -224,7 +224,7 @@ box::use(
     tags$ul(
       tags$li(
         "A module with a help page of its own shows a", tags$strong("?"),
-        "button at its bottom right."
+        "button at its bottom right, or at the right end of its tabs."
       ),
       tags$li(
         "Background, features and news: ",
