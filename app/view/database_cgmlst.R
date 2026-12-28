@@ -1303,6 +1303,11 @@ clusters_server <- function(
     )
   })
 
+  # Whether the isolates changed under the saved definition on show.
+  stale <- shiny$reactive({
+    saved() && isTRUE(cluster_stale(db_path(), threshold(), overview(), keys()))
+  })
+
   # What the button will do, on the button itself: the summary card says the
   # same thing, but it is on the other side of the tab and a destructive save
   # should announce itself where the pointer already is.
@@ -1322,7 +1327,13 @@ clusters_server <- function(
     # Nothing to save until the run has been made: the dialog quotes the
     # cluster count, and a definition should not be named on figures nobody
     # has seen. Always enabled where the panel computes as you type.
-    toggleState("save_clusters", condition = !awaiting())
+    #
+    # Nor while a saved definition is only being shown: running it again would
+    # change nothing - unless its isolates did, which is what Update is for.
+    toggleState(
+      "save_clusters",
+      condition = !awaiting() && (!locked() || stale())
+    )
   })
 
   # The distance this database opens on - the Clusters panel's and the MST's
@@ -1802,13 +1813,12 @@ clusters_server <- function(
     # fills again moves the table below it.
     waiting <- awaiting()
     seen <- if (!waiting) figures()
-    stale <- saved() && isTRUE(cluster_stale(db_path(), threshold(), overview(), keys()))
     figure <- function(x) if (waiting) "\u2013" else fmt(x)
 
     shiny$tagList(
       headline(if (waiting) {
         shiny$span(class = "text-muted", "No clusters computed yet")
-      } else if (stale) {
+      } else if (stale()) {
         # On this line, like every other state, so that it takes no height.
         shiny$span(
           class = "cluster-stale",

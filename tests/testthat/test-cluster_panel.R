@@ -586,3 +586,65 @@ test_that("the retire warning renders after the buttons, never above them", {
       regexpr("cg-cluster_threshold", body, fixed = TRUE)
   )
 })
+
+test_that("Update waits for Change settings, or for isolates that changed", {
+  db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    # shinyjs has no browser here, so the last state it sent is what counts.
+    enabled <- NULL
+    root <- .subset2(session, "parent")
+    original <- root$sendCustomMessage
+    root$sendCustomMessage <- function(type, message) {
+      if (grepl("save_clusters", paste(unlist(message), collapse = " "), fixed = TRUE)) {
+        enabled <<- isTRUE(as.logical(message$condition))
+      }
+      original(type, message)
+    }
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    mounted(1L)
+    settle(session)
+    expect_false(enabled)
+
+    session$setInputs(edit_definition = 1L)
+    settle(session)
+    expect_true(enabled)
+    session$setInputs(cancel_edit = 1L)
+    settle(session)
+    expect_false(enabled)
+
+    # A new definition is there to be saved.
+    session$setInputs(definition = "__new__", cluster_threshold = 7)
+    settle(session)
+    expect_true(enabled)
+  })
+
+  # The run saw other isolates than the database holds now.
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "UPDATE phylotrace_cluster_runs SET isolates_digest = 'other'")
+  DBI::dbDisconnect(con)
+  again <- reactiveVal(0L)
+  testServer(panel(db, again), {
+    enabled <- NULL
+    root <- .subset2(session, "parent")
+    original <- root$sendCustomMessage
+    root$sendCustomMessage <- function(type, message) {
+      if (grepl("save_clusters", paste(unlist(message), collapse = " "), fixed = TRUE)) {
+        enabled <<- isTRUE(as.logical(message$condition))
+      }
+      original(type, message)
+    }
+    session$setInputs(
+      cluster_threshold = 5,
+      cluster_gate = 0,
+      cluster_na = "ignore_na"
+    )
+    again(1L)
+    settle(session)
+    expect_true(enabled)
+  })
+})
