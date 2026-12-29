@@ -12,6 +12,7 @@ box::use(
   shinyjs[toggleState],
   shinyWidgets[show_toast, updateVirtualSelect, virtualSelectInput],
   stats[setNames],
+  utils[head],
 )
 
 box::use(
@@ -95,6 +96,53 @@ definition_labels <- function(runs, default_threshold = NA_integer_) {
       " - default",
       ""
     )
+  )
+}
+
+# What the redefine dialog says: which settings change, and what the clusters
+# computed with them do to the saved labels.
+redefine_text <- function(change, effect, clusters, stale) {
+  kept <- length(effect$kept)
+  gone <- length(effect$retired)
+  named <- paste(head(effect$retired, 8L), collapse = ", ")
+  shiny$tagList(
+    shiny$p(sprintf(
+      "Changes %s. Compared with the %d cluster(s) saved now:",
+      change,
+      kept + gone
+    )),
+    if (!gone && !effect$new) {
+      shiny$p("Nothing changes. Every cluster has the same isolates and keeps its label.")
+    } else {
+      shiny$tags$ul(
+        shiny$tags$li(sprintf(
+          "%d of the %d computed cluster(s) have the same isolates and keep their label.",
+          kept,
+          clusters
+        )),
+        if (effect$new) {
+          shiny$tags$li(sprintf("%d cluster(s) get a new label.", effect$new))
+        },
+        if (gone) {
+          shiny$tags$li(sprintf(
+            paste(
+              "%d label(s) are retired, because no cluster has exactly",
+              "their isolates any more: %s%s. They stay in the label history and are never",
+              "used again."
+            ),
+            gone,
+            named,
+            if (gone > 8L) sprintf(" and %d more", gone - 8L) else ""
+          ))
+        }
+      )
+    },
+    if (stale) {
+      shiny$p(paste(
+        "Isolates were also added, removed or changed since this definition",
+        "was saved, so not all of this comes from the settings."
+      ))
+    }
   )
 }
 
@@ -222,10 +270,7 @@ ui <- function(id) {
                 class = "btn-outline-danger btn-sm",
                 icon = shiny$icon("trash-can")
               )
-            ),
-            # Under the buttons, not over them: a warning that appears above
-            # a control pushes it down the card as the distance is typed.
-            shiny$uiOutput(ns("definition_state"))
+            )
           ),
           # Sized to its controls, so the rest of the column is the history's.
           grow = FALSE,
@@ -267,13 +312,15 @@ ui <- function(id) {
 # one distance at two gates at once would give an isolate two different names
 # at the same level, which is the one thing a nomenclature may not do.
 #
-# Everything shown is derived from the three controls. The picker sets them
-# and is never set from them: it used to be re-derived from the typed
-# distance, which the client echoed back as a selection, which rewrote the
-# three controls - a loop that overwrote whatever was being typed and left
-# the panel showing a distance, a gate and a summary that were each from a
-# different moment. A saved definition's controls are locked while it is
-# shown, so the only way to change one is to say so.
+# The allelic distance decides what the panel shows. At one that has a saved
+# definition it shows that definition, exactly as if it had been picked: the
+# picker names it and its gate and missing-value policy are locked until the
+# user asks to change them. At any other it is a new definition. So a distance
+# is never defined twice, and the distance itself always stays editable.
+#
+# The state is held here, not read back from the controls. They report what
+# this module wrote to them as if it had been typed, and taking those reports
+# for the truth once made the panel overwrite what was being typed.
 clusters_server <- function(
   input,
   output,
@@ -294,37 +341,58 @@ clusters_server <- function(
 ) {
   ns <- session$ns
 
-  # One debounced reactive for all three, so the picker - which sets all three
-  # at once - costs one run rather than three. 500ms because two of them are
-  # number inputs, whose steppers the input shield deliberately does not block
-  # (app/js/busy-shield.js): holding an arrow down must not queue a clustering
-  # run per frame.
-  settings <- shiny$debounce(
-    shiny$reactive({
-      thr <- suppressWarnings(as.integer(input$cluster_threshold))
-      value <- suppressWarnings(as.numeric(input$cluster_gate))
-      shiny$req(
-        length(thr) == 1L,
-        !is.na(thr),
-        thr >= 0L,
-        length(value) == 1L,
-        !is.na(value),
-        input$cluster_na %in% CLUSTER_NA_POLICIES
-      )
-      # The gate is clamped rather than rejected: a 9 typed on the way to 90 is
-      # a transient, not a choice to cluster everything.
-      list(
-        threshold = thr,
-        gate = min(max(value, 0), 100),
-        policy = input$cluster_na
-      )
-    }),
-    500
-  )
+  # What the three controls say, once they are all valid.
+  controls <- shiny$reactive({
+    thr <- suppressWarnings(as.integer(input$cluster_threshold))
+    value <- suppressWarnings(as.numeric(input$cluster_gate))
+    shiny$req(
+      length(thr) == 1L,
+      !is.na(thr),
+      thr >= 0L,
+      length(value) == 1L,
+      !is.na(value),
+      input$cluster_na %in% CLUSTER_NA_POLICIES
+    )
+    # The gate is clamped rather than rejected: a 9 typed on the way to 90 is
+    # a transient, not a choice to cluster everything.
+    list(
+      threshold = thr,
+      gate = min(max(value, 0), 100),
+      policy = input$cluster_na
+    )
+  })
+  # 500ms because two of them are number inputs, whose steppers the input
+  # shield deliberately does not block (app/js/busy-shield.js): holding an
+  # arrow down must not queue a clustering run per frame.
+  typed <- shiny$debounce(controls, 500)
 
-  threshold <- shiny$reactive(settings()$threshold)
+  # The distance shown.
+  at <- shiny$reactiveVal(NULL)
+  # Gate and policy of the saved definition being changed, NULL while it is
+  # only shown.
+  editing <- shiny$reactiveVal(NULL)
+  # Gate and policy of the new definition. Kept while the distance passes over
+  # a saved one, so that stepping from 17 over 18 to 19 does not lose them.
+  # NULL when there is none yet: it then starts from what the controls hold.
+  draft <- shiny$reactiveVal(NULL)
+
+  threshold <- shiny$reactive(shiny$req(at()))
+
+  settings <- shiny$reactive({
+    row <- run()
+    own <- if (!nrow(row)) {
+      shiny$req(draft())
+    } else {
+      editing() %||% stored_settings(row)
+    }
+    list(threshold = threshold(), gate = own$gate, policy = own$policy)
+  })
   gate <- shiny$reactive(settings()$gate)
   na_policy <- shiny$reactive(settings()$policy)
+
+  stored_settings <- function(row) {
+    list(gate = row$min_completeness[[1]], policy = row$na_policy[[1]])
+  }
 
   # The gate needs per-isolate completeness, which is the heaviest read this
   # interface does and which `overview()` has already done.
@@ -342,10 +410,11 @@ clusters_server <- function(
   })
 
   # The definition stored at the distance the controls are on, if any.
-  run <- shiny$reactive({
+  definition_at <- function(thr) {
     runs <- definitions()
-    runs[runs$threshold == threshold(), , drop = FALSE]
-  })
+    runs[runs$threshold == thr, , drop = FALSE]
+  }
+  run <- shiny$reactive(definition_at(threshold()))
 
   stored <- shiny$reactive({
     shiny$req(db_path())
@@ -482,144 +551,118 @@ clusters_server <- function(
     )
   })
 
-  # The scheme's own complex-type distance, offered once per database. Opening
-  # another database always re-offers it: carrying one scheme's distance over
-  # into the next would read as a considered choice when nothing chose it.
-  # A scheme we have no distance for falls back to scheme_cluster_distance()'s
-  # own default, which is also what the control starts on.
+  # The first distance from the scheme's own upwards that has no definition:
+  # where a new one starts.
+  free_distance <- function() {
+    thr <- as.integer(default_distance())
+    while (thr %in% definitions()$threshold) {
+      thr <- thr + 1L
+    }
+    thr
+  }
+
+  fill_settings <- function(own) {
+    shiny$updateNumericInput(session, "cluster_gate", value = own$gate)
+    shiny$updateSelectInput(session, "cluster_na", selected = own$policy)
+  }
+
+  # Goes to a distance by the panel's own doing. The state changes at once; the
+  # controls follow.
+  go_to <- function(thr) {
+    row <- definition_at(thr)
+    fresh <- list(gate = CLUSTER_MIN_COMPLETENESS, policy = CLUSTER_NA_POLICY)
+    at(as.integer(thr))
+    editing(NULL)
+    draft(if (!nrow(row)) fresh)
+    shiny$updateNumericInput(session, "cluster_threshold", value = thr)
+    fill_settings(if (nrow(row)) stored_settings(row) else fresh)
+  }
+
+  # A database opens on its default definition: the reason to come here is
+  # nearly always to see what it already clusters at. Without one it opens on
+  # the scheme's own distance, never on the last database's.
   #
   # Also on ui_mounted(): these panels are put in the page with nav_insert when
-  # a database opens, and the client applies a "custom" message before the tab
-  # insertion, so an update sent on db_path() alone lands on an input that does
-  # not exist yet and is dropped - which is why a scheme publishing 12 still
-  # showed 10.
+  # a database opens, and an update sent to an input the page does not hold yet
+  # is dropped.
+  opening <- shiny$reactiveVal(TRUE)
   shiny$observeEvent(list(db_path(), ui_mounted()), {
-    shiny$updateNumericInput(
-      session,
-      "cluster_threshold",
-      value = scheme_cluster_distance(scheme())
-    )
-    # A definition belongs to the database it was saved in. Carrying the
-    # selection over would leave the picker on a threshold the new database
-    # has nothing saved at, and - worse - leave its three controls locked
-    # against an edit the user never made.
-    chosen(NULL)
-    locked(FALSE)
-    preselect(TRUE)
-  })
-
-  # --- The picker, and the one direction it is allowed to act in -----------
-  #
-  # The picker drives the three controls. The controls do not drive the
-  # picker. They used to: an observer re-selected the picker from the typed
-  # distance, the client echoed that selection back as `input$definition`, and
-  # the handler below wrote all three controls from the stored row - over
-  # whatever was being typed. Every keystroke therefore started a round trip
-  # that could overwrite it a debounce later, which is why the panel showed a
-  # distance of 20 beside a summary of 200, and a gate of 85 beside a summary
-  # of 90. Two things stop it, and both are needed.
-  #
-  # `shown` holds exactly what was last pushed to the widget. A selection that
-  # comes back unchanged is this module's own echo and is ignored, so no
-  # programmatic refill can ever write to the controls.
-  shown <- shiny$reactiveVal(NULL)
-
-  # Which saved definition the user picked, as a character threshold, or NULL
-  # for "New definition ...". Set only by a real pick and by a save or delete
-  # - never derived from the controls.
-  chosen <- shiny$reactiveVal(NULL)
-
-  # A saved definition is shown, not edited: its three controls are locked
-  # until the user says otherwise. An existing definition rarely needs
-  # changing, and leaving it typeable is how a stray keystroke in the gate
-  # turns into a confirmed redefinition that retires every label at this
-  # distance.
-  locked <- shiny$reactiveVal(FALSE)
-
-  fill_from <- function(row) {
-    shiny$updateNumericInput(session, "cluster_threshold", value = row$threshold[[1]])
-    shiny$updateNumericInput(
-      session,
-      "cluster_gate",
-      value = row$min_completeness[[1]]
-    )
-    shiny$updateSelectInput(session, "cluster_na", selected = row$na_policy[[1]])
-  }
-
-  # Shows a saved definition: the picker's three controls take its values and
-  # lock, which is what a pick of it means.
-  select_definition <- function(thr) {
-    row <- definitions()
-    row <- row[as.character(row$threshold) == thr, , drop = FALSE]
-    if (!nrow(row)) {
-      return(invisible(NULL))
-    }
-    chosen(thr)
-    locked(TRUE)
-    fill_from(row)
-    invisible(NULL)
-  }
-
-  # Which definition the panel opens on. A database that has one opens on its
-  # default rather than on "New definition ...": the reason to come here is
-  # nearly always to see what the database already clusters at, and offering
-  # an empty form first asks the user to find that out for themselves.
-  #
-  # One shot, armed per database (see where the selection is dropped above),
-  # so this only ever decides the *first* state - a deliberate pick of "New
-  # definition ..." afterwards stands, which it could not if the default were
-  # simply what an empty selection resolved to.
-  #
-  # Waits for ui_mounted() because it ends in fill_from(): these panels are
-  # inserted with nav_insert after this module's first flush, and an update
-  # addressed to a control the page does not hold yet is dropped in silence.
-  preselect <- shiny$reactiveVal(TRUE)
-  shiny$observe({
-    shiny$req(preselect(), ui_mounted() > 0)
     thr <- default_definition()
-    shiny$req(!is.na(thr))
-    preselect(FALSE)
-    select_definition(as.character(thr))
-  })
+    opening(TRUE)
+    go_to(if (is.na(thr)) default_distance() else thr)
+  }, priority = 20)
 
-  shiny$observe({
-    runs <- definitions()
-    # The opening selection is still to be made (see `preselect`): a fill now
-    # would show "New definition ..." first, and the client's report of it
-    # would come back looking like a pick.
-    if (preselect() && nrow(runs)) {
+  # A control put in the page reports the number it was built with before it
+  # has taken the one sent to it. Until it shows another, that number is
+  # nobody's choice.
+  built_with <- scheme_cluster_distance(NULL)
+  shiny$observeEvent(input$cluster_threshold, {
+    if (!isTRUE(input$cluster_threshold == built_with)) {
+      opening(FALSE)
+    }
+  }, priority = 15)
+
+  # Before anything is drawn (`priority`), so that no output sees a distance
+  # with the gate and policy of another.
+  shiny$observeEvent(typed(), {
+    now <- typed()
+    if (opening() && now$threshold == built_with && !identical(at(), now$threshold)) {
       return()
     }
+    from_saved <- FALSE
+    if (!identical(at(), now$threshold)) {
+      from_saved <- !is.null(at()) && nrow(definition_at(at())) > 0L
+      at(now$threshold)
+      editing(NULL)
+    }
+    own <- now[c("gate", "policy")]
+    row <- definition_at(now$threshold)
+    if (nrow(row)) {
+      if (!is.null(editing())) {
+        editing(own)
+      } else if (!isTRUE(all.equal(own, stored_settings(row)))) {
+        fill_settings(stored_settings(row))
+      }
+    } else if (from_saved && !is.null(draft())) {
+      fill_settings(draft())
+    } else {
+      draft(own)
+    }
+  }, priority = 10)
+
+  # --- The picker ----------------------------------------------------------
+  #
+  # It follows the distance, and the client reports every selection sent to it
+  # as if the user had made it. `shown` is what was last sent: a report of that
+  # is an echo. `late` is a selection that was replaced before its echo came
+  # back, whose echo must not count as a pick either.
+  shown <- shiny$reactiveVal(NULL)
+  late <- shiny$reactiveVal(NULL)
+
+  shiny$observe({
+    shiny$req(ui_mounted() > 0)
+    runs <- definitions()
     want <- list(
-      # The mount generation is part of what was sent, not just of when. An
-      # update addressed to an input the page does not hold yet is dropped
-      # without a word, and these panels are inserted with nav_insert after
-      # this module's first flush - so the fill that carries the saved
-      # definitions went nowhere, the picker kept the empty choice list it
-      # was built with ("No options found"), and the guard below, seeing the
-      # same `want` it had already sent, never tried again. The summary card
-      # beside it read the same definitions straight from the database and
-      # showed them, which is how the two came to disagree on screen. Any
-      # later change - a save, a delete - sent a different `want` and the
-      # picker filled in, which is why pressing Update appeared to fix it.
+      # The mount generation is part of what was sent: a picker put in the page
+      # again has to be filled again.
       mounted = ui_mounted(),
       choices = setNames(
         c("__new__", as.character(runs$threshold)),
         c("New definition ...", definition_labels(runs, default_definition()))
       ),
-      selected = chosen() %||% "__new__"
+      selected = if (nrow(run())) as.character(threshold()) else "__new__"
     )
-    # Refilled only when something about it actually changed: resetting a
-    # virtual-select's choices makes the client re-report its value, and a
-    # refill on every recomputation is what made the echo constant.
-    if (identical(want, shiny$isolate(shown()))) {
+    was <- shiny$isolate(shown())
+    if (identical(want, was)) {
       return()
     }
+    late(if (!identical(shiny$isolate(input$definition), was$selected)) was$selected)
     shown(want)
+    # The choices only when they changed: sent again they make it flash.
     updateVirtualSelect(
       "definition",
       session = session,
-      choices = want$choices,
+      choices = if (!identical(want[1:2], was[1:2])) want$choices,
       selected = want$selected
     )
   })
@@ -627,71 +670,51 @@ clusters_server <- function(
   shiny$observeEvent(input$definition, {
     picked <- input$definition
     shiny$req(nzchar(picked))
-    if (identical(picked, shiny$isolate(shown())$selected)) {
+    echo <- picked %in% c(shown()$selected, late())
+    late(NULL)
+    if (echo) {
       return()
     }
-    # The widget already shows the pick, so it counts as sent: filling it again
-    # with the same selection only makes it flash and report once more.
+    # The widget already shows the pick, so it counts as sent.
     sent <- shown()
     if (!is.null(sent)) {
       sent$selected <- picked
       shown(sent)
     }
-    # A pick by hand settles what the panel shows, so the opening selection
-    # above has nothing left to decide - including on a database that had no
-    # definition to open on when it was mounted.
-    preselect(FALSE)
-    if (identical(picked, "__new__")) {
-      chosen(NULL)
-      locked(FALSE)
-      shiny$updateNumericInput(
-        session,
-        "cluster_threshold",
-        value = scheme_cluster_distance(scheme())
-      )
-      shiny$updateNumericInput(
-        session,
-        "cluster_gate",
-        value = CLUSTER_MIN_COMPLETENESS
-      )
-      shiny$updateSelectInput(session, "cluster_na", selected = CLUSTER_NA_POLICY)
-      return()
-    }
-    select_definition(picked)
+    go_to(if (identical(picked, "__new__")) free_distance() else as.integer(picked))
   })
 
-  # Unlocks the three controls on the definition that is shown, so a gate or a
-  # policy can still be changed - deliberately, and never by accident.
-  shiny$observeEvent(input$edit_definition, locked(FALSE))
+  # Unlocks the gate and the policy of the definition shown, so they can still
+  # be changed - deliberately, and never by accident.
+  shiny$observeEvent(input$edit_definition, {
+    shiny$req(nrow(run()) > 0L)
+    editing(stored_settings(run()))
+  })
 
-  # Puts the stored values back and locks again. The pair is what makes
-  # unlocking safe to offer: there is always a way back that writes nothing.
+  # The way back, which writes nothing.
   shiny$observeEvent(input$cancel_edit, {
-    row <- definitions()
-    row <- row[as.character(row$threshold) == (chosen() %||% ""), , drop = FALSE]
-    shiny$req(nrow(row))
-    locked(TRUE)
-    fill_from(row)
+    shiny$req(nrow(run()) > 0L)
+    editing(NULL)
+    fill_settings(stored_settings(run()))
   })
+
+  locked <- shiny$reactive(nrow(run()) > 0L && is.null(editing()))
 
   # On ui_mounted() as well, like every other message this panel addresses to
-  # a control: a shinyjs toggle sent before nav_insert lands on nothing, and
-  # a disabled control that never got its message is indistinguishable from
-  # one nobody disabled.
+  # a control: a shinyjs toggle sent before nav_insert lands on nothing.
   shiny$observe({
     ui_mounted()
-    lock <- locked()
-    for (id in c("cluster_threshold", "cluster_gate", "cluster_na")) {
-      toggleState(id, condition = !lock)
+    for (id in c("cluster_gate", "cluster_na")) {
+      toggleState(id, condition = !locked())
     }
   })
 
   output$definition_edit <- shiny$renderUI({
     render_info("output$definition_edit")
+    if (!nrow(run())) {
+      return(NULL)
+    }
     if (!locked()) {
-      if (is.null(chosen())) {
-        return(NULL)
-      }
       return(shiny$actionLink(
         ns("cancel_edit"),
         "Discard changes",
@@ -732,11 +755,11 @@ clusters_server <- function(
     # cluster count, and a definition should not be named on figures nobody
     # has seen. Always enabled where the panel computes as you type.
     #
-    # Nor while a saved definition is only being shown: running it again would
-    # change nothing - unless its isolates did, which is what Update is for.
+    # Nor while the settings are the saved ones: running them again would
+    # change nothing - unless the isolates did, which is what Update is for.
     toggleState(
       "save_clusters",
-      condition = !awaiting() && (!locked() || stale())
+      condition = !awaiting() && (!saved() || stale())
     )
   })
 
@@ -814,13 +837,13 @@ clusters_server <- function(
     }
 
     # A distance being typed is not yet a definition, so it cannot be pinned.
-    if (is.null(chosen())) {
+    if (!nrow(run())) {
       return(shiny$span(
         class = "cluster-link text-muted",
         sprintf("Default: %s", cluster_column(default_definition()))
       ))
     }
-    if (identical(as.integer(chosen()), default_definition())) {
+    if (identical(threshold(), default_definition())) {
       return(shiny$span(class = "cluster-link text-muted", "Current default"))
     }
     shiny$actionLink(
@@ -837,10 +860,8 @@ clusters_server <- function(
   }
 
   shiny$observeEvent(input$set_local_distance, {
-    # The definition picked, not the distance in the control: once unlocked,
-    # that may already read something nothing is saved at.
-    thr <- as.integer(chosen())
-    shiny$req(db_path(), thr >= 1L)
+    thr <- threshold()
+    shiny$req(db_path(), thr >= 1L, nrow(run()) > 0L)
     ok <- guard_db(
       "Setting the database's cluster distance",
       set_local_cluster_distance(db_path(), thr)
@@ -898,6 +919,10 @@ clusters_server <- function(
     ))
   }
 
+  # False while a control was changed and the panel has not followed yet: a
+  # dialog opened then would ask about one distance and act on the next.
+  settled <- function() identical(controls(), typed())
+
   shiny$observeEvent(input$confirm_action, {
     what <- pending()
     shiny$removeModal()
@@ -907,7 +932,7 @@ clusters_server <- function(
   })
 
   shiny$observeEvent(input$save_clusters, {
-    shiny$req(db_path())
+    shiny$req(db_path(), settled())
     if (length(scope()$eligible) < 2L) {
       show_toast(
         type = "warning",
@@ -921,29 +946,19 @@ clusters_server <- function(
     }
     change <- redefines()
     if (!is.null(change)) {
+      effect <- live()$changes
       return(ask(
         "save",
         "Redefine this definition",
-        shiny$tagList(
-          shiny$p(sprintf(
-            paste(
-              "Saving changes %s. That is a different cluster definition, not",
-              "new data, so the %d label(s) saved at %s cannot carry over."
-            ),
-            change,
-            nrow(stored()),
-            cluster_column(threshold())
-          )),
-          shiny$p(paste(
-            "They are retired and kept, so a label quoted in an older report",
-            "still resolves, and the new clusters are numbered on from the",
-            "highest label ever issued here - no number is ever reused for a",
-            "different cluster. Cancel to keep comparing: the figures follow",
-            "the controls whether or not anything is saved."
-          ))
+        redefine_text(
+          change,
+          effect,
+          live()$clusters,
+          # Then not all of the difference comes from the settings.
+          isTRUE(cluster_stale(db_path(), threshold(), overview(), keys()))
         ),
         "Redefine and save",
-        "btn-danger"
+        if (length(effect$retired)) "btn-danger" else "btn-primary"
       ))
     }
     if (nrow(run())) {
@@ -994,7 +1009,7 @@ clusters_server <- function(
   })
 
   shiny$observeEvent(input$delete_clusters, {
-    shiny$req(db_path(), nrow(run()))
+    shiny$req(db_path(), nrow(run()) > 0L, settled())
     ask(
       "delete",
       "Delete this definition",
@@ -1024,6 +1039,7 @@ clusters_server <- function(
 
   remove_definition <- function() {
     last <- nrow(definitions()) <= 1L
+    left <- settings()[c("gate", "policy")]
     gone <- guard_db(
       "Deleting the cluster definition",
       delete_clusters(db_path(), threshold())
@@ -1041,11 +1057,10 @@ clusters_server <- function(
       )
     }
     db_events$bump(db_rev, "clusters")
-    # Back to a blank definition: the one that was selected no longer exists,
-    # and leaving the picker pointing at it would show a locked panel
-    # describing nothing.
-    chosen(NULL)
-    locked(FALSE)
+    # The distance has no definition now, so it is a new one with the settings
+    # still in the controls.
+    draft(left)
+    editing(NULL)
     show_toast(
       type = "success",
       title = "Definition deleted",
@@ -1092,8 +1107,8 @@ clusters_server <- function(
     db_events$bump(db_rev, "clusters")
     # What was being edited is now what is stored, so the panel goes back to
     # showing it rather than offering to write it again.
-    chosen(as.character(ok$threshold))
-    locked(TRUE)
+    editing(NULL)
+    draft(NULL)
     show_toast(
       type = "success",
       title = "Definition saved",
@@ -1254,10 +1269,6 @@ clusters_server <- function(
         stat_tile("Unclustered", figure(seen$unclustered), "circle-minus"),
         stat_tile("Below gate", figure(seen$excluded), "circle-exclamation")
       )
-      # The warning that a save would retire labels is not repeated here. It
-      # is about the Save button, it lives beside the Save button, and said
-      # in both cards at once it read as two different problems.
-      #
       # Nothing else. Everything a closing sentence here could say - the
       # state, the settings, the variable name, the figures - is already on
       # the line above or in the tiles. The run caption, which says it all in
@@ -1301,30 +1312,6 @@ clusters_server <- function(
   shiny$observe({
     ui_mounted()
     toggleState("compute_clusters", condition = awaiting())
-  })
-
-  # Only beside the button, and only when the click is destructive: the summary
-  # card carries the ordinary state.
-  #
-  # Styled as a banner rather than a line of coloured text, and carrying the
-  # full sentence that used to be said twice: this is the one warning in the
-  # panel that precedes an irreversible write, and it should not be able to
-  # be mistaken for a caption on the buttons above it.
-  output$definition_state <- shiny$renderUI({
-    render_info("output$definition_state")
-    shiny$req(redefines())
-    shiny$div(
-      class = "alert alert-warning p-2 small cluster-warning",
-      shiny$icon("triangle-exclamation"),
-      sprintf(
-        paste(
-          " Saving changes %s, which retires the %d label(s) stored at this",
-          "distance. Nothing is written until you do."
-        ),
-        redefines(),
-        nrow(stored())
-      )
-    )
   })
 
   # Inert while a run is still only a request: `rows()` has nothing to give

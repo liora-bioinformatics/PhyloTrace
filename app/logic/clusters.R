@@ -686,8 +686,10 @@ delete_clusters <- function(db_path, threshold) {
 #'   database mid-import simply shows no anchors rather than stalling a redraw.
 #' @return List of `threshold`, `min_completeness`, `na_policy`, `clustered`,
 #'   `excluded`, `unclustered`, `clusters`, `largest`, `table` (a frame of
-#'   `anchor` and `isolates`, largest cluster first) and `redefines` - the
-#'   sentence a save would log, or NULL when a save would simply update.
+#'   `anchor` and `isolates`, largest cluster first), `redefines` - the
+#'   sentence a save would log, or NULL when a save would simply update - and
+#'   `changes`, what that redefinition does to the stored labels: `kept` and
+#'   `retired` (labels) and `new` (how many are issued). NULL likewise.
 #' @export
 cluster_preview <- function(
   db_path,
@@ -713,6 +715,10 @@ cluster_preview <- function(
 
   runs <- cluster_runs(db_path)
   was <- runs[runs$threshold == thr, , drop = FALSE]
+  redefines <- .definition_change(was, list(
+    min_completeness = gate,
+    na_policy = policy
+  ))
   list(
     threshold = thr,
     min_completeness = gate,
@@ -730,10 +736,26 @@ cluster_preview <- function(
       members = vapply(members, .member_text, character(1)),
       stringsAsFactors = FALSE
     ),
-    redefines = .definition_change(was, list(
-      min_completeness = gate,
-      na_policy = policy
-    ))
+    redefines = redefines,
+    changes = if (!is.null(redefines)) {
+      .label_changes(.stored_members(db_path, thr), members)
+    }
+  )
+}
+
+# What new settings do to the stored labels. A label stays only on a cluster of
+# exactly the isolates it had: there it still means what a report citing it
+# meant. Any other cluster gets a new one, because under other settings it is
+# not the old cluster grown or shrunk but the answer to another question.
+#
+# `stored` is label -> `.member_text()`, `members` as `cluster_components()`.
+.label_changes <- function(stored, members) {
+  now <- vapply(members, .member_text, character(1))
+  kept <- names(stored)[stored %in% now]
+  list(
+    kept = kept,
+    retired = setdiff(names(stored), kept),
+    new = length(members) - length(kept)
   )
 }
 
@@ -815,9 +837,9 @@ cluster_preview <- function(
 
       # A different gate or missing-value policy is a different question, not
       # new data: the partition it produces is not an evolution of the stored
-      # one, so inheriting labels across it would quietly make PT-0001 mean
-      # something else in a report that already cites it. Read the definition
-      # inside the transaction for the same reason the labels are.
+      # one, so only a cluster of exactly the same isolates keeps its label
+      # (see `.label_changes()`). Read the definition inside the transaction
+      # for the same reason the labels are.
       was <- .clean_runs(dbGetQuery(
         con,
         "SELECT * FROM phylotrace_cluster_runs WHERE threshold = ?",
@@ -825,20 +847,34 @@ cluster_preview <- function(
       ))
       change <- .definition_change(was, run)
       if (!is.null(change)) {
-        previous <- character(0)
+        effect <- .label_changes(
+          vapply(split(names(previous), unname(previous)), .member_text, character(1)),
+          members
+        )
+        previous <- previous[previous %in% effect$kept]
+        # Still in the way of a new serial when the cluster table lost it.
+        lost <- setdiff(effect$retired, names(serials))
+        serials <- c(serials, setNames(.serial_of(lost), lost))
       }
 
       # Serials carry over even then, so a retired label is never handed to a
       # second, different cluster.
       named <- assign_cluster_labels(members, anchors, previous, serials)
       if (!is.null(change)) {
-        named$retired <- unique(unname(setNames(stored$label, NULL)))
-        named$retired <- named$retired[!is.na(named$retired)]
+        named$retired <- effect$retired
         # One line, not one per label: the labels did not each do something,
         # the assignment was replaced.
-        named$events <- .events_frame(list(
-          c("redefined", cluster_column(thr), change)
-        ))
+        named$events <- .events_frame(list(c(
+          "redefined",
+          cluster_column(thr),
+          sprintf(
+            "%s, %d kept, %d retired, %d new",
+            change,
+            length(effect$kept),
+            length(effect$retired),
+            effect$new
+          )
+        )))
       } else if (!nrow(was)) {
         # The definition's own birth, ahead of the labels it issued. Without
         # it the history opened on a list of PT- numbers with nothing saying

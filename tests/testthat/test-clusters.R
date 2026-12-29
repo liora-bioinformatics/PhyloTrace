@@ -318,7 +318,7 @@ test_that("a saved run records its provenance and the caption states it", {
 
   # A retired label has no member rows left, so it reads NA rather than "":
   # nobody is recorded in it, which is not the same as it having had nobody.
-  save_clusters(db, 5, min_completeness = 0, na_policy = "category")
+  save_clusters(db, 5, min_completeness = 0)
   kept <- cluster_table(db, 5, include_retired = TRUE)
   expect_true(any(is.na(kept$members[!is.na(kept$retired)])))
 })
@@ -526,32 +526,46 @@ test_that("staleness is judged against the gate the run was saved under", {
   expect_false(cluster_stale(db, 5))
 })
 
-test_that("changing the policy redefines rather than evolving the labels", {
+test_that("new settings keep a label only on exactly the same isolates", {
   db <- fixture_db()
   save_clusters(db, 5)
-  first <- cluster_table(db, 5)$label
-  expect_identical(first, "PT-0001")
+  born <- cluster_table(db, 5)
+  expect_identical(born$label, "PT-0001")
+  expect_null(cluster_preview(db, 5)$changes)
 
-  # Same threshold, different definition. The old label must not carry over,
-  # must not be reused, and must leave one line in the history - not a split
-  # or a merge, which would claim the data moved.
+  # Another policy, the same three isolates: the label means what it meant.
+  expect_identical(
+    cluster_preview(db, 5, na_policy = "category")$changes,
+    list(kept = "PT-0001", retired = character(0), new = 0L)
+  )
   save_clusters(db, 5, na_policy = "category")
+  expect_identical(cluster_table(db, 5)$label, "PT-0001")
+  expect_identical(cluster_table(db, 5)$created, born$created)
   log <- cluster_history(db, 5)
   redefined <- log[log$event == "redefined", , drop = FALSE]
-
   expect_equal(nrow(redefined), 1L)
   expect_identical(redefined$label, cluster_column(5))
-  expect_true(grepl("missing ignore_na to category", redefined$detail))
-  expect_false(any(log$event %in% c("split", "merged")))
+  expect_identical(
+    redefined$detail,
+    "missing ignore_na to category, 1 kept, 0 retired, 0 new"
+  )
 
-  live <- cluster_table(db, 5)
-  expect_false(any(live$label %in% first))
-  serial <- function(x) as.integer(sub("^PT-", "", x))
-  expect_true(all(serial(live$label) > max(serial(first))))
+  # A lower gate lets D and E in. That is not the old cluster grown, so the old
+  # label must not carry over, must not be reused, and must leave one line in
+  # the history - not a merge or a split, which would claim the data moved.
+  expect_identical(
+    cluster_preview(db, 5, 80)$changes,
+    list(kept = character(0), retired = "PT-0001", new = 1L)
+  )
+  save_clusters(db, 5, min_completeness = 80)
+  expect_identical(cluster_table(db, 5)$label, "PT-0002")
+  log <- cluster_history(db, 5)
+  expect_equal(sum(log$event == "redefined"), 2L)
+  expect_false(any(log$event %in% c("split", "merged", "grown")))
+  expect_true(grepl("0 kept, 1 retired, 1 new", log$detail[[1]], fixed = TRUE))
 
   # Retired, not deleted: a report citing PT-0001 still resolves.
   all_labels <- cluster_table(db, 5, include_retired = TRUE)
-  expect_true("PT-0001" %in% all_labels$label)
   expect_false(is.na(all_labels$retired[all_labels$label == "PT-0001"]))
 })
 

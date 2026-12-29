@@ -227,6 +227,12 @@ says which one the app opens on, not which one is right.
   HC5/HC10/HC50 and a SNP address's levels, and it is what lets one saved
   definition be exactly one variable. Holding one distance at two gates at
   once would give an isolate two different names at the same level.
+- **The distance decides what the panel shows.** At a distance that has a
+  definition, typed or picked, the panel shows that definition with its gate
+  and missing-value policy locked behind **Change settings**. At any other
+  distance it is a new definition, and **New definition ...** starts at the
+  first one that is free. So a saved definition is never redefined by
+  accident.
 - **Deleting a definition** removes the run and the memberships, so the
   variable leaves Browse Entries and the plots and the entry leaves the
   picker. It does *not* erase the labels: they are retired and kept, so a
@@ -418,17 +424,19 @@ gate and the
 missing-value policy together *are* the cluster definition, changing any of
 them is a redefinition, not an evolution:
 
-- Labels are not inherited across it. `PT-0001` under `ignore_na` and
-  `PT-0001` under `category` would be two different clusters wearing one name,
-  and a report citing the first has no way to know.
-- Serials are never reused. The old labels are retired and kept — a label in
+- A label is kept only by a cluster of exactly the same isolates. There it
+  still means what a report citing it meant. Any other cluster gets a new
+  label, even when it differs by one isolate: `PT-0001` would otherwise name
+  two different clusters, and a report citing the first has no way to know.
+- Serials are never reused. Labels without a cluster are retired and kept — a label in
   last month's report still resolves — and the new clusters are numbered on
   from the highest ever issued at that distance.
 - It is logged as **one** `redefined` row naming what changed
-  (`gate 90% to 80%`), not as a storm of splits and merges, because nothing
+  (`gate 90% to 80%, 45 kept, 4 retired, 5 new`), not as a storm of splits and merges, because nothing
   split and nothing merged.
-- Because it retires labels that may already be cited, it is the one action in
-  the panel that asks before it proceeds.
+- The clusters are computed with the new settings before it can be saved, and
+  the dialog then says what changes: how many clusters keep their label, how
+  many get a new one and which labels are retired.
 
 Re-running the *same* definition over changed isolates is the ordinary case
 and behaves as before: labels inherit, and the history records what the data

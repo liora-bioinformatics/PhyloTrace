@@ -7662,18 +7662,6 @@ table.dataTable thead>tr>th.sorting {
     margin-bottom: 0.4rem;
 }
 
-// The warning that a save would retire labels now sits under the buttons it
-// is about. Above them it changed height as the distance was typed and walked
-// the pair down the card; below, nothing it does can move them.
-//
-// It keeps the card's own gap - the 0.9rem every control leaves under itself
-// - rather than the tighter one a caption takes, because it answers the pair
-// of buttons above it instead of belonging to them.
-.cluster-settings .cluster-warning {
-    margin-top: 0.9rem;
-    margin-bottom: 0;
-}
-
 // Before any definition exists the line is a sentence instead.
 .cluster-links .cluster-note {
     margin: 0;

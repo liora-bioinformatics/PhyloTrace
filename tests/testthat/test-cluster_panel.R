@@ -18,6 +18,7 @@ box::use(
   testthat[
     expect_equal,
     expect_error,
+    expect_length,
     expect_false,
     expect_identical,
     expect_null,
@@ -121,10 +122,9 @@ test_that("picking a saved definition writes all three controls", {
 })
 
 test_that("the module's own echo of a selection writes nothing", {
-  # The failure this guards: the picker is refilled whenever the saved
-  # definitions change, the client reports the selection back, and without
-  # the guard that report runs the pick handler and writes all three controls
-  # - over whatever the user was typing.
+  # The picker follows the distance and the client reports what it was sent.
+  # Taken for a pick, that report would write the controls - over whatever was
+  # being typed.
   db <- fixture()
   mounted <- reactiveVal(0L)
   testServer(panel(db, mounted), {
@@ -135,43 +135,104 @@ test_that("the module's own echo of a selection writes nothing", {
     )
     mounted(1L)
     settle(session)
-    session$setInputs(edit_definition = 1L, cluster_threshold = 7)
+    session$setInputs(definition = "5", cluster_threshold = 20)
+    settle(session)
+    session$setInputs(cluster_threshold = 21)
     settle(session)
     sent <- recorder(session)
 
-    # The default definition is what the picker was given; the client
-    # reporting it back is this module's own echo.
-    session$setInputs(definition = "5")
+    # Late: the panel has moved on from 20 before the client reported it.
+    session$setInputs(definition = "20")
+    session$setInputs(definition = "__new__")
     settle(session)
+    expect_length(sent(), 0L)
+    expect_true(grepl("cluster_t21", links(output$cluster_summary), fixed = TRUE))
 
-    expect_false("cluster_threshold" %in% names(sent()))
-    expect_false("cluster_gate" %in% names(sent()))
-    expect_identical(input$cluster_threshold, 7)
+    # A report that was never sent is the user's.
+    session$setInputs(definition = "20")
+    settle(session)
+    expect_identical(as.character(sent()[["cluster_threshold"]]$value), "20")
   })
 })
 
-test_that("typing a distance a definition is saved at does not move the picker", {
-  # The one-directional rule, and the exact keystroke that used to start the
-  # loop: 20 has a definition saved at it, so the picker jumped there and the
-  # handler wrote the gate and the policy back.
+test_that("typing a distance shows its definition, and typing on leaves it", {
   db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    session$setInputs(
+      cluster_threshold = 19,
+      cluster_gate = 40,
+      cluster_na = "category"
+    )
+    mounted(1L)
+    settle(session)
+    session$setInputs(definition = "5")
+    session$setInputs(definition = "__new__")
+    session$setInputs(cluster_threshold = 19, cluster_gate = 41)
+    settle(session)
+    expect_null(output$definition_edit)
+
+    # Exactly what a pick shows, whatever was set for the new definition.
+    sent <- recorder(session)
+    session$setInputs(cluster_threshold = 20)
+    settle(session)
+    expect_identical(sent()[["definition"]]$value, "20")
+    expect_identical(as.character(sent()[["cluster_gate"]]$value), "0")
+    expect_identical(sent()[["cluster_na"]]$value, "ignore_na")
+    expect_false("cluster_threshold" %in% names(sent()))
+    expect_true(grepl("edit_definition", links(output$definition_edit), fixed = TRUE))
+    summary <- links(output$cluster_summary)
+    expect_true(grepl("Saved", summary, fixed = TRUE))
+    expect_false(grepl("Modified", summary, fixed = TRUE))
+
+    # The client reports what it was sent, and the user steps on.
+    session$setInputs(definition = "20", cluster_gate = 0, cluster_na = "ignore_na")
+    settle(session)
+    session$setInputs(cluster_threshold = 21)
+    settle(session)
+    expect_identical(sent()[["definition"]]$value, "__new__")
+    expect_identical(as.character(sent()[["cluster_gate"]]$value), "41")
+    expect_identical(sent()[["cluster_na"]]$value, "category")
+    expect_null(output$definition_edit)
+    expect_true(grepl("gate 41%", links(output$cluster_summary), fixed = TRUE))
+  })
+})
+
+test_that("a new definition starts at a distance that has none", {
+  db <- fixture(thresholds = c(10L, 11L))
   testServer(panel(db), {
     session$setInputs(
-      cluster_threshold = 5,
+      cluster_threshold = 10,
       cluster_gate = 0,
-      cluster_na = "ignore_na",
-      definition = "__new__"
+      cluster_na = "ignore_na"
     )
     settle(session)
     sent <- recorder(session)
-
-    session$setInputs(cluster_threshold = 20)
+    session$setInputs(definition = "__new__")
     settle(session)
+    expect_identical(as.character(sent()[["cluster_threshold"]]$value), "12")
+    expect_identical(as.character(sent()[["cluster_gate"]]$value), "90")
+  })
+})
 
-    # No selection pushed, so nothing comes back, so nothing is overwritten.
-    expect_false("definition" %in% names(sent()))
-    expect_false("cluster_gate" %in% names(sent()))
-    expect_identical(input$cluster_threshold, 20)
+test_that("the number a control is built with is not taken for a choice", {
+  db <- fixture()
+  mounted <- reactiveVal(0L)
+  testServer(panel(db, mounted), {
+    mounted(1L)
+    session$setInputs(
+      cluster_threshold = 10,
+      cluster_gate = 90,
+      cluster_na = "ignore_na"
+    )
+    settle(session)
+    expect_true(grepl("cluster_t5", links(output$cluster_summary), fixed = TRUE))
+
+    session$setInputs(cluster_threshold = 5)
+    settle(session)
+    session$setInputs(cluster_threshold = 10)
+    settle(session)
+    expect_true(grepl("cluster_t10", links(output$cluster_summary), fixed = TRUE))
   })
 })
 
@@ -256,13 +317,9 @@ test_that("the picker is filled again once the panel is in the page", {
   })
 })
 
-test_that("opening another database drops the shown definition and unlocks", {
-  # A definition belongs to its database. Left in place, the picker would sit
-  # on a threshold the new database has saved nothing at, with three controls
-  # locked against an edit nobody made.
-  first <- fixture()
+test_that("opening another database shows its own default definition", {
+  path <- reactiveVal(fixture())
   second <- fixture(thresholds = 30L)
-  path <- reactiveVal(first)
   testServer(panel(path), {
     session$setInputs(
       cluster_threshold = 5,
@@ -271,12 +328,14 @@ test_that("opening another database drops the shown definition and unlocks", {
     )
     settle(session)
     session$setInputs(definition = "20")
+    session$setInputs(edit_definition = 1)
     settle(session)
-    expect_true(grepl("edit_definition", links(output$definition_edit), fixed = TRUE))
+    expect_true(grepl("cancel_edit", links(output$definition_edit), fixed = TRUE))
 
     path(second)
     settle(session)
-    expect_null(output$definition_edit)
+    expect_true(grepl("edit_definition", links(output$definition_edit), fixed = TRUE))
+    expect_true(grepl("cluster_t30", links(output$cluster_summary), fixed = TRUE))
   })
 })
 
@@ -452,7 +511,7 @@ test_that("the picker starts on nothing, so binding it is not a pick", {
 test_that("the label history follows the distance and exports it", {
   ui <- paste(as.character(database_clusters$ui("cg")), collapse = "")
   expect_true(
-    regexpr("cg-definition_state", ui, fixed = TRUE) <
+    regexpr("cg-save_clusters", ui, fixed = TRUE) <
       regexpr("cg-cg_history", ui, fixed = TRUE)
   )
   db <- fixture()
@@ -475,44 +534,43 @@ test_that("the label history follows the distance and exports it", {
   })
 })
 
-test_that("Make Default pins the definition picked, not the distance typed", {
+test_that("Make Default pins the definition shown", {
   db <- fixture()
   testServer(panel(db), {
     session$setInputs(
       cluster_threshold = 20,
       cluster_gate = 0,
-      cluster_na = "ignore_na",
-      definition = "20"
+      cluster_na = "ignore_na"
     )
-    settle(session)
-    session$setInputs(edit_definition = 1L, cluster_threshold = 7)
     settle(session)
     session$setInputs(set_local_distance = 1L)
     settle(session)
     expect_true(grepl("Current default", links(output$distance_source), fixed = TRUE))
+    # A distance without a definition cannot be the default.
+    session$setInputs(cluster_threshold = 7)
+    settle(session)
+    session$setInputs(set_local_distance = 2L)
+    settle(session)
+    expect_true(grepl("Default: cluster_t20", links(output$distance_source), fixed = TRUE))
   })
 })
 
-test_that("the retire warning is a banner, and is said in only one card", {
-  db <- fixture()
-  testServer(panel(db), {
-    session$setInputs(
-      cluster_threshold = 5,
-      # The saved definition is at gate 0, so this is a redefinition.
-      cluster_gate = 90,
-      cluster_na = "ignore_na",
-      definition = "5"
-    )
-    settle(session)
+test_that("only the redefine dialog says what happens to the labels", {
+  ui <- paste(as.character(database_clusters$ui("cg")), collapse = "")
+  expect_false(grepl("definition_state", ui, fixed = TRUE))
 
-    beside_button <- links(output$definition_state)
-    expect_true(grepl("alert-warning", beside_button, fixed = TRUE))
-    expect_true(grepl("Nothing is written until you do", beside_button, fixed = TRUE))
+  say <- function(...) paste(as.character(impl$redefine_text(...)), collapse = "")
+  same <- list(kept = c("PT-0001", "PT-0002"), retired = character(0), new = 0L)
+  text <- say("the gate from 90% to 89%", same, 2L, FALSE)
+  expect_true(grepl("Nothing changes", text, fixed = TRUE))
+  expect_false(grepl("retired", text, fixed = TRUE))
 
-    # The summary card used to carry the same sentence, which read as two
-    # different problems rather than one.
-    expect_false(grepl("retires", links(output$cluster_summary), fixed = TRUE))
-  })
+  some <- list(kept = "PT-0001", retired = "PT-0002", new = 2L)
+  text <- say("the missing-value policy", some, 3L, TRUE)
+  expect_true(grepl("1 of the 3 computed cluster(s)", text, fixed = TRUE))
+  expect_true(grepl("2 cluster(s) get a new label", text, fixed = TRUE))
+  expect_true(grepl("any more: PT-0002.", text, fixed = TRUE))
+  expect_true(grepl("Isolates were also added", text, fixed = TRUE))
 })
 
 test_that("the default line says which of the four states the panel is in", {
@@ -525,8 +583,10 @@ test_that("the default line says which of the four states the panel is in", {
     )
     settle(session)
 
-    # Definitions exist and none is picked: the line names the default rather
-    # than offering to pin a distance that is not a definition.
+    # A distance without a definition: the line names the default rather than
+    # offering to pin it.
+    session$setInputs(cluster_threshold = 7)
+    settle(session)
     line <- links(output$distance_source)
     expect_true(grepl("Default: cluster_t5", line, fixed = TRUE))
     expect_false(grepl("set_local_distance", line, fixed = TRUE))
@@ -570,24 +630,15 @@ test_that("a database with nothing saved is told where its distance comes from",
   })
 })
 
-test_that("the retire warning renders after the buttons, never above them", {
-  # Position is the point of the slot: above the pair it changed height as
-  # the distance was typed and walked both buttons down the card.
-  ui <- as.character(database_clusters$ui("cg"))
-  body <- paste(ui, collapse = "")
-  expect_true(grepl("cg-definition_state", body, fixed = TRUE))
-  expect_true(
-    regexpr("cg-save_clusters", body, fixed = TRUE) <
-      regexpr("cg-definition_state", body, fixed = TRUE)
-  )
-  # The default line is under the picker, above the distance.
+test_that("the default line is under the picker, above the distance", {
+  body <- paste(as.character(database_clusters$ui("cg")), collapse = "")
   expect_true(
     regexpr("cg-distance_source", body, fixed = TRUE) <
       regexpr("cg-cluster_threshold", body, fixed = TRUE)
   )
 })
 
-test_that("Update waits for Change settings, or for isolates that changed", {
+test_that("Update waits for changed settings, or for isolates that changed", {
   db <- fixture()
   mounted <- reactiveVal(0L)
   testServer(panel(db, mounted), {
@@ -610,7 +661,11 @@ test_that("Update waits for Change settings, or for isolates that changed", {
     settle(session)
     expect_false(enabled)
 
+    # Unlocked is not changed yet.
     session$setInputs(edit_definition = 1L)
+    settle(session)
+    expect_false(enabled)
+    session$setInputs(cluster_gate = 50)
     settle(session)
     expect_true(enabled)
     session$setInputs(cancel_edit = 1L)
