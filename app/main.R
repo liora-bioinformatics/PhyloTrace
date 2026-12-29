@@ -17,6 +17,7 @@ box::use(
     tagList,
     reactive,
     reactiveVal,
+    req,
     isolate,
     showNotification,
     removeNotification,
@@ -50,13 +51,16 @@ box::use(
     app_version_label,
     release_stage_badge
   ],
+  app / logic / cluster_watch[raise_cluster_alerts],
+  app / logic / clusters[cluster_column, cluster_setup_pending, stale_definitions],
   app / logic / database_functions[sync_metadata_table],
   app / logic / db_compat[check_db_loadable],
-  app / logic / db_events[bump_all, new_bus],
+  app / logic / db_events[bump, bump_all, new_bus],
   app / logic / db_guard[db_failed, guard_db, report_db_failure],
   app / logic / db_integrity[routine_check],
   app / logic / db_store[new_store],
-  app / logic / logging[log_event, start_session_log],
+  app / logic / dist_cache[new_dist_cache],
+  app / logic / logging[log_event, or_log, start_session_log],
   app / logic / own_page[from_own_page],
   # Both used in later(), where the linter does not look.
   # nolint next: box_unused_att_mod_obj_linter.
@@ -463,6 +467,15 @@ server <- function(id) {
     # answer rather than one per consumer.
     store <- new_store(db_path = db_path, db_rev = db_rev)
 
+    # Allelic distance matrices, shared by the Clusters panel and every Tree and
+    # MST tab, so the same isolates are compared once.
+    dist_cache <- new_dist_cache(db_rev)
+
+    # FALSE from the click on a database until its first page is drawn. Holds
+    # back the reads that would otherwise run ahead of it; they follow behind the
+    # same loading screen.
+    db_opened <- reactiveVal(FALSE)
+
     TYPING_vals <- typing$server(
       "typing",
       db_path = db_path,
@@ -489,7 +502,153 @@ server <- function(id) {
     # acknowledged, stacking multiple notifications.
     db_notification_ids <- character(0)
 
-    # Asks MLST Overview for its Scheme Setup tab, bumped by the Typing
+    # A database with no cluster definition in it, said once when it opens.
+    #
+    # The cluster distance is the one setting in PhyloTrace that decides what
+    # the app will call an outbreak, and until a definition is saved every
+    # cluster the app shows is provisional: the Clusters panel and the MST
+    # start at whatever the scheme publishes, or at 10 where it publishes
+    # nothing, and no label is issued. That is a reasonable place to start and
+    # a poor place to stay, and nothing on the screens a user actually opens
+    # says so - which is why this is a prompt and not a line in a tooltip.
+    #
+    # Only on opening a database, never after isolates are added: at that
+    # point there is already a reload prompt on the screen, and a second
+    # notification beside it would be two things to dismiss for one event. A
+    # database that has a definition says nothing at all, and neither does one
+    # with no typed isolate - a database created five seconds ago has nothing
+    # to define a cluster over, and sending its owner to the panel before they
+    # have typed anything is the noise this is meant not to be.
+    #
+    # Returns a function that shows the notice, or NULL when there is nothing to
+    # say: what it says is worked out behind the loading screen, and shown once
+    # that is gone.
+    prompt_for_clusters <- function(path) {
+      # Whatever the database open before this one had to say.
+      removeNotification("no-cluster-definition", session = session)
+      removeNotification("clusters-out-of-date", session = session)
+      if (!length(path) || is.na(path) || !file.exists(path)) {
+        return(NULL)
+      }
+      pending <- tryCatch(
+        cluster_setup_pending(path),
+        error = or_log("Checking for cluster definitions", FALSE)
+      )
+      if (!isTRUE(pending)) {
+        return(prompt_for_stale_clusters(path))
+      }
+      function() {
+        showNotification(
+          ui = tagList(
+            icon("circle-nodes"),
+            " ",
+            tags$strong("No cluster definition yet"),
+            tags$br(),
+            paste(
+              "Clusters in this database are provisional until one is saved:",
+              "the panels open at a default distance and no cluster carries a",
+              "label that can be quoted in a report."
+            ),
+            div(
+              class = "mt-1",
+              actionButton(
+                ns("open_clusters"),
+                label = "Set up clusters",
+                icon = icon("circle-nodes"),
+                class = "btn-sm btn-primary w-100"
+              )
+            )
+          ),
+          id = "no-cluster-definition",
+          duration = NULL,
+          closeButton = TRUE,
+          type = "message",
+          session = session
+        )
+      }
+    }
+
+    # Typing, a merge and a removal update the saved definitions themselves.
+    # What is left - a file changed elsewhere, a run that failed, a release
+    # that rates completeness differently - is asked about: labels should not
+    # move because a file was opened.
+    prompt_for_stale_clusters <- function(path) {
+      stale <- tryCatch(
+        stale_definitions(
+          path,
+          DATABASE_vals$cg_overview(),
+          DATABASE_vals$cg_keys()
+        ),
+        error = or_log("Checking the cluster definitions", integer(0))
+      )
+      if (!length(stale)) {
+        return(NULL)
+      }
+      function() {
+        showNotification(
+          ui = tagList(
+            icon("triangle-exclamation"),
+            " ",
+            tags$strong("Cluster labels are out of date"),
+            tags$br(),
+            sprintf(
+              paste(
+                "The isolates changed since %s last ran. Until updated, plots,",
+                "reports and Browse Entries show the old labels."
+              ),
+              paste(cluster_column(stale), collapse = ", ")
+            ),
+            div(
+              class = "mt-1",
+              actionButton(
+                ns("update_clusters"),
+                label = "Update all definitions",
+                icon = icon("rotate"),
+                class = "btn-sm btn-primary w-100"
+              )
+            )
+          ),
+          id = "clusters-out-of-date",
+          duration = NULL,
+          closeButton = TRUE,
+          type = "warning",
+          session = session
+        )
+      }
+    }
+
+    observeEvent(input$update_clusters, {
+      req(db_path())
+      changed <- raise_cluster_alerts(db_path())
+      bump(db_rev, "clusters")
+      if (!length(changed)) {
+        showNotification(
+          "Cluster definitions updated. No label changed.",
+          type = "message",
+          duration = 5,
+          session = session
+        )
+      }
+    })
+
+    # Any run saved since makes the notice old. It is back on the next opening
+    # if a definition is still behind.
+    observeEvent(
+      db_rev$clusters,
+      removeNotification("clusters-out-of-date", session = session),
+      ignoreInit = TRUE,
+      # Ahead of the redraw the same change sets off, which can take seconds.
+      priority = 10
+    )
+
+    # The button on the prompt a database with no cluster definition shows when
+    # it opens.
+    observeEvent(input$open_clusters, {
+      removeNotification("no-cluster-definition", session = session)
+      nav_select(id = "tabs", selected = "cgmlst_clusters")
+    })
+
+    # Asks Classical MLST for its Scheme Setup tab, bumped by the Typing
     # sidebar's "Set one up" link (no classical MLST scheme yet).
     show_scheme_setup <- reactiveVal(0L)
     observeEvent(
@@ -509,7 +668,9 @@ server <- function(id) {
       ui_mounted = ui_mounted,
       db_rev = db_rev,
       store = store,
-      typing_active = TYPING_vals$typing_active
+      typing_active = TYPING_vals$typing_active,
+      dist_cache = dist_cache,
+      opened = db_opened
     )
 
     # The database changed underneath the open session, so offer a reload —
@@ -616,7 +777,8 @@ server <- function(id) {
       launch_ctx = ANALYSIS_DASHBOARD_vals$request_add_plot,
       open_ctx = ANALYSIS_DASHBOARD_vals$request_open_plot,
       db_rev = db_rev,
-      store = store
+      store = store,
+      dist_cache = dist_cache
     )
 
     # A pick in the dashboard's navbar menu.
@@ -702,6 +864,7 @@ server <- function(id) {
     observeEvent(
       LANDING_PAGE_vals$loading_started(),
       {
+        db_opened(FALSE)
         db_load_card <<- landing_page$loading_card(LANDING_PAGE_vals$selected_db())
         db_load_waiter <<- Waiter$new(
           id = NULL,
@@ -925,17 +1088,53 @@ server <- function(id) {
           later_in_session(session, function() {
             nav_select(id = "tabs", selected = start_tab)
             ui_mounted(ui_mounted() + 1L)
+            # The overlay stays until the page under it is drawn. The page is
+            # asked: it is once the server has had nothing to do for half a
+            # second. Browse Entries can take longer to ask for its table, so
+            # without rows in it the wait is three seconds, which a database
+            # without isolates then takes. After a minute it ends regardless, so
+            # that nothing can leave the user behind the overlay.
+            runjs(sprintf(
+              paste0(
+                "(function(){var quiet=0,n=0,t=setInterval(function(){",
+                "var busy=$('html').hasClass('shiny-busy')||",
+                "$('.recalculating:visible').length>0;",
+                "var need=%s&&!$('#%s tbody td').length?30:5;",
+                "quiet=busy?0:quiet+1;",
+                "if(quiet>=need||++n>=600){clearInterval(t);",
+                "Shiny.setInputValue('%s',Date.now(),{priority:'event'});}",
+                "},100);})();"
+              ),
+              if (identical(start_tab, "browse_entries")) "true" else "false",
+              ns("database-browse_entries-metadata_table"),
+              ns("page_drawn")
+            ))
           })
-
-          # The overlay has already been visible for the duration of the work
-          # above, so hold it for one short extra buffer after the panels are
-          # ready - long enough that "Preparing workspace ..." is legible
-          # rather than swapped out the instant it appears. Hidden
-          # asynchronously via later() so this and the panel insertion above
-          # land in separate flushes and both are actually painted.
-          later_in_session(session, function() w$hide(), delay = 1)
         }))
       })
+    })
+
+    observeEvent(input$page_drawn, {
+      path <- db_path()
+      w <- db_load_waiter
+      req(w)
+      # Read before the overlay goes: on a large database this takes seconds in
+      # which the app could not answer.
+      w$update(html = loading_stage_html("Reading cgMLST profiles ..."))
+      # In a tick of its own, so that the line above is on screen first.
+      later_in_session(session, function() {
+        # After the flush in which the panels take up what is read here.
+        notice <- NULL
+        on.exit(later_in_session(session, function() {
+          w$hide()
+          if (!is.null(notice)) {
+            # Once the overlay has faded out.
+            later_in_session(session, notice, delay = 0.5)
+          }
+        }, delay = 0.1))
+        db_opened(TRUE)
+        notice <- prompt_for_clusters(path)
+      }, delay = 0.1)
     })
 
     # Increment data_reset so every subscribed module observer fires and

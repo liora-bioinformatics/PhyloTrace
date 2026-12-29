@@ -17,8 +17,9 @@ box::use(
   app / logic / analysis_data[parse_record, plot_isolates],
   app / logic / analysis_store,
   app / logic / app_meta[app_version_label],
+  app / logic / clusters[cluster_run_caption, cluster_runs, stale_definitions],
   app / logic / db_connect[connect],
-  app / logic / field_labels[field_labels_for],
+  app / logic / field_labels[CLUSTER_COL_PREFIX, field_labels_for],
   app / logic / logging[or_log],
   app / logic / note_markdown[note_html],
   app / logic / overview_common[tally],
@@ -312,6 +313,51 @@ elements <- function(plots, notes, images) {
   })))
 }
 
+# The stored cluster columns a figure maps, by field name. A label like
+# PT-0007 means nothing on its own page: the threshold, the scheme and the
+# gate it was issued under have to travel with it, and a report is exactly
+# where a reader has no app to look them up in.
+.mapped_cluster_fields <- function(layers) {
+  if (is.data.frame(layers)) {
+    layers <- lapply(
+      seq_len(nrow(layers)),
+      function(i) as.list(layers[i, , drop = FALSE])
+    )
+  }
+  fields <- unlist(lapply(layers, function(l) if (is.list(l)) .one(l$field)))
+  unique(fields[startsWith(fields %||% character(0), CLUSTER_COL_PREFIX)])
+}
+
+# One caption per stored threshold the figure maps, keyed by the variable's
+# own label so a figure mapping two thresholds explains both. `stale` is only
+# evaluated when a figure maps one: working it out takes seconds.
+.cluster_facts <- function(db_path, layers, stale) {
+  fields <- .mapped_cluster_fields(layers)
+  if (!length(fields)) {
+    return(list())
+  }
+  runs <- cluster_runs(db_path)
+  out <- list()
+  for (field in fields) {
+    thr <- suppressWarnings(as.integer(sub(
+      "^t", "", substring(field, nchar(CLUSTER_COL_PREFIX) + 1L)
+    )))
+    row <- runs[!is.na(thr) & runs$threshold == thr, , drop = FALSE]
+    if (nrow(row)) {
+      out[[unname(field_labels_for(field))]] <- paste0(
+        cluster_run_caption(row),
+        if (thr %in% stale) {
+          paste(
+            " Out of date: the isolates in the database have changed since",
+            "this run, so the labels may no longer be right."
+          )
+        }
+      )
+    }
+  }
+  out
+}
+
 # The settings that decide what a figure says, by the names the app gives them.
 .plot_settings <- function(plot) {
   snap <- .snapshot(plot)
@@ -367,7 +413,7 @@ elements <- function(plots, notes, images) {
   facts[lengths(facts) == 1L]
 }
 
-.plot_html <- function(ctx, id) {
+.plot_html <- function(ctx, id, stale) {
   plot <- analysis_store$get_plot(ctx$db_path, id)
   image <- if (!is.null(plot)) analysis_store$get_figure(ctx$db_path, id)
   if (is.null(image)) {
@@ -391,7 +437,10 @@ elements <- function(plots, notes, images) {
     if (image$preview) {
       remark_html("Low resolution: only a preview was stored with this plot.")
     },
-    facts_html(.plot_settings(plot))
+    facts_html(c(
+      .plot_settings(plot),
+      .cluster_facts(ctx$db_path, .engine(.snapshot(plot))$.layers, stale)
+    ))
   )
 }
 
@@ -571,12 +620,17 @@ analysis_report <- function(ctx, selected) {
   step <- function(section, section_title, title, run) {
     list(section = section, section_title = section_title, title = title, run = run)
   }
+  # Once for all figures, and not before the first that needs it.
+  delayedAssign("stale", tryCatch(
+    stale_definitions(ctx$db_path),
+    error = or_log("Checking the cluster definitions", integer(0))
+  ))
   steps <- c(
     list(step("summary", "Summary", "Summary", function() {
       .summary_html(ctx, nrow(plots), nrow(notes))
     })),
     lapply(seq_len(nrow(plots)), function(i) {
-      step("figures", "Figures", plots$name[i], function() .plot_html(ctx, plots$id[i]))
+      step("figures", "Figures", plots$name[i], function() .plot_html(ctx, plots$id[i], stale))
     }),
     lapply(seq_len(nrow(notes)), function(i) {
       step("notes", "Notes", notes$title[i], function() .note_part(notes[i, ]))

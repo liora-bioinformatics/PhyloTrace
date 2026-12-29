@@ -4,6 +4,7 @@ box::use(
   withr[local_tempdir],
 )
 box::use(
+  app / logic / clusters[cluster_runs, save_clusters, stale_definitions],
   app / logic / custom_fields[custom_col],
   app / logic / database_functions[read_metadata_table],
   app / view / database_browser,
@@ -666,4 +667,21 @@ test_that("removing every isolate empties the grid and its selection read-out", 
   })
 
   expect_equal(nrow(read_metadata_table(path)), 0L)
+})
+
+test_that("removing isolates brings the saved cluster definitions up to date", {
+  path <- file.path(local_tempdir(), "db.sqlite")
+  build_db(path, default_local(), metadata = meta_df(c("A", "B")))
+  save_clusters(path, 5)
+
+  testServer(database_browser$server, args = list(db_path = reactive(path)), {
+    session$flushReact()
+    session$setInputs(selection_mode = "on", metadata_table_rows_selected = 1)
+    session$setInputs(confirm_remove = 1)
+    session$flushReact()
+  })
+
+  expect_equal(nrow(read_metadata_table(path)), 1L)
+  expect_equal(nrow(cluster_runs(path)), 1L)
+  expect_identical(stale_definitions(path), integer(0))
 })

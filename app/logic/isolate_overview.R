@@ -2,7 +2,7 @@
 #
 # The isolates of a whole database: where each came from, the assembly it was
 # typed from, when and in which typing run, which analyses it went through, and
-# the record-keeping checks the "Isolate Overview" view is built from.
+# the record-keeping checks the "Isolate Provenance" view is built from.
 # Everything is derived on read from `metadata`, `genome_hashes`, the run-level
 # columns of `typing_provenance` that the cgMLST, MLST and AMR overviews leave
 # aside, and which isolates `mlst`, `classical_mlst` and `amr_results` hold.

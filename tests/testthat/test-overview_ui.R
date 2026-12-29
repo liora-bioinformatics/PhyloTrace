@@ -1,7 +1,14 @@
 box::use(
   jsonlite[toJSON],
   shiny[moduleServer, observe, reactive, testServer],
-  testthat[expect_false, expect_identical, expect_match, expect_true, test_that],
+  testthat[
+    expect_false,
+    expect_identical,
+    expect_match,
+    expect_setequal,
+    expect_true,
+    test_that,
+  ],
 )
 box::use(
   app / logic / overview_ui,
@@ -202,4 +209,42 @@ test_that("side_gate_ui is a hidden placeholder bound to the gate output", {
 
   expect_match(html, "id=\"mod-side_gate\"", fixed = TRUE)
   expect_match(html, "display: none;", fixed = TRUE)
+})
+
+test_that("a table card offers both export formats, and both are registered", {
+  header <- paste(
+    as.character(overview_ui$table_header("Clusters", "mod-export_clusters")),
+    collapse = ""
+  )
+  expect_true(grepl("mod-export_clusters\"", header, fixed = TRUE))
+  expect_true(grepl("mod-export_clusters_xlsx", header, fixed = TRUE))
+  # Labelled with the format alone: the pair sits in a card header, where
+  # "Export" twice over was the width the header did not have.
+  expect_false(grepl("Export CSV", header, fixed = TRUE))
+  expect_true(grepl(">XLSX<", gsub("[[:space:]]+", "", header)))
+  expect_true(grepl(">CSV<", gsub("[[:space:]]+", "", header)))
+
+  # Both halves come from one call, so a table can never end up offering a
+  # button the server never wired up - which is what the header promises.
+  out <- new.env(parent = emptyenv())
+  overview_ui$table_exports(
+    out,
+    "export_clusters",
+    function() "cgmlst_clusters_t20",
+    function() data.frame(label = "PT-0001", n = 3L)
+  )
+  expect_setequal(ls(out), c("export_clusters", "export_clusters_xlsx"))
+  expect_true(all(vapply(
+    ls(out),
+    function(id) inherits(get(id, envir = out), "shiny.render.function"),
+    logical(1)
+  )))
+})
+
+test_that("a workbook sheet is named within Excel's limits", {
+  # openxlsx refuses a sheet name over 31 characters or holding any of
+  # []:*?/\\, and an export's file stem is free to contain both.
+  name <- impl$.sheet_name("amr_ncbi:2024/isolate_screening_and_provenance")
+  expect_identical(nchar(name), 31L)
+  expect_false(grepl("[\\\\/?*\\[\\]:]", name))
 })

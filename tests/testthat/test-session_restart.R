@@ -18,6 +18,7 @@ fresh_state <- function() {
   state$tab <- NULL
   state$open_db <- NULL
   state$open_tab <- NULL
+  state$stopped <- FALSE
 }
 
 # A stand-in for later::later() that queues instead of scheduling; run_due()
@@ -76,6 +77,35 @@ test_that("a page that reconnects in time keeps the app running", {
   tick(rec, impl$RESTART_TIMEOUT_S + 1)
   expect_false(stopped)
   expect_identical(length(rec$calls()), 0L)
+})
+
+test_that("an app that has stopped does not stop the next one in the same R", {
+  # Stopped from the console while its page is open, or while the countdown of
+  # a closed one is running, and started again within the grace period.
+  for (page_first in c(FALSE, TRUE)) {
+    fresh_state()
+    stopped <- FALSE
+    app_stops <- NULL
+    rec <- recorder()
+    end <- function() {
+      session_restart$end_session(
+        stop = function() stopped <<- TRUE,
+        schedule = rec$schedule
+      )
+    }
+    session_restart$begin_session(on_app_stop = function(f) app_stops <<- f)
+    if (page_first) {
+      end()
+      tick(rec, 5)
+      app_stops()
+    } else {
+      app_stops()
+      end()
+    }
+    tick(rec, impl$RESTART_TIMEOUT_S + 1)
+    expect_false(stopped)
+    expect_identical(length(rec$calls()), 0L)
+  }
 })
 
 test_that("the launcher can lengthen the grace period, nonsense is ignored", {

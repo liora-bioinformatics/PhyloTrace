@@ -20,11 +20,13 @@ box::use(
   shiny,
   shinyWidgets[virtualSelectInput],
   shinyjs[disabled, runjs],
+  stats[setNames],
   utils[head],
 )
 box::use(
   app / logic / db_import[kept_copies],
   app / logic / functions[color_sequence, table_loading],
+  app / logic / profile_io[write_delim_table, write_xlsx_sheets],
 )
 
 #' Name the Copies of a Database That May Still Hold What Is Deleted
@@ -157,16 +159,26 @@ count_label <- function(n, noun = "isolate") {
 #' @param body_class Optional extra class of the card body.
 #' @param hint Optional character text shown on hovering a question mark next
 #'   to a character title.
+#' @param grow Whether the card stretches to share the column's height. FALSE
+#'   sizes it to its contents instead, for a card of fixed controls stacked
+#'   above one that has a list to show: stretching both gives the short card
+#'   an empty half and the long one a scrollbar.
 #'
-#' @return A fill item wrapping a full-screen-capable `bslib::card()`.
+#' @return A fill item wrapping a full-screen-capable `bslib::card()`, or a
+#'   plain card when `grow` is FALSE.
 #' @export
-fill_card <- function(header, ..., body_class = NULL, hint = NULL) {
-  as_fill_item(card(
-    fill = TRUE,
-    full_screen = TRUE,
+fill_card <- function(header, ..., body_class = NULL, hint = NULL, grow = TRUE) {
+  out <- card(
+    fill = grow,
+    full_screen = grow,
+    # A fill item has no margin of its own, so the column's flex gap alone
+    # spaces it. A plain card keeps bslib's bottom margin, which lands on top
+    # of that gap and spaces it visibly wider than its neighbours.
+    class = if (!grow) "mb-0",
     if (is.character(header)) card_header(header, hint_icon(header, hint)) else header,
     card_body(class = body_class, ...)
-  ))
+  )
+  if (grow) as_fill_item(out) else out
 }
 
 #' Main/Aside Overview Layout
@@ -204,15 +216,99 @@ table_header <- function(title, button_id, controls = NULL, hint = NULL) {
     shiny$div(
       class = "overview-header-end",
       if (!is.null(controls)) shiny$div(class = "overview-header-controls", controls),
-      shiny$downloadButton(
-        button_id,
-        "Export CSV",
-        icon = shiny$icon("file-csv"),
-        class = "btn-sm loci-export-btn"
-      ),
+      export_buttons(button_id),
       hint_icon(title, hint)
     )
   )
+}
+
+#' Export Suffix of the Workbook Download
+#'
+#' @description The id of the XLSX half of a pair of export buttons, derived
+#'   from the id of the CSV half so a caller names one id, not two.
+#'
+#' @param button_id Character id of the CSV download.
+#' @return Character id.
+#' @export
+xlsx_id <- function(button_id) paste0(button_id, "_xlsx")
+
+#' The Two Export Buttons of a Table
+#'
+#' @description A workbook and a plain text file, in that order: a reader
+#'   opening the table in Excel is the common case and a reader piping it into
+#'   something else the deliberate one.
+#'
+#'   Labelled with the format alone. The pair sits in a card header beside the
+#'   table it belongs to, so "Export" twice over said only that both buttons
+#'   were buttons, and the two words it cost were the width the header did not
+#'   have on a narrow window.
+#'
+#' @param button_id Character id of the CSV download, namespaced by the
+#'   caller. The workbook's id is [xlsx_id()] of it.
+#'
+#' @return A tag list of two download buttons.
+#' @export
+export_buttons <- function(button_id) {
+  shiny$tagList(
+    shiny$downloadButton(
+      xlsx_id(button_id),
+      "XLSX",
+      icon = shiny$icon("file-excel"),
+      class = "btn-sm loci-export-btn",
+      title = "Download this table as an Excel workbook"
+    ),
+    shiny$downloadButton(
+      button_id,
+      "CSV",
+      icon = shiny$icon("file-csv"),
+      class = "btn-sm loci-export-btn",
+      title = "Download this table as a comma-separated text file"
+    )
+  )
+}
+
+# Excel rejects these in a sheet name, and caps one at 31 characters.
+.sheet_name <- function(x) {
+  substr(gsub("[\\\\/?*\\[\\]:]", "-", x), 1L, 31L)
+}
+
+#' Register a Table's CSV and XLSX Downloads
+#'
+#' @description Both halves of an [export_buttons()] pair from one description
+#'   of the table, so the two can never come to disagree about what they are
+#'   exporting or what it is called.
+#'
+#'   Every cell goes out through `profile_io`'s writers: a PhyloTrace database
+#'   is exchanged between laboratories and its text is untrusted, so a value
+#'   that would be read back as a formula is neutralised there rather than at
+#'   each of the twelve call sites. (A workbook needs no such guard: openxlsx
+#'   writes a character column as text, which Excel will not evaluate.)
+#'
+#' @param output The module's `output`.
+#' @param button_id Character id of the CSV download, unnamespaced.
+#' @param stem Function returning the file name without its extension.
+#' @param data Function returning the data frame to write.
+#'
+#' @return Nothing, called for the handlers it registers.
+#' @export
+table_exports <- function(output, button_id, stem, data) {
+  output[[button_id]] <- shiny$downloadHandler(
+    filename = function() paste0(stem(), ".csv"),
+    content = function(file) {
+      rows <- data()
+      shiny$req(nrow(rows) > 0)
+      write_delim_table(rows, file, sep = ",")
+    }
+  )
+  output[[xlsx_id(button_id)]] <- shiny$downloadHandler(
+    filename = function() paste0(stem(), ".xlsx"),
+    content = function(file) {
+      rows <- data()
+      shiny$req(nrow(rows) > 0)
+      write_xlsx_sheets(setNames(list(rows), .sheet_name(stem())), file)
+    }
+  )
+  invisible(NULL)
 }
 
 #' Table Card
@@ -497,12 +593,18 @@ selected_row <- function(input, table_id, rows) {
 #' @export
 scheme_value_html <- function(values) {
   values <- as.character(values)
-  is_url <- !is.na(values) & grepl("^https?://[^[:space:]<>\"'`]+$", values)
+  # Trimmed before the test and used trimmed in the link: a value typed into
+  # the setup wizard, or brought in from another database, often carries a
+  # trailing space or newline, and that alone used to drop it to plain text
+  # with no way to tell why. Only the outside is trimmed - a value with an
+  # inner space is still not an address and stays escaped text.
+  trimmed <- trimws(values)
+  is_url <- !is.na(trimmed) & grepl("^https?://[^[:space:]<>\"'`]+$", trimmed)
   out <- htmlEscape(values)
   out[is_url] <- sprintf(
     "<a href=\"%s\" target=\"_blank\" rel=\"noopener\">%s</a>",
-    htmlEscape(values[is_url], attribute = TRUE),
-    htmlEscape(values[is_url])
+    htmlEscape(trimmed[is_url], attribute = TRUE),
+    htmlEscape(trimmed[is_url])
   )
   out[is.na(values)] <- NA_character_
   out
@@ -524,7 +626,7 @@ key_value_table <- function(keys, values) {
   )
   datatable(
     rows,
-    class = "stripe row-border order-column",
+    class = "stripe row-border order-column key-value-table",
     colnames = rep("", ncol(rows)),
     rownames = FALSE,
     escape = FALSE,

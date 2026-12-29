@@ -49,6 +49,7 @@ box::use(
 )
 
 box::use(
+  app / logic / cluster_watch[raise_cluster_alerts],
   app / logic / custom_fields[CUSTOM_TYPES],
   app / logic / database_functions[metadata_columns],
   app / logic / db_compat[check_import_compatibility],
@@ -1458,6 +1459,14 @@ server <- function(
         type = "message",
         duration = 10
       )
+
+      # Cluster alerts, as after a typing run: a merge is the other way new
+      # isolates reach the collection, and a saved definition has to answer
+      # for them the same. Only after a merge, never after a restore - a
+      # restore puts back a file that carries its own stored assignment, and
+      # re-running the definitions over it would report the difference between
+      # two points in history as if it were news.
+      raise_cluster_alerts(db_path())
     })
 
     # -- Rollback ------------------------------------------------------------

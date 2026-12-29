@@ -217,9 +217,8 @@ hamming_dist_category <- function(x, y) {
 #' linear algebra instead of one R call per pair. The pair count still grows with
 #' the square of the isolate count; the cost per pair no longer involves R.
 #'
-#' Each called cell becomes a 1 in an isolates x (locus, allele) indicator
-#' matrix, whose cross product counts the loci at which two isolates carry the
-#' same allele. From that:
+#' From the loci at which two isolates carry the same allele, and those called or
+#' missing in both (`.pair_counts()`):
 #' - `ignore_na`: loci called in both, minus shared alleles
 #'   (`hamming_dist_ignore`);
 #' - `category`: all loci, minus shared alleles, minus loci missing in both
@@ -243,13 +242,11 @@ compute_dist_matrix <- function(profile, na_handling = "ignore_na") {
     full
   }
 
-  called <- !is.na(mat)
-  shared <- .shared_alleles(mat, called)
-  co_called <- tcrossprod(called * 1)
+  counts <- .pair_counts(mat)
   dist_mat <- if (identical(na_handling, "category")) {
-    ncol(mat) - shared - tcrossprod((!called) * 1)
+    counts$differing
   } else {
-    co_called - shared
+    counts$co_called - counts$shared
   }
   storage.mode(dist_mat) <- "integer"
   dimnames(dist_mat) <- list(labels, labels)
@@ -266,54 +263,79 @@ compute_dist_matrix <- function(profile, na_handling = "ignore_na") {
   # and are missing the same loci. That is what justifies drawing two isolates
   # as one node, and it is the same question whichever policy is chosen - so it
   # is answered over the whole profile, including the loci "omit" drops.
+  co_called <- counts$co_called
   storage.mode(co_called) <- "integer"
   dimnames(co_called) <- list(labels, labels)
   attr(dist_mat, "shared_loci") <- co_called
-  attr(dist_mat, "identical_profile") <- .identical_profiles(full, labels)
+  if (ncol(mat) < ncol(full)) {
+    counts <- .pair_counts(full)
+  }
+  # Two isolates with no call in common are not identical, whatever the
+  # arithmetic says: a pair of empty profiles has nothing to be identical about.
+  same <- counts$differing == 0 & counts$co_called > 0
+  dimnames(same) <- list(labels, labels)
+  attr(dist_mat, "identical_profile") <- same
   dist_mat
 }
 
-# Helper: for every pair of isolates, the number of loci at which both carry
-# the same allele. Each called cell becomes a 1 in an isolates x (locus,
-# allele) indicator matrix, whose cross product counts them.
-.shared_alleles <- function(mat, called) {
-  n <- nrow(mat)
-  if (!any(called)) {
-    return(matrix(0, n, n))
-  }
-  idx <- which(called)
-  vals <- as.double(mat[idx])
-  low <- min(vals)
-  # Offset by locus so an allele code reused by two loci is never mistaken
-  # for a shared allele.
-  allele <- ((idx - 1) %/% n) * (max(vals) - low + 1) + (vals - low)
-  codes <- unique(allele)
-  indicator <- sparseMatrix(
-    i = (idx - 1) %% n + 1,
-    j = match(allele, codes),
-    x = 1,
-    dims = c(n, length(codes))
-  )
-  as.matrix(tcrossprod(indicator))
-}
-
-# Helper: pairs whose profiles agree at every locus, a missing locus counting
-# as a value of its own - the "category" reading, which is the only one under
-# which a distance of 0 cannot have come from data that was never compared.
-# Always over every locus, never the subset a policy compares, because whether
-# two isolates are the same isolate profile is not a question the policy gets
-# to answer differently.
+# Helper: for every pair of isolates, the number of loci both have a call for
+# (`co_called`), at which both carry the same allele (`shared`), and at which
+# they differ when a missing locus counts as a value of its own (`differing`).
 #
-# Two isolates with no call in common are not identical, whatever the arithmetic
-# says: a pair of empty profiles has nothing to be identical about.
-.identical_profiles <- function(full, labels) {
-  called <- !is.na(full)
-  differing <- ncol(full) -
-    .shared_alleles(full, called) -
-    tcrossprod((!called) * 1)
-  same <- differing == 0 & tcrossprod(called * 1) > 0
-  dimnames(same) <- list(labels, labels)
-  same
+# Counted from the exceptions. In one species most calls are the commonest
+# allele of their locus and few are missing, so instead of multiplying the full
+# matrix, only the cells that are missing or carry another allele are, as sparse
+# indicators, and the rest follows by inclusion and exclusion:
+#   both called    = loci - missing_i - missing_j + both missing
+#   both commonest = loci - other_i - other_j + both other
+# where "other" is every cell that is not the commonest allele. Counts of loci,
+# so every step is exact.
+.pair_counts <- function(mat) {
+  n <- nrow(mat)
+  missing <- is.na(mat)
+  # Codes per locus from 1, in order of first appearance; NA for a missing call.
+  codes <- vapply(
+    seq_len(ncol(mat)),
+    function(j) match(mat[, j], unique(mat[!missing[, j], j])),
+    integer(n)
+  )
+  dim(codes) <- dim(mat)
+  commonest <- vapply(
+    seq_len(ncol(mat)),
+    function(j) which.max(tabulate(codes[, j], max(1L, codes[, j], na.rm = TRUE))),
+    integer(1)
+  )
+  other <- missing | codes != rep(commonest, each = n)
+
+  # Pairs of cells in one column that are both in `idx` and, with `code`, carry
+  # the same one.
+  pairs_in <- function(idx, code = 0L) {
+    if (!length(idx)) {
+      return(matrix(0, n, n))
+    }
+    column <- ((idx - 1) %/% n) * (max(code) + 1) + code
+    as.matrix(tcrossprod(sparseMatrix(
+      i = (idx - 1) %% n + 1,
+      j = match(column, unique(column)),
+      x = 1,
+      dims = c(n, length(unique(column)))
+    )))
+  }
+  both <- function(cells) {
+    per_row <- rowSums(cells)
+    ncol(mat) - outer(per_row, per_row, `+`) + pairs_in(which(cells))
+  }
+
+  both_missing <- pairs_in(which(missing))
+  per_row <- rowSums(missing)
+  co_called <- ncol(mat) - outer(per_row, per_row, `+`) + both_missing
+  rare <- which(other & !missing)
+  shared <- both(other) + pairs_in(rare, codes[rare])
+  list(
+    co_called = co_called,
+    shared = shared,
+    differing = ncol(mat) - shared - both_missing
+  )
 }
 
 # --- 4. Phylogenetic Tree Construction --------------------------------------

@@ -297,3 +297,38 @@ test_that("a profile of chosen isolates is the same as those rows of the full on
   }
   expect_identical(nrow(load_allele_profile(db, isolates = character(0))), 0L)
 })
+
+test_that("every distance, and what it was read from, matches the per-pair kernels", {
+  set.seed(7)
+  # One allele common at each locus, some calls missing, one locus and one
+  # isolate without any, and allele codes shared between loci.
+  mat <- matrix(sample(c(1:3, NA), 12 * 40, TRUE, c(.75, .1, .1, .05)), 12, 40)
+  mat[, 5] <- NA
+  mat[4, ] <- NA
+  mat[9, ] <- mat[8, ]
+  rownames(mat) <- LETTERS[1:12]
+  pairwise <- function(m, f) {
+    outer(seq_len(nrow(m)), seq_len(nrow(m)), Vectorize(function(i, j) as.integer(f(m[i, ], m[j, ]))))
+  }
+  complete <- mat[-4, -5]
+  called_in_all <- complete[, colSums(is.na(complete)) == 0, drop = FALSE]
+
+  ignore <- compute_dist_matrix(mat, "ignore_na")
+  expect_equal(unname(ignore[, ]), pairwise(mat, hamming_dist_ignore))
+  expect_equal(
+    unname(attr(ignore, "shared_loci")),
+    pairwise(mat, function(x, y) sum(!is.na(x) & !is.na(y)))
+  )
+  expect_equal(
+    unname(attr(ignore, "identical_profile")),
+    pairwise(mat, function(x, y) identical(x, y) && any(!is.na(x))) == 1L
+  )
+  expect_equal(
+    unname(compute_dist_matrix(mat, "category")[, ]),
+    pairwise(mat, hamming_dist_category)
+  )
+  expect_equal(
+    unname(compute_dist_matrix(complete, "omit")[, ]),
+    pairwise(called_in_all, hamming_dist)
+  )
+})

@@ -184,6 +184,7 @@ test_that("groups match the picker's optgroups, in the picker's order", {
     mlst_st = c("1", "2", "1"),
     amr_gly = c("a", "b", "a"),
     custom_site = c("p", "q", "p"),
+    cluster_t10 = c("PT-0001", "PT-0001", NA),
     stringsAsFactors = FALSE
   )
   p <- field_profile$field_profiles(md)

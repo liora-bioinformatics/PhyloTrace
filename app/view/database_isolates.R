@@ -1,6 +1,6 @@
 # app/view/database_isolates.R
 
-#' "Isolate Overview" interface of the Database menu: where the isolates came
+#' "Isolate Provenance" interface of the Database menu: where the isolates came
 #' from, the assemblies they were typed from, which analyses they went through,
 #' how those assemblies are distributed and the record diagnostics of every
 #' isolate and typing run.
@@ -28,7 +28,6 @@ box::use(
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / isolate_overview,
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -351,7 +350,13 @@ collection_info_server <- function(input, output, overview, species) {
     }
     rows <- collection_rows(ov, species())
     overview_ui$key_value_table(names(rows), unname(rows))
-  })
+  },
+  # Client-side, like every other table in the app that renders HTML of its
+  # own (`escape = FALSE` in `key_value_table()`). Server-side processing
+  # re-escapes the cells as it pages them, which turned the linked web
+  # addresses here into their own markup shown as text - and it buys nothing
+  # on a table of a dozen static rows that is not paged, searched or sorted.
+  server = FALSE)
 
   # Headline figures, how contiguous the assemblies are and where the isolates
   # came from.
@@ -606,14 +611,7 @@ isolates_server <- function(input, output, session, overview) {
     copy_to_clipboard(sha, session$ns("copied"))
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() "isolates.csv",
-    content = function(file) {
-      r <- rows()
-      shiny$req(nrow(r) > 0)
-      write_delim_table(r, file, sep = ",")
-    }
-  )
+  overview_ui$table_exports(output, "export_isolates", function() "isolates", rows)
 }
 
 # Handles server logic for the assembly length, contig and timeline charts.
@@ -780,13 +778,11 @@ diagnostics_server <- function(input, output, overview) {
     environment_list(env)
   })
 
-  output$export_runs <- shiny$downloadHandler(
-    filename = function() "typing_runs.csv",
-    content = function(file) {
-      runs <- overview()$runs
-      shiny$req(nrow(runs) > 0)
-      write_delim_table(runs, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_runs",
+    function() "typing_runs",
+    function() overview()$runs
   )
 }
 

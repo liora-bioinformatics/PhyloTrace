@@ -1803,7 +1803,7 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     height: 100%;
     border-radius: var(--bs-border-radius, 0.375rem);
     background-color: var(--bs-tertiary-bg);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--pt-card-shadow);
     transition: box-shadow 0.18s ease;
 }
 
@@ -2502,6 +2502,18 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
 .tabbable,
 .tabbable .tab-content {
     height: 100%;
+}
+
+// The grids of Browse Entries and Custom Variables run edge to edge.
+.db-page_body:is(.edit-table, .values-table),
+.card-body:has(> .db-page_body:is(.edit-table, .values-table)) {
+    padding: 0 !important;
+}
+
+// Their body holds a flattened copy of the header, whose padding stood as a
+// blank strip above the first row.
+.db-page_body .dataTables_scrollBody>table>thead {
+    visibility: collapse;
 }
 
 .db-page_body {
@@ -3689,11 +3701,7 @@ td {
 // the first 6px of scroll. Zeroing it here removes both the shift and the
 // matching gap under the last body row.
 //
-// Scoped to plain .db-page_body tables (fields_table today) only: .edit-table
-// and .isolate-selection-table run their own, separately-tuned scroll setups
-// (FixedColumns, capped-height pickers) that this hasn't been verified
-// against, so they're deliberately excluded rather than assumed safe.
-.db-page_body:not(.edit-table) .dataTables_scroll table.dataTable {
+.db-page_body .dataTables_scroll table.dataTable {
     margin-top: 0 !important;
     margin-bottom: 0 !important;
 }
@@ -4388,8 +4396,37 @@ table.dataTable thead>tr>th.sorting {
     padding: 0;
 }
 
+// The key/value tables (overview_ui$key_value_table()) fill theirs the same way.
+.scheme-info-layout .card-body:has(> .datatables) {
+    padding: 0;
+
+    table.dataTable {
+        margin-top: 0 !important;
+        margin-bottom: 0 !important;
+    }
+}
+
+// A table being recalculated stays until its successor is there. Shiny hides
+// it at once, which blanked the card for every change; its fade and spinner,
+// which wait a second, still tell a slow one.
+[data-shiny-busy-spinners] :is(.scheme-info-layout, .loci-info-layout) .recalculating.html-widget-output>* {
+    visibility: inherit;
+}
+
+// Neither has column names, so their header is an empty row.
+table.dataTable.key-value-table>thead,
+table.dataTable.message-table>thead {
+    display: none;
+}
+
 .loci-table-body {
     overflow: hidden;
+    // The table is the card's content, not something placed inside it: the
+    // card header already sets the inset, and a card body padding on top of
+    // it left a strip of background above the column headers and to the
+    // right of the last column. The table's own cell padding is the spacing
+    // the reader sees.
+    padding: 0;
     // Anchor the absolutely-positioned loading overlay.
     position: relative;
 
@@ -4429,8 +4466,17 @@ table.dataTable thead>tr>th.sorting {
     // body on every draw to size the columns. A popup open during a draw (a
     // filter just applied) is copied open, and its absolute position lets it
     // escape the zero-height copy: a second, dead slider below the real one.
+    // Collapsed rather than hidden, as its padding still stood as a blank strip
+    // above the first row.
     .dataTables_scrollBody>table>thead {
-        visibility: hidden;
+        visibility: collapse;
+    }
+
+    // DataTables' 6px around every table, meant for the controls it can show
+    // above and below one.
+    table.dataTable {
+        margin-top: 0 !important;
+        margin-bottom: 0 !important;
     }
 
     .dataTables_scrollBody {
@@ -6089,12 +6135,29 @@ html .shiny-bound-output[id^="app-typing-"] {
 .tab-pane[data-value="custom_fields"],
 .tab-pane[data-value="visualization_panel"],
 .tab-pane[data-value="cgmlst_overview"],
+.tab-pane[data-value="cgmlst_clusters"],
 .tab-pane[data-value="mlst_overview"],
 .tab-pane[data-value="amr_overview"],
 .tab-pane[data-value="isolate_overview"] {
     .bslib-card .card-header {
         height: 49px;
     }
+}
+
+// One edge for every card: this shadow, no line. bslib draws a card inside
+// another one - every card on a tabbed page - flat with a line instead. The
+// stat tiles stay flat: they are parts of a card, not cards beside it.
+:root {
+    --pt-card-shadow: 0 0 2px 0 rgba(29, 31, 33, 0.14), 0 2px 4px 0 rgba(29, 31, 33, 0.16);
+}
+
+[data-bs-theme="dark"] {
+    --pt-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 6px 0 rgba(0, 0, 0, 0.45);
+}
+
+.bslib-card.card:not(.stat-box, .plot-card) {
+    border-color: transparent;
+    box-shadow: var(--pt-card-shadow);
 }
 
 .bslib-card>.card-header {
@@ -6130,8 +6193,13 @@ html .shiny-bound-output[id^="app-typing-"] {
     // border, which this header replaces with the inset shadow; the active
     // tab then poked its side borders 1px into the card body. Ending flush
     // with the header lets its body-coloured bottom border cover the shadow.
+    //
+    // No colour transition: a panel with a large table keeps the browser busy
+    // while it opens, and the fade then left the old tab highlighted for up to
+    // half a second over the new panel.
     >.card-header-tabs .nav-link {
         margin-bottom: 0;
+        transition: none;
     }
 }
 
@@ -6525,11 +6593,6 @@ html .shiny-bound-output[id^="app-typing-"] {
     background-image: var(--bs-primary-rgb);
 }
 
-.ad-group-stack .bslib-card {
-    border: 1px solid #000000;
-    border-radius: 4px;
-}
-
 .bootstrap-select .dropdown-menu {
     box-shadow: 0 0 5px 0 #8a8a8a;
 }
@@ -6635,14 +6698,6 @@ html .shiny-bound-output[id^="app-typing-"] {
 // one ellipsised line with no way to read it.
 .selectize-dropdown .option {
     overflow-wrap: anywhere;
-}
-
-[data-bs-theme="dark"] .ad-group-stack .bslib-card {
-    border: 1px solid #ffffff;
-}
-
-[data-bs-theme="dark"] .ad-plot-box {
-    box-shadow: 0 1px 3px rgb(255 255 255 / 25%);
 }
 
 // Typing-in-progress indicator: a nav_item that renders nothing (see
@@ -7387,6 +7442,238 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
+// cgMLST Clusters (database_clusters.R). The one overview without tabs, so it
+// brings the padding their card body gives the others.
+.tab-pane[data-value="cgmlst_clusters"]>.db-section {
+    padding: 1rem;
+}
+
+// The label history ends in the corner the help button floats in: its expand
+// button sits beside that rather than on top of it.
+.cluster-aside .bslib-full-screen-enter {
+    right: 4rem;
+}
+
+// The summary card sits in the wide main column, not the 400px aside the
+// other stat grids live in, so its tiles flow across the width instead of
+// stacking two-up.
+.cluster-summary .overview-stats {
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+    margin-bottom: 0.9rem;
+}
+
+.cluster-note {
+    line-height: 1.35;
+}
+
+// The main column of cgMLST Clusters: the summary card over the cluster table,
+// spaced like the stacked cards of every other cgMLST panel (.scheme-info-main
+// sets the same gap).
+.cluster-results,
+.cluster-aside {
+    gap: var(--bs-gutter-x, 1.5rem);
+}
+
+// Detail is the one column of the label history that can be long: cut to what
+// the narrow card has left (full text on hover) instead of scrolling sideways.
+.cluster-aside .overview-table tbody td:last-child {
+    --dt-col-cap: 6rem;
+}
+
+// The definition keeps the height of its controls and the label history takes
+// the rest, down to a few rows; on a shorter window the column scrolls.
+.cluster-aside {
+    overflow-y: auto;
+    // Room for the cards' shadow, which a scrolling box cuts off at its edge;
+    // the margin keeps the cards where they are.
+    padding: 6px;
+    margin: -6px;
+
+    >.card {
+        flex-shrink: 0;
+    }
+
+    >.card:last-child {
+        flex: 1 0 13rem;
+        min-height: 13rem;
+    }
+}
+
+// Cluster-alert dialog (app/logic/cluster_watch.R) ---------------------------
+//
+// Put up after an import, so it has to read at a glance and it has to hold a
+// large import without growing: the dialog is a .scroll-modal, and the rows
+// per definition and the names per row are capped in R. Nothing here may
+// reintroduce an unbounded dimension - no nowrap on the detail cell, no
+// min-width on the table.
+.cluster-alert_lead {
+    font-size: 1rem;
+    line-height: 1.4;
+    margin-bottom: 1rem;
+}
+
+// One saved definition. Separated by a rule rather than a card, because the
+// dialog is a list of findings, not a dashboard.
+.cluster-alert_group + .cluster-alert_group {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--bs-border-color-translucent);
+}
+
+.cluster-alert_head {
+    margin-bottom: 0.4rem;
+    font-size: 0.9rem;
+}
+
+.cluster-alert_table {
+    font-size: 0.85rem;
+    // Fixed, so one long isolate name cannot push the "Which isolates" column
+    // past the dialog; the cell below wraps instead.
+    table-layout: fixed;
+
+    th,
+    td {
+        vertical-align: top;
+    }
+
+    th:first-child,
+    td:first-child {
+        width: 7.5rem;
+    }
+
+    th:nth-child(2),
+    td:nth-child(2) {
+        width: 6.5rem;
+    }
+
+    th:nth-child(3),
+    td:nth-child(3) {
+        width: 5rem;
+    }
+}
+
+// Isolate names are arbitrary text from a database file: let them wrap
+// anywhere rather than widen the column or spill out of it.
+.cluster-alert_detail {
+    overflow-wrap: anywhere;
+}
+
+// One colour per event, worst first, matching the summary card's badges.
+.cluster-alert_event {
+    font-weight: 500;
+
+    &.is-new {
+        color: var(--bs-danger-text-emphasis);
+        background-color: var(--bs-danger-bg-subtle);
+    }
+
+    &.is-merged,
+    &.is-grown,
+    &.is-split,
+    &.is-shrunk {
+        color: var(--bs-warning-text-emphasis);
+        background-color: var(--bs-warning-bg-subtle);
+    }
+
+    &.is-retired {
+        color: var(--bs-secondary-color);
+        background-color: var(--bs-secondary-bg);
+    }
+}
+
+// Which definition the figures below belong to, and whether it is the one on
+// file. Above the tiles because it is what they are figures of.
+.cluster-identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.35;
+}
+
+.cluster-stale {
+    color: var(--bs-warning-text-emphasis);
+}
+
+// The database column this definition is (or would be) stored as. Set as code
+// because that is what it is - a column name to be typed in a filter or read
+// in an export - not prose to be skimmed.
+.cluster-variable {
+    padding: 0.1rem 0.4rem;
+    border-radius: 0.25rem;
+    background-color: rgba(var(--bs-body-color-rgb), 0.07);
+    color: inherit;
+    font-size: 0.9em;
+}
+
+// Under the picker: whether this is the default, and the way to its settings.
+// A fixed line, so the controls below stay put whatever it says.
+.cluster-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1.25rem;
+    min-height: 1.4rem;
+    margin: -0.3rem 0 0.8rem;
+}
+
+// Shiny gives an output the height of its spinner while it recalculates, so
+// the links, the button and the (mostly empty) warning slot grew and shrank on
+// every change and moved the card below. They keep their own height.
+.cluster-settings .shiny-html-output.recalculating {
+    min-height: 0;
+}
+
+// Allelic distance and completeness gate, side by side.
+.cluster-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+}
+
+.cluster-settings .cluster-link {
+    font-size: 0.875rem;
+}
+
+.cluster-settings .shiny-input-container {
+    margin-bottom: 0.9rem;
+    width: 100%;
+}
+
+// Half the width each. The card has the room, and two small buttons in the
+// corner of an otherwise empty column read as an afterthought next to the
+// warning above them.
+.cluster-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+
+    .btn {
+        width: 100%;
+    }
+}
+
+// Answers the three controls above it, so it keeps a control's gap to them
+// and a wider one to the save/delete pair, which it is not part of.
+.cluster-settings .cluster-compute {
+    margin-top: 0.25rem;
+    margin-bottom: 0.4rem;
+}
+
+// Before any definition exists the line is a sentence instead.
+.cluster-links .cluster-note {
+    margin: 0;
+}
+
+// The definition picker's options are read by scanning one field down the
+// list, so its figures are set tabular: that is what makes the figure spaces
+// `definition_labels()` pads with line the separators up into columns.
+.vscomp-dropbox-container .vscomp-option-text {
+    font-variant-numeric: tabular-nums;
+}
+
 .overview-section {
     margin-bottom: 0.9rem;
 
@@ -7621,7 +7908,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// The selected profile of AMR Overview's Distribution tab: the longest card of
+// The selected profile of AMR Screening's Distribution tab: the longest card of
 // the aside, so it takes twice the height of the bar cards beside it.
 .scheme-info-layout>.scheme-aside.overview-aside>.html-fill-item:has(.overview-profile) {
     flex-grow: 2;
@@ -7777,7 +8064,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Right end of a table card's header: a switch (AMR Overview's element type),
+// Right end of a table card's header: a switch (AMR Screening's element type),
 // the export button and the hint, in that order.
 .overview-header-end {
     display: flex;
@@ -7786,11 +8073,30 @@ table.dataTable thead>tr>th.sorting {
     margin-left: auto;
 }
 
+// The two export buttons are one control with two formats, so they sit
+// closer to each other than to the hint icon beside them.
+.overview-header-end .loci-export-btn + .loci-export-btn {
+    margin-left: -0.4rem;
+}
+
+// Browse Entries has no card header to put them in, so they go in the
+// sidebar: equal halves, as the module's other paired controls are.
+.browse-export {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.5rem;
+
+    .btn {
+        width: 100%;
+        margin-block: 0;
+    }
+}
+
 .overview-header-controls .btn-group {
     margin-block: -0.25rem;
 }
 
-// AMR Overview's element-type picker (Distribution) and source switch (tab
+// AMR Screening's element-type picker (Distribution) and source switch (tab
 // bar): one equal-width column per choice instead of widths following each
 // label's text. `1fr` columns size to the widest label; the hidden `.btn-check`
 // inputs are absolutely positioned and take no column.
@@ -7807,7 +8113,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// AMR Overview's source switch, at the right end of the tab bar. The tabs sit
+// AMR Screening's source switch, at the right end of the tab bar. The tabs sit
 // on the header's bottom edge, so a flex item would line up with them; taken
 // out of the flow it centres on the whole 49px header instead.
 .card-header:has(.amr-source-switch) {
@@ -7844,7 +8150,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Details of one selected call (AMR Overview's Elements tab): label column and
+// Details of one selected call (AMR Screening's Elements tab): label column and
 // value column, the values free to wrap.
 .overview-detail {
     overflow-y: auto;
@@ -7891,7 +8197,7 @@ table.dataTable thead>tr>th.sorting {
     }
 }
 
-// Several calls of one element in an isolate (AMR Overview) are set apart.
+// Several calls of one element in an isolate (AMR Screening) are set apart.
 .overview-detail dl+dl {
     margin-top: 0.75rem;
     padding-top: 0.75rem;
@@ -7903,6 +8209,7 @@ table.dataTable thead>tr>th.sorting {
 // the tab bar keeps, with the title centred whether or not an export button
 // sits beside it.
 .tab-pane[data-value="cgmlst_overview"],
+.tab-pane[data-value="cgmlst_clusters"],
 .tab-pane[data-value="mlst_overview"],
 .tab-pane[data-value="amr_overview"],
 .tab-pane[data-value="isolate_overview"] {
@@ -7918,11 +8225,29 @@ table.dataTable thead>tr>th.sorting {
 
 // Overview table text cells stop at one line (overview_ui TRUNCATE_CELL), as
 // every row must be one line high for Scroller; the full value shows on hover.
+// Fills whatever width its column ended up with and cuts the text there. The
+// limit on how wide *content* may make a column is --dt-col-cap below, read
+// by app/js/dt-column-widths.js; the two used to be the one max-width, which
+// meant a column widened to fill the card went on showing its text cut at the
+// old cap inside an empty cell.
 .overview-truncate {
-    max-width: 20rem;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+// The overview tables fill their card: content alone rarely reaches the edge,
+// and the leftover goes to whichever columns are cutting their text short
+// (app/js/dt-column-widths.js, fill()). --dt-fill is the opt-in, so the
+// editable grids, whose columns answer to the data entered in them, are not
+// stretched by it.
+.overview-table {
+    --dt-col-cap: 20rem;
+}
+
+.dataTables_wrapper:has(.overview-table) {
+    --dt-fill: 1;
 }
 
 // Column headers never wrap: the tables scroll sideways rather than stack a
@@ -7964,7 +8289,7 @@ table.dataTable.overview-table thead>tr>th,
     font-family: monospace;
 }
 
-// The AMR Overview's carrier search keeps to its column: a long selected label
+// The AMR Screening's carrier search keeps to its column: a long selected label
 // is cut with an ellipsis instead of widening the control, and its options wrap.
 .loci-controls .selectize-control {
     width: 100%;
@@ -7991,7 +8316,7 @@ table.dataTable.overview-table thead>tr>th,
     overflow-wrap: anywhere;
 }
 
-// Server-side selectize dropdowns (AMR Overview's carrier search) stay inside
+// Server-side selectize dropdowns (AMR Screening's carrier search) stay inside
 // the window like every other picker.
 .selectize-dropdown-content {
     max-height: min(18rem, 45vh);

@@ -627,7 +627,7 @@ cgmlst_org_steps <- function(row) {
       detail = shiny$tagList(
         "The same section offers the scheme's locus (target) table as CSV. Import it in ",
         "the task ", em_tag("Locus annotation"), " to show gene names and products in ",
-        "the cgMLST overview."
+        "cgMLST Typing."
       )
     ),
     import_step(row$type, list(

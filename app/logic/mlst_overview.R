@@ -1,7 +1,7 @@
 # app/logic/mlst_overview.R
 #
 # Classical MLST across a whole database: the per-isolate, per-locus and per-ST
-# summaries and provenance checks the "MLST Overview" view is built from, all
+# summaries and provenance checks the "Classical MLST" view is built from, all
 # derived on read from `classical_mlst` and `typing_provenance`.
 
 box::use(

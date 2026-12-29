@@ -21,7 +21,7 @@
 
 box::use(
   later[later],
-  shiny[isolate, stopApp, withReactiveDomain],
+  shiny[isolate, onStop, stopApp, withReactiveDomain],
   shinyjs[runjs],
 )
 box::use(
@@ -48,6 +48,9 @@ restart_timeout <- function() {
 # Bumped whenever the last session ends, so a countdown left over from an
 # earlier end gives way to the newest one.
 .state$epoch <- 0L
+# TRUE once the app this session belongs to has stopped. R can outlive it: a
+# console starts the next app in the same process.
+.state$stopped <- FALSE
 .state$notice <- NULL
 .state$tab <- NULL
 # The database the app has open and the tab it shows, kept for a session that
@@ -119,10 +122,13 @@ restart_session <- function(notice = NULL, tab = NULL) {
 #'
 #' Called once at the start of every session.
 #'
+#' @param on_app_stop Function registering a callback for when the app stops.
 #' @return The notice a restart left for this session, or NULL.
 #' @export
-begin_session <- function() {
+begin_session <- function(on_app_stop = function(f) onStop(f, session = NULL)) {
   .state$active <- .state$active + 1L
+  .state$stopped <- FALSE
+  on_app_stop(function() .state$stopped <- TRUE)
   notice <- .state$notice
   .state$notice <- NULL
   notice
@@ -243,6 +249,9 @@ end_session <- function(stop = stopApp, schedule = later) {
   # closure from the session would keep the old session reachable through its
   # enclosing environment, and the collection would free nothing.
   schedule(purge_process_state, delay = 0)
+  if (.state$stopped) {
+    return(invisible(NULL))
+  }
   wait_for_session(restart_timeout(), .state$epoch, stop, schedule)
   invisible(NULL)
 }
@@ -254,7 +263,9 @@ end_session <- function(stop = stopApp, schedule = later) {
 wait_for_session <- function(remaining, epoch, stop, schedule) {
   schedule(
     function() {
-      if (.state$active > 0L || .state$epoch != epoch) {
+      # Nor once the app has stopped by other means: `stop()` would then end
+      # whichever app the same R process has started since.
+      if (.state$active > 0L || .state$epoch != epoch || .state$stopped) {
         return(invisible(NULL))
       }
       if (remaining <= 1) {

@@ -36,7 +36,12 @@ box::use(
   ],
   igraph[V, vcount],
   shiny,
-  shinyWidgets[pickerInput, updatePickerInput, updateVirtualSelect],
+  shinyWidgets[
+    pickerInput,
+    updatePickerInput,
+    updateVirtualSelect,
+    virtualSelectInput,
+  ],
   visNetwork[
     renderVisNetwork,
     visNetworkOutput,
@@ -47,7 +52,21 @@ box::use(
   rlang[`%||%`],
 )
 box::use(
-  app / logic / database_functions[load_db_scheme_overview],
+  app /
+    logic /
+    clusters[
+      CLUSTER_INCOMPLETE,
+      CLUSTER_UNCLUSTERED,
+      cluster_column,
+      cluster_runs,
+    ],
+  app /
+    logic /
+    database_functions[
+      cluster_distance_source,
+      load_db_scheme_overview,
+      scheme_cluster_distance
+    ],
   app / logic / date_bins[bin_date_values],
   app / logic / db_events,
   app / logic / dist_cache[new_dist_cache],
@@ -81,7 +100,6 @@ box::use(
       build_mst_visnetwork,
       mst_fit_drawing,
       mst_frames,
-      mst_threshold_default,
       save_mst_html,
     ],
   app / logic / logging[or_log],
@@ -154,8 +172,13 @@ FITTED_DEFAULTS <- list(
   mst_cluster_label_size = 20
 )
 
+# The picker entry meaning "whatever the controls hold". Not an empty string:
+# virtual-select treats that as no selection and shows its placeholder, and
+# "no cluster definition" and "not a saved one" are different states.
+CUSTOM_DEFINITION <- "__this_plot__"
+
 # The placeholder threshold, used only until a database says otherwise
-# (mst_plot$mst_threshold_default reads the scheme's own complex-type distance).
+# (database_functions$scheme_cluster_distance reads the scheme's own distance).
 THRESHOLD_PLACEHOLDER <- 10L
 
 # Everything the render reads through a mirror: the fitted controls above, the
@@ -267,6 +290,25 @@ mst_controls <- function(ns, options_ui = NULL) {
               "Clustering",
               icon = shiny$icon("tag"),
               input_switch(ns("mst_show_clusters"), "Show clusters", TRUE),
+              # The bridge to the stored nomenclature (Database > cgMLST
+              # Clusters). Picking a saved definition sets the two
+              # controls that decide the shading - the distance and the
+              # missing-value policy - so the picture is of the assignment
+              # that was named, not of something near it. Moving either
+              # afterwards drops back to "This plot": exploring a threshold
+              # here is the point of the slider, and the picker's job is only
+              # to say whether what is on screen is the saved definition.
+              virtualSelectInput(
+                ns("mst_definition"),
+                "Cluster definition",
+                choices = c("This plot" = CUSTOM_DEFINITION),
+                selected = CUSTOM_DEFINITION,
+                hideClearButton = TRUE,
+                dropboxWrapper = "body",
+                showDropboxAsPopup = TRUE,
+                popupDropboxBreakpoint = "10000px",
+                width = "100%"
+              ),
               # Where the default came from is in the tooltip, filled in once
               # the database's scheme is known (apply_scheme_threshold).
               tooltip(
@@ -722,11 +764,20 @@ server <- function(
     # any database column even though no database has it. Written as a blanked
     # copy of a real row rather than built from scratch, so it keeps whatever
     # columns field_profiles() happens to produce.
-    .cluster_profile <- function(prof, threshold) {
+    .cluster_profile <- function(prof, threshold, stored = NULL) {
       row <- prof[1, , drop = FALSE]
       row[] <- lapply(row, function(x) x[NA_integer_])
       row$field <- MST_CLUSTER_FIELD
-      row$label <- "Cluster"
+      # Named for what it is. The stored clusters are a variable of their own
+      # ("Cluster <= 10", group "Clustering"), computed over the whole database
+      # and carrying a label that survives a recompute; this one follows the
+      # slider over whatever the plot is showing. Two different answers must
+      # not wear one name in the same picker.
+      row$label <- if (is.null(stored)) {
+        "Cluster (this plot)"
+      } else {
+        sprintf("Cluster \u2264 %s (saved)", threshold %||% "?")
+      }
       row$group <- "Clustering"
       row$subgroup <- ""
       row$role <- ""
@@ -734,10 +785,23 @@ server <- function(
       row$type_label <- "Category"
       # Its own sub-text: how many clusters there turn out to be is not known
       # until the frames are built, so the usual "N values" would be a guess.
-      row$description <- sprintf(
-        "At \u2264 %s alleles \u00b7 unclustered nodes in grey",
-        threshold %||% "?"
-      )
+      row$description <- if (is.null(stored)) {
+        sprintf(
+          paste(
+            "At \u2264 %s alleles \u00b7 unclustered nodes in grey \u00b7",
+            "numbered by size, not stored"
+          ),
+          threshold %||% "?"
+        )
+      } else {
+        sprintf(
+          paste(
+            "The saved definition's own labels, read from %s \u00b7 nodes it",
+            "did not cluster, and those its gate left out, in grey"
+          ),
+          stored
+        )
+      }
       # The only thing this number decides is a qualitative palette rather than
       # a gradient, and two is the floor: a cluster and everything outside it.
       row$levels <- 2L
@@ -768,7 +832,11 @@ server <- function(
       # plot in front of you.
       prof$description <- NA_character_
       rbind(
-        .cluster_profile(prof, fitted$mst_cluster_threshold),
+        .cluster_profile(
+          prof,
+          fitted$mst_cluster_threshold,
+          stored = stored_column()
+        ),
         prof
       )
     })
@@ -846,9 +914,13 @@ server <- function(
 
     # --- Cluster threshold from the scheme ---------------------------------
 
-    # The scheme's published complex-type distance, read once per database.
+    # The distance this database opens on, and who chose it. Two sources, and
+    # the tooltip has to tell them apart: a figure cgMLST.org published with
+    # the scheme and a definition this laboratory pinned as its default are
+    # not the same kind of fact, and attributing the second to the provider
+    # would be worse than attributing it to nobody.
     scheme_threshold <- shiny$reactive({
-      db_events$depend(db_rev, "schema")
+      db_events$depend(db_rev, "schema", "clusters")
       path <- db_path()
       if (is.null(path) || !nzchar(path) || !file.exists(path)) {
         return(NULL)
@@ -860,32 +932,44 @@ server <- function(
       if (is.null(overview) || !nrow(overview)) {
         return(NULL)
       }
-      value <- mst_threshold_default(overview, fallback = NA_integer_)
-      if (is.na(value)) NULL else value
+      value <- scheme_cluster_distance(overview, fallback = NA_integer_)
+      if (is.na(value)) {
+        return(NULL)
+      }
+      list(value = value, source = cluster_distance_source(overview))
     })
 
     # Default the threshold to the scheme's own number, and say where it came
     # from — a threshold of 12 the user did not choose has to be attributable,
     # or it reads as an arbitrary default.
     apply_scheme_threshold <- function(force_default = FALSE) {
-      value <- scheme_threshold()
+      default <- scheme_threshold()
+      value <- default$value
       update_tooltip(
         "mst_threshold_tip",
-        if (is.null(value)) {
+        if (is.null(default)) {
           paste(
-            "This scheme publishes no complex-type distance;",
+            "cgMLST.org publishes no cluster distance for this scheme;",
             THRESHOLD_PLACEHOLDER,
             "is a placeholder. Set the distance your cluster definition uses."
           )
+        } else if (identical(default$source, "local")) {
+          sprintf(
+            paste(
+              "%d is this database's default distance, set in",
+              "Database > cgMLST Clusters."
+            ),
+            value
+          )
         } else {
           sprintf(
-            "%d is the complex-type distance published with this scheme.",
+            "%d is the cluster distance cgMLST.org publishes for this scheme.",
             value
           )
         },
         session = session
       )
-      if (is.null(value)) {
+      if (is.null(default)) {
         return(invisible(NULL))
       }
       # Only while the user has not moved it: an explicit threshold is the whole
@@ -911,6 +995,149 @@ server <- function(
       apply_scheme_threshold(),
       ignoreNULL = FALSE
     )
+
+    # --- Saved cluster definitions -----------------------------------------
+
+    # The definitions stored in this database (app/logic/clusters.R). The MST
+    # keeps its own live clustering - that is what the slider is for - but it
+    # should be able to show the one that was named, and say when it is.
+    definitions <- shiny$reactive({
+      path <- db_path()
+      if (is.null(path) || !nzchar(path) || !file.exists(path)) {
+        return(cluster_runs(NULL))
+      }
+      db_events$depend(db_rev, "clusters")
+      tryCatch(cluster_runs(path), error = function(e) cluster_runs(NULL))
+    })
+
+    # Which saved definition is being shown, as a character threshold, or NULL
+    # for "This plot". Held rather than derived: deriving it from the controls
+    # and then writing the controls from it - which is what this did - is a
+    # loop, and the client's echo of a programmatic selection arrives as an
+    # ordinary pick.
+    chosen <- shiny$reactiveVal(NULL)
+
+    # Exactly what was last pushed to the widget, so the echo can be told from
+    # a pick.
+    shown <- shiny$reactiveVal(NULL)
+
+    # Whether the widget is in the page yet. This server is built in the same
+    # flush that nav_insert's the tab, and the client applies input messages
+    # before it inserts the tab - so the fill carrying the saved definitions
+    # is addressed to a control that does not exist and is dropped, leaving
+    # the picker on the one static choice it was built with. Shiny reports an
+    # input only once its binding is live, so the first report is the one
+    # signal that cannot be early; `want` carries it, which makes the fill
+    # repeat exactly once, when it can land. visualization_plot.R meets the
+    # same ordering with a 150ms delay; this does not have to guess.
+    mounted <- shiny$reactiveVal(FALSE)
+    shiny$observeEvent(input$mst_definition, mounted(TRUE), once = TRUE)
+
+    # Set when a saved definition is picked whose policy differs from the one
+    # in force; the parent owns that control (visualization_plot.R) and
+    # applies it.
+    request_na_handling <- shiny$reactiveVal(NULL)
+
+    # The column a saved definition wrote, which is where its clusters are
+    # read from. NULL whenever the plot is on its own clustering, or when the
+    # definition that was picked has since been deleted.
+    stored_column <- shiny$reactive({
+      pick <- chosen()
+      if (is.null(pick)) {
+        return(NULL)
+      }
+      runs <- definitions()
+      if (!nrow(runs) || !pick %in% as.character(runs$threshold)) {
+        return(NULL)
+      }
+      cluster_column(as.integer(pick))
+    })
+
+    shiny$observe({
+      runs <- definitions()
+      choices <- c("This plot" = CUSTOM_DEFINITION)
+      if (nrow(runs)) {
+        saved <- as.character(runs$threshold)
+        names(saved) <- sprintf(
+          "\u2264 %d alleles \u00b7 %d cluster(s)",
+          runs$threshold,
+          runs$clusters
+        )
+        choices <- c(choices, saved)
+      }
+      want <- list(
+        mounted = mounted(),
+        choices = choices,
+        selected = chosen() %||% CUSTOM_DEFINITION
+      )
+      if (identical(want, shiny$isolate(shown()))) {
+        return()
+      }
+      shown(want)
+      updateVirtualSelect(
+        "mst_definition",
+        session = session,
+        choices = want$choices,
+        selected = want$selected
+      )
+    })
+
+    shiny$observeEvent(input$mst_definition, {
+      picked <- input$mst_definition
+      shiny$req(length(picked) == 1L, nzchar(picked))
+      if (identical(picked, shiny$isolate(shown())$selected)) {
+        return()
+      }
+      if (identical(picked, CUSTOM_DEFINITION)) {
+        chosen(NULL)
+        return()
+      }
+      runs <- definitions()
+      row <- runs[as.character(runs$threshold) == picked, , drop = FALSE]
+      shiny$req(nrow(row) == 1L)
+      chosen(picked)
+      # The distance and the policy are set to the definition's own, even
+      # though its clusters are now read rather than recomputed: the number on
+      # screen has to be the number the definition used, and the policy
+      # decides the distances the tree itself is built from.
+      shiny$updateNumericInput(
+        session,
+        "mst_cluster_threshold",
+        value = row$threshold[[1]]
+      )
+      set_fitted("mst_cluster_threshold", row$threshold[[1]])
+      if (!identical(row$na_policy[[1]], na_handling())) {
+        request_na_handling(row$na_policy[[1]])
+      }
+    })
+
+    # Moving either control leaves the definition: the clusters shown would no
+    # longer be the ones those controls describe. One direction only - this
+    # can clear the selection, never make one - so there is no way back into
+    # the loop the picker used to be in.
+    shiny$observe({
+      pick <- chosen()
+      shiny$req(!is.null(pick))
+      runs <- shiny$isolate(definitions())
+      row <- runs[as.character(runs$threshold) == pick, , drop = FALSE]
+      still <- nrow(row) == 1L &&
+        isTRUE(all.equal(fitted$mst_cluster_threshold, row$threshold[[1]])) &&
+        identical(na_handling(), row$na_policy[[1]])
+      if (!still) {
+        chosen(NULL)
+      }
+    })
+
+    # While a definition is shown the distance is a fact about it, not a
+    # control: its clusters come from the column it wrote, so typing another
+    # number here would change nothing about them. Picking "This plot" gives
+    # the slider back.
+    shiny$observe({
+      shinyjs::toggleState(
+        id = "mst_cluster_threshold",
+        condition = is.null(chosen())
+      )
+    })
 
     # --- Node size: one slider, one or two handles -------------------------
 
@@ -1431,6 +1658,15 @@ server <- function(
         show_clusters = input$mst_show_clusters,
         cluster_style = input$mst_cluster_style,
         cluster_threshold = fitted$mst_cluster_threshold,
+        # Set only while a saved definition is picked, and then the clusters
+        # are that definition's own, read from the column it wrote rather
+        # than recomputed here. The tree spans every isolate; the definition
+        # clustered only those at or above its completeness gate, so a
+        # recomputation over this tree would not be the same partition and
+        # the plot would disagree with the database variable of the same
+        # name. See mst_stored_clusters().
+        cluster_column = stored_column(),
+        cluster_not_in = c(CLUSTER_UNCLUSTERED, CLUSTER_INCOMPLETE),
         cluster_col_scale = input$mst_cluster_col_scale,
         cluster_width = fitted$mst_cluster_width,
         cluster_label_size = fitted$mst_cluster_label_size,
@@ -1892,7 +2128,11 @@ server <- function(
       save_thumb = NULL,
       request_thumb = request_thumb,
       thumb_data = shiny$reactive(input$thumb_data),
-      export = export
+      export = export,
+      # The missing-value policy a picked cluster definition needs. The
+      # control belongs to the plot tab, not to this engine, so the request
+      # goes up rather than the engine reaching across.
+      request_na_handling = request_na_handling
     )
   })
 }

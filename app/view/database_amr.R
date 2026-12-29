@@ -1,6 +1,6 @@
 # app/view/database_amr.R
 
-#' "AMR Overview" interface of the Database menu: the screening setup, every
+#' "AMR Screening" interface of the Database menu: the screening setup, every
 #' detected element with its call quality, the Resistance, Virulence and Stress
 #' distributions and the provenance diagnostics of every AMR screen in the
 #' database, read from AMRFinderPlus's calls or abritamr's curated summary.
@@ -43,7 +43,6 @@ box::use(
   app / logic / db_guard[guard_db_read],
   app / logic / functions[render_info, stat_tile],
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -376,7 +375,13 @@ screening_info_server <- function(input, output, overview, species, reason) {
     }
     rows <- screening_rows(ov, species())
     overview_ui$key_value_table(names(rows), unname(rows))
-  })
+  },
+  # Client-side, like every other table in the app that renders HTML of its
+  # own (`escape = FALSE` in `key_value_table()`). Server-side processing
+  # re-escapes the cells as it pages them, which turned the linked web
+  # addresses here into their own markup shown as text - and it buys nothing
+  # on a table of a dozen static rows that is not paged, searched or sorted.
+  server = FALSE)
 
   # Headline figures, how the screens came out and which element types the
   # screened isolates carry.
@@ -596,13 +601,11 @@ elements_server <- function(input, output, session, db_path, overview, reason) {
     lapply(seq_len(nrow(calls)), function(i) call_rows(calls[i, , drop = FALSE]))
   })
 
-  output$export_elements <- shiny$downloadHandler(
-    filename = function() sprintf("amr_%s_elements.csv", overview()$source),
-    content = function(file) {
-      el <- overview()$elements
-      shiny$req(nrow(el) > 0)
-      write_delim_table(el, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_elements",
+    function() sprintf("amr_%s_elements", overview()$source),
+    function() overview()$elements
   )
 }
 
@@ -711,13 +714,11 @@ distribution_server <- function(input, output, overview, reason) {
     overview_ui$bar_rows(counts$label, counts$n, n)
   })
 
-  output$export_profiles <- shiny$downloadHandler(
-    filename = function() sprintf("amr_%s_%s_profiles.csv", overview()$source, tolower(type())),
-    content = function(file) {
-      profiles <- profiles()
-      shiny$req(nrow(profiles) > 0)
-      write_delim_table(profiles, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_profiles",
+    function() sprintf("amr_%s_%s_profiles", overview()$source, tolower(type())),
+    profiles
   )
 }
 
@@ -845,13 +846,11 @@ diagnostics_server <- function(input, output, overview) {
     settings_list(settings)
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() sprintf("amr_%s_isolate_screening.csv", overview()$source),
-    content = function(file) {
-      rows <- isolates()
-      shiny$req(nrow(rows) > 0)
-      write_delim_table(rows, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_isolates",
+    function() sprintf("amr_%s_isolate_screening", overview()$source),
+    isolates
   )
 }
 

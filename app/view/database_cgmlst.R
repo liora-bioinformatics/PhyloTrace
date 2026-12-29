@@ -1,6 +1,6 @@
 # app/view/database_cgmlst.R
 
-#' "cgMLST Overview" interface of the Database menu: the scheme, its loci,
+#' "cgMLST Typing" interface of the Database menu: the scheme, its loci,
 #' how completely the isolates were called and the provenance and assembly
 #' diagnostics of every isolate in the database.
 
@@ -17,15 +17,12 @@ box::use(
 box::use(
   app /
     logic /
-    cgmlst_overview[LOW_COMPLETENESS, load_cgmlst_overview],
-  app /
-    logic /
-    database_functions[load_allele, load_locus_alleles, locus_fasta],
+    cgmlst_overview[LOW_COMPLETENESS],
+  app / logic / database_functions[load_allele, load_locus_alleles, locus_fasta],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / functions[copy_to_clipboard, render_info, stat_tile],
   app / logic / overview_ui,
-  app / logic / profile_io[write_delim_table],
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -159,7 +156,13 @@ scheme_info_server <- function(input, output, overview) {
       as.character(scheme$key),
       overview_ui$scheme_value_html(scheme$value)
     )
-  })
+  },
+  # Client-side, like every other table in the app that renders HTML of its
+  # own (`escape = FALSE` in `key_value_table()`). Server-side processing
+  # re-escapes the cells as it pages them, which turned the linked web
+  # addresses here into their own markup shown as text - and it buys nothing
+  # on a table of a dozen static rows that is not paged, searched or sorted.
+  server = FALSE)
 
   # Headline figures across every isolate, then how complete their profiles are.
   output$typing_summary <- shiny$renderUI({
@@ -384,13 +387,11 @@ loci_info_server <- function(input, output, session, db_path, overview) {
     }
   )
 
-  output$export_loci <- shiny$downloadHandler(
-    filename = function() "cgmlst_loci.csv",
-    content = function(file) {
-      li <- overview()$loci
-      shiny$req(nrow(li) > 0)
-      write_delim_table(display_cols(li), file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_loci",
+    function() "cgmlst_loci",
+    function() display_cols(overview()$loci)
   )
 
   shiny$outputOptions(output, "allele_sequence", suspendWhenHidden = FALSE)
@@ -583,36 +584,25 @@ diagnostics_server <- function(input, output, overview) {
     settings_list(ov$settings, ov$scheme_version)
   })
 
-  output$export_isolates <- shiny$downloadHandler(
-    filename = function() "cgmlst_isolate_provenance.csv",
-    content = function(file) {
-      rows <- isolates()
-      shiny$req(nrow(rows) > 0)
-      write_delim_table(rows, file, sep = ",")
-    }
+  overview_ui$table_exports(
+    output,
+    "export_isolates",
+    function() "cgmlst_isolate_provenance",
+    isolates
   )
 }
 
+#' @param overview Reactive with the database's `load_cgmlst_overview()`,
+#'   loaded once in database.R for this module and cgMLST Clusters.
 #' @export
 server <- function(
   id,
   db_path = shiny$reactive(NULL),
   session_reset = shiny$reactive(0L),
-  db_rev = db_events$new_bus()
+  db_rev = db_events$new_bus(),
+  overview
 ) {
   shiny$moduleServer(id, function(input, output, session) {
-    # Every cgMLST figure of the database, summarised once per change.
-    # `isolates` because typing, removal and merges move every count; `schema`
-    # because a merge or restore can replace the scheme itself.
-    overview <- shiny$reactive({
-      shiny$req(db_path())
-      db_events$depend(db_rev, "isolates", "schema")
-      guard_db_read(
-        "Loading the cgMLST overview",
-        load_cgmlst_overview(db_path())
-      )
-    })
-
     # Put the loading overlays back while a newly opened database's tables draw.
     shiny$observeEvent(
       db_path(),

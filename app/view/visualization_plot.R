@@ -232,8 +232,9 @@ plot_types <- names(.ENGINES)
       ),
       "Shaded cluster" = paste(
         "Isolates connected by a path of edges each at or below the threshold,",
-        "which defaults to the scheme's published complex-type distance (for",
-        "example, 12 alleles for P. aeruginosa and 1 for F. tularensis)."
+        "which defaults to the cluster distance cgMLST.org publishes for the",
+        "scheme (for example, 12 alleles for P. aeruginosa and 1 for",
+        "F. tularensis)."
       ),
       "Node size" = paste(
         "The number of identical isolates merged into the node; the pie shows",
@@ -1589,6 +1590,22 @@ server <- function(
       engine_args <- c(engine_args, list(visible = gate(is_active)))
     }
     eng <- do.call(spec$mod$server, engine_args)
+
+    # An engine may ask for the missing-value policy to be changed: the MST's
+    # cluster-definition picker does, because a saved definition names a
+    # policy as well as a distance and showing one without the other would put
+    # a saved name on a partition it does not describe. The control belongs to
+    # this tab, so the engine asks and this applies, rather than reaching
+    # across into a sibling module's input.
+    if (!is.null(eng$request_na_handling)) {
+      reg(observeEvent(eng$request_na_handling(), {
+        want <- eng$request_na_handling()
+        req(length(want) == 1L, !is.na(want), nzchar(want))
+        if (!identical(want, input$na_handling %||% "ignore_na")) {
+          updatePickerInput(session, "na_handling", selected = want)
+        }
+      }, ignoreNULL = TRUE))
+    }
 
     # ------------------------------------------------------------ export ---
     # The engine declares what it can produce and how to write it (its `export`

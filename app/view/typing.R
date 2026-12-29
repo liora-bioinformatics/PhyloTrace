@@ -69,6 +69,7 @@ box::use(
   htmltools[htmlEscape],
 )
 box::use(
+  app / logic / cluster_watch[raise_cluster_alerts],
   app / logic / db_connect[LIVE_BUSY_TIMEOUT_MS],
   app / logic / db_events,
   app / logic / db_guard[guard_db_read],
@@ -3788,12 +3789,16 @@ server <- function(
       # `metadata` because the sync above just back-filled a row per new
       # isolate. `amr` only when screening actually stored something.
       if (added > 0L) {
-        domains <- c("isolates", "metadata", "schema")
+        domains <- c("isolates", "metadata", "schema", "clusters")
         if (amr_screened > 0L) {
           domains <- c(domains, "amr")
         }
         do.call(db_events$bump, c(list(db_rev), as.list(domains)))
         db_updated(db_updated() + 1L)
+        # Run now that the isolates are announced, the first moment the database
+        # is both changed and consistent. Not put behind a button: the point of
+        # an alert is that nobody has to go and look for it.
+        raise_cluster_alerts(db_path())
       }
 
       # A killed run freezes its table mid-flight: the genome that was being
@@ -3867,7 +3872,7 @@ server <- function(
     )
 
     # Clicks on the "Set one up" link of the Classical MLST step; main.R takes
-    # the user to Database > MLST Overview > Scheme Setup.
+    # the user to Database > Classical MLST > Scheme Setup.
     open_scheme_setup <- reactive(input$open_scheme_setup)
 
     list(

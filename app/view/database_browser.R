@@ -42,6 +42,7 @@ box::use(
 )
 
 box::use(
+  app / logic / cluster_watch[raise_cluster_alerts],
   app /
     logic /
     custom_fields[
@@ -61,6 +62,7 @@ box::use(
       append_amr_matrix
     ],
   app / logic / analysis_store[analyses_naming],
+  app / logic / clusters[append_cluster],
   app / logic / db_events,
   app / logic / db_guard[db_failed, guard_db, guard_db_read],
   app / logic / db_store,
@@ -72,7 +74,7 @@ box::use(
     MLST_COL_PREFIX
   ],
   app / logic / field_types[date_fields, FIXED_FIELD_TYPES],
-  app / logic / overview_ui[copies_note, hint_icon],
+  app / logic / overview_ui,
   app / logic / functions[table_loading],
   app / logic / geo[country_names, GEO_TYPE_LABELS],
   app / logic / db_sources[SOURCE_COL, SOURCE_LOCAL],
@@ -309,6 +311,15 @@ ui <- function(id) {
                   )
                 )
               ),
+              # In the sidebar, not a card header: this grid has no card to
+              # put a header on. The same two buttons as every overview
+              # table's, so the gesture is the one the rest of the app
+              # teaches.
+              div(
+                class = "sidebar-control-group",
+                div(class = "control-group-label", "Export"),
+                div(class = "browse-export", overview_ui$export_buttons(ns("export_entries")))
+              ),
               div(
                 class = "sidebar-control-group",
                 div(class = "control-group-label", "Remove isolates"),
@@ -469,6 +480,17 @@ server <- function(
       appended_amr_groups <- attr(df, "amr_gene_groups", exact = TRUE)
       appended_amr_labels <- attr(df, "amr_gene_labels", exact = TRUE)
 
+      # After the NA replacement for the same reason as the two above: an
+      # isolate the stored run never saw is NA, and "" would make that look
+      # like an answer - one the grid's level dropdown would then offer.
+      #
+      # Before the custom variables, because `header_groups()` reads the
+      # header's category order off the frame's column order: clusters are a
+      # typing result and belong beside MLST and AMR, with the user's own
+      # variables last.
+      df <- guard_db_read("Loading clusters", append_cluster(df, path))
+      appended_cluster <- attr(df, "cluster_cols", exact = TRUE)
+
       df <- guard_db_read("Loading custom variables", append_custom(df, path))
       appended_custom <- attr(df, "custom_cols", exact = TRUE)
 
@@ -478,6 +500,7 @@ server <- function(
       attr(df, "amr_gene_groups") <- appended_amr_groups
       attr(df, "amr_gene_labels") <- appended_amr_labels
       attr(df, "custom_cols") <- appended_custom
+      attr(df, "cluster_cols") <- appended_cluster
       # Tells the grid's render a fresh read from one it has already drawn
       # (see output$metadata_table): a re-read can return a frame equal to the
       # last one, so its contents cannot tell the two apart.
@@ -638,8 +661,20 @@ server <- function(
       if (is.null(cols)) character(0) else cols
     })
 
+    # Names of the appended cluster columns, one per stored threshold. Never
+    # editable: they are computed from the allele profiles, and cgMLST
+    # Clusters is the one place that writes them.
+    cluster_cols <- reactive({
+      df <- metadata_base()
+      if (is.null(df)) {
+        return(character(0))
+      }
+      cols <- attr(df, "cluster_cols", exact = TRUE)
+      if (is.null(cols)) character(0) else cols
+    })
+
     # The category every column sits under in the two-row header, named by
-    # column and in column order. The same four categories the field picker
+    # column and in column order. The same categories the field picker
     # groups by, so header and picker read as one scheme - except that AMR is
     # split by drug class / virulence-stress group rather than lumped under one
     # "AMR screening" span, which would say nothing a gene name doesn't.
@@ -656,12 +691,14 @@ server <- function(
       genes <- amr_gene_groups()
       mlst <- mlst_cols()
       custom <- custom_cols()
-      base <- setdiff(cols, c("isolate", names(genes), mlst, custom))
+      clusters <- cluster_cols()
+      base <- setdiff(cols, c("isolate", names(genes), mlst, custom, clusters))
 
       groups <- c(
         stats::setNames(rep("Sample metadata", length(base)), base),
         stats::setNames(rep("Classical MLST", length(mlst)), mlst),
         genes,
+        stats::setNames(rep("Clustering", length(clusters)), clusters),
         stats::setNames(rep("Custom variables", length(custom)), custom)
       )
       # Column order, so the sketch's contiguous-run detection sees the runs
@@ -847,6 +884,41 @@ server <- function(
       )
     }
 
+    # What the grid is showing, as a plain frame: the edits not saved yet
+    # included, and the columns the picker has hidden left out. An export
+    # that quietly differed from the screen - either by dropping the pending
+    # edits or by carrying columns the reader had put away - would be the
+    # harder of the two surprises to notice. Values go out raw: the AMR call
+    # marks and the date formatting are how the grid draws a cell, not what
+    # the cell holds, and a spreadsheet wants the latter.
+    visible_entries <- reactive({
+      current <- State$data
+      source <- if (is.data.frame(current)) current else metadata_base()
+      req(is.data.frame(source), nrow(source) > 0)
+      df <- grid_frame(source)
+      cols <- names(df)
+      # Read outside the branch so the dependency is taken either way:
+      # `picker_reported` is a plain flag, and a reactive that only looked at
+      # the picker once it was TRUE would never be told that it had turned.
+      picked <- input$col_picker
+      # Before the picker has reported, the grid hides the derived columns and
+      # nothing else - exactly as the render does, and not what
+      # picker_visibility() makes of an empty selection, which is everything.
+      hidden <- if (picker_reported) {
+        picker_visibility(picked, cols)$hide
+      } else {
+        c(mlst_cols(), amr_cols(), cluster_cols())
+      }
+      df[, setdiff(cols, hidden), drop = FALSE]
+    })
+
+    overview_ui$table_exports(
+      output,
+      "export_entries",
+      function() "database_entries",
+      visible_entries
+    )
+
     output$col_picker_ui <- renderUI({
       # This output reruns on every metadata_base() refresh - including a
       # Discard, which bumps reload_token() precisely to catch this grid up
@@ -903,6 +975,7 @@ server <- function(
             "Sample metadata",
             "Classical MLST",
             "AMR screening",
+            "Clustering",
             "Custom variables"
           ),
           names(choices)
@@ -928,7 +1001,7 @@ server <- function(
         # choices that stopped existing (see prev_selected above).
         selected = {
           all_values <- unlist(choices, use.names = FALSE)
-          default_visible <- setdiff(cols, c(mlst, amr))
+          default_visible <- setdiff(cols, c(mlst, amr, cluster_cols()))
           sel <- if (is.null(prev_selected)) {
             default_visible
           } else {
@@ -990,7 +1063,13 @@ server <- function(
     # discard or explicit "Reload Database"; main.R's reload notification warns
     # about the pending edits before offering that button.
     observeEvent(
-      db_events$revision(db_rev, "custom_fields", "isolates", "metadata"),
+      db_events$revision(
+        db_rev,
+        "custom_fields",
+        "isolates",
+        "metadata",
+        "clusters"
+      ),
       {
         if (!isTRUE(State$pending)) {
           reload_token(reload_token() + 1L)
@@ -1069,7 +1148,7 @@ server <- function(
       # ones additionally start hidden, until the user opts into their category;
       # once the picker has reported, the grid shows what it holds instead, so
       # a re-render never undoes the user's column choices.
-      derived <- c(mlst_cols(), amr_cols())
+      derived <- c(mlst_cols(), amr_cols(), cluster_cols())
       readonly_idx <- .dt_idx(cols, c(READONLY_COLS, derived))
       hidden_idx <- .dt_idx(
         cols,
@@ -1727,7 +1806,8 @@ server <- function(
       # The client never offers read-only cells, but the payload is not what
       # decides that.
       locked <- is.na(edits$column) |
-        edits$column %in% c(READONLY_COLS, mlst_cols(), amr_cols())
+        edits$column %in%
+          c(READONLY_COLS, mlst_cols(), amr_cols(), cluster_cols())
       defs <- custom_defs()
       dates <- date_cols()
       numeric_cols <- setdiff(names(df)[vapply(df, is.numeric, logical(1))], defs$column)
@@ -1942,7 +2022,7 @@ server <- function(
       # pending; report it the same way a reconciled write used to require,
       # even though the write itself no longer needs the reconciled table -
       # .reconcile_metadata() is reused here purely to compute that delta.
-      strip <- c(mlst_cols(), amr_cols(), custom_cols())
+      strip <- c(mlst_cols(), amr_cols(), custom_cols(), cluster_cols())
       edited <- State$data[, setdiff(names(State$data), strip), drop = FALSE]
       to_save <- .reconcile_metadata(edited, current)
       dropped <- setdiff(edited$isolate, to_save$isolate)
@@ -2058,7 +2138,7 @@ server <- function(
           },
           div(
             "Also delete their cgMLST allele sequences?",
-            hint_icon(
+            overview_ui$hint_icon(
               "allele sequences",
               paste(
                 "Kept sequences are reused when isolates with the same alleles",
@@ -2086,7 +2166,7 @@ server <- function(
                   if (nrow(named) == 1L) "s" else "",
                   if (length(isolates) == 1L) "this isolate" else "these isolates"
                 ),
-                hint_icon(
+                overview_ui$hint_icon(
                   "names in saved Analyses",
                   paste(
                     "Kept names record what a plot was drawn from. Removing them",
@@ -2112,7 +2192,7 @@ server <- function(
               )
             )
           },
-          copies_note(db_path())
+          overview_ui$copies_note(db_path())
         ),
         footer = tagList(
           modalButton("Cancel"),
@@ -2165,8 +2245,12 @@ server <- function(
         "metadata",
         "custom_fields",
         "amr",
-        "schema"
+        "schema",
+        "clusters"
       )
+      # A removed isolate can be the link that held a cluster together, so the
+      # saved definitions are run again, as after typing or a merge.
+      raise_cluster_alerts(db_path())
       showNotification(
         paste0(length(isolates), " isolate(s) removed from the database."),
         type = "message",

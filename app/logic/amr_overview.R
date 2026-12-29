@@ -3,7 +3,7 @@
 # AMR screening across a whole database: per-isolate screening outcome and
 # element counts, per-element prevalence and call quality, the element profiles
 # and groups of each element type (Resistance, Virulence, Stress) and the
-# provenance checks the "AMR Overview" view is built from. The elements are read
+# provenance checks the "AMR Screening" view is built from. The elements are read
 # from one source at a time - AMRFinderPlus's calls (`amr_results`) or abritamr's
 # curated summary of them (`amr_summary`) - the screening outcome always from
 # `amr_results` and `typing_provenance`.

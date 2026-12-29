@@ -2,7 +2,7 @@
 #
 # cgMLST across a whole database: per-isolate completeness and assembly
 # statistics, per-locus call and allele counts, their distributions and the
-# provenance checks the "cgMLST Overview" view is built from. Everything is
+# provenance checks the "cgMLST Typing" view is built from. Everything is
 # derived on read from `mlst`, `targets`, `scheme_overview`, `genome_hashes`
 # and `typing_provenance`.
 
