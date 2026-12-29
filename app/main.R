@@ -519,12 +519,16 @@ server <- function(id) {
     # with no typed isolate - a database created five seconds ago has nothing
     # to define a cluster over, and sending its owner to the panel before they
     # have typed anything is the noise this is meant not to be.
+    #
+    # Returns a function that shows the notice, or NULL when there is nothing to
+    # say: what it says is worked out behind the loading screen, and shown once
+    # that is gone.
     prompt_for_clusters <- function(path) {
       # Whatever the database open before this one had to say.
       removeNotification("no-cluster-definition", session = session)
       removeNotification("clusters-out-of-date", session = session)
       if (!length(path) || is.na(path) || !file.exists(path)) {
-        return(invisible(NULL))
+        return(NULL)
       }
       pending <- tryCatch(
         cluster_setup_pending(path),
@@ -533,34 +537,35 @@ server <- function(id) {
       if (!isTRUE(pending)) {
         return(prompt_for_stale_clusters(path))
       }
-      showNotification(
-        ui = tagList(
-          icon("circle-nodes"),
-          " ",
-          tags$strong("No cluster definition yet"),
-          tags$br(),
-          paste(
-            "Clusters in this database are provisional until one is saved:",
-            "the panels open at a default distance and no cluster carries a",
-            "label that can be quoted in a report."
-          ),
-          div(
-            class = "mt-1",
-            actionButton(
-              ns("open_clusters"),
-              label = "Set up clusters",
-              icon = icon("circle-nodes"),
-              class = "btn-sm btn-primary w-100"
+      function() {
+        showNotification(
+          ui = tagList(
+            icon("circle-nodes"),
+            " ",
+            tags$strong("No cluster definition yet"),
+            tags$br(),
+            paste(
+              "Clusters in this database are provisional until one is saved:",
+              "the panels open at a default distance and no cluster carries a",
+              "label that can be quoted in a report."
+            ),
+            div(
+              class = "mt-1",
+              actionButton(
+                ns("open_clusters"),
+                label = "Set up clusters",
+                icon = icon("circle-nodes"),
+                class = "btn-sm btn-primary w-100"
+              )
             )
-          )
-        ),
-        id = "no-cluster-definition",
-        duration = NULL,
-        closeButton = TRUE,
-        type = "message",
-        session = session
-      )
-      invisible(NULL)
+          ),
+          id = "no-cluster-definition",
+          duration = NULL,
+          closeButton = TRUE,
+          type = "message",
+          session = session
+        )
+      }
     }
 
     # Typing, a merge and a removal update the saved definitions themselves.
@@ -577,38 +582,39 @@ server <- function(id) {
         error = or_log("Checking the cluster definitions", integer(0))
       )
       if (!length(stale)) {
-        return(invisible(NULL))
+        return(NULL)
       }
-      showNotification(
-        ui = tagList(
-          icon("triangle-exclamation"),
-          " ",
-          tags$strong("Cluster labels are out of date"),
-          tags$br(),
-          sprintf(
-            paste(
-              "The isolates changed since %s last ran. Until updated, plots,",
-              "reports and Browse Entries show the old labels."
+      function() {
+        showNotification(
+          ui = tagList(
+            icon("triangle-exclamation"),
+            " ",
+            tags$strong("Cluster labels are out of date"),
+            tags$br(),
+            sprintf(
+              paste(
+                "The isolates changed since %s last ran. Until updated, plots,",
+                "reports and Browse Entries show the old labels."
+              ),
+              paste(cluster_column(stale), collapse = ", ")
             ),
-            paste(cluster_column(stale), collapse = ", ")
-          ),
-          div(
-            class = "mt-1",
-            actionButton(
-              ns("update_clusters"),
-              label = "Update all definitions",
-              icon = icon("rotate"),
-              class = "btn-sm btn-primary w-100"
+            div(
+              class = "mt-1",
+              actionButton(
+                ns("update_clusters"),
+                label = "Update all definitions",
+                icon = icon("rotate"),
+                class = "btn-sm btn-primary w-100"
+              )
             )
-          )
-        ),
-        id = "clusters-out-of-date",
-        duration = NULL,
-        closeButton = TRUE,
-        type = "warning",
-        session = session
-      )
-      invisible(NULL)
+          ),
+          id = "clusters-out-of-date",
+          duration = NULL,
+          closeButton = TRUE,
+          type = "warning",
+          session = session
+        )
+      }
     }
 
     observeEvent(input$update_clusters, {
@@ -1118,9 +1124,16 @@ server <- function(id) {
       # In a tick of its own, so that the line above is on screen first.
       later_in_session(session, function() {
         # After the flush in which the panels take up what is read here.
-        on.exit(later_in_session(session, function() w$hide(), delay = 0.1))
+        notice <- NULL
+        on.exit(later_in_session(session, function() {
+          w$hide()
+          if (!is.null(notice)) {
+            # Once the overlay has faded out.
+            later_in_session(session, notice, delay = 0.5)
+          }
+        }, delay = 0.1))
         db_opened(TRUE)
-        prompt_for_clusters(path)
+        notice <- prompt_for_clusters(path)
       }, delay = 0.1)
     })
 
