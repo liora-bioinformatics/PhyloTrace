@@ -6266,6 +6266,26 @@ html .shiny-bound-output[id^="app-typing-"] {
     // border-radius: 8px;
 }
 
+// An overlay bound to an element fills that element. waiter gives it the
+// element's offsetHeight in px instead, which is rounded: a 632.5px panel got a
+// 633px overlay, the page became 1px too tall and both window scrollbars
+// appeared. bslib answers the narrower panels with a `resize` event, on which
+// waiter measured again, the scrollbars went, and so on for as long as the
+// overlay was up (PB-90, PB-117). Tested in
+// tests/testthat/test-overlay_flicker.R.
+//
+// inset needs the element to be the overlay's containing block, or the overlay
+// would cover the navbar too. :where() keeps a position the element already has.
+:where(:has(> .waiter-local)) {
+    position: relative;
+}
+
+.waiter-local {
+    inset: 0 !important;
+    width: auto !important;
+    height: auto !important;
+}
+
 
 // Plot tab strip: one row that scrolls sideways instead of wrapping. The card
 // header is a fixed 49px, so a wrapped second row pushed the first one (and
