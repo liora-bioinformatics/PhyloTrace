@@ -1614,7 +1614,7 @@ server <- function(
       shiny$isolate({
         w <- session$clientData[[paste0("output_", ns("mst_plot"), "_width")]]
         h <- session$clientData[[paste0("output_", ns("mst_plot"), "_height")]]
-        # Before the first layout pass: the panel's own 16:9 shape.
+        # Before the first layout pass: a typical panel shape.
         c(
           if (is.null(w) || w < 200) 1200 else w,
           if (is.null(h) || h < 200) 675 else h
@@ -1910,7 +1910,7 @@ server <- function(
       # Shown while the stage has `.is-loading`; see app/js/plot-reveal.js.
       loading <- plot_loading_overlay()
 
-      # The canvas is sized by CSS (.mst-canvas-wrap's --mst-aspect), not by
+      # The canvas is sized by CSS (.mst-canvas-wrap), not by
       # clientData and not by a user control.
       #
       # It used to be read right here from session$clientData, which made this
@@ -1921,11 +1921,9 @@ server <- function(
       # "Rendering plot_area" / "Rendering mst_plot" pairs in the log, and it
       # re-created the whole widget each time round.
       #
-      # There used to be a user-facing aspect-ratio slider too. It is gone: the
-      # ratio is fixed at 16:9 (see .mst-canvas-wrap in main.scss) — the
-      # standard shape for a figure that is going to be screenshotted,
-      # presented or dropped into a document, which the downloaded HTML always
-      # will be. Nothing reactive is left in here, so this renders once per
+      # There is no aspect-ratio control either: the canvas fills the stage, so
+      # the legend and the caption stay at the panel's edges whichever sidebars
+      # are open. Nothing reactive is left in here, so this renders once per
       # Generate.
       shiny$div(
         class = "viz-plot-stage mst-stage",

@@ -249,57 +249,97 @@ test_that("a hub off the graph centre is still where the drawing fans from", {
   expect_identical(coords$id[coords$root], "n5")
 })
 
-test_that("close pairs found through the grid are exactly the close pairs", {
+# How often a node of `radius` lies on another node, or on a branch that is not
+# its own.
+collisions <- function(z, from, to, radius) {
+  r <- rep_len(radius, nrow(z))
+  f <- match(from, z$id)
+  t <- match(to, z$id)
+  d <- as.matrix(stats::dist(cbind(z$x, z$y)))
+  nodes <- sum(d[upper.tri(d)] < (outer(r, r, "+")[upper.tri(d)] - 1e-6))
+  branches <- sum(vapply(
+    seq_along(f),
+    function(i) {
+      k <- setdiff(seq_len(nrow(z)), c(f[[i]], t[[i]]))
+      sum(vapply(
+        k,
+        function(v) {
+          impl$.point_seg_dist(
+            z$x[[v]], z$y[[v]],
+            z$x[[f[[i]]]], z$y[[f[[i]]]], z$x[[t[[i]]]], z$y[[t[[i]]]]
+          ) < r[[v]] - 1e-6
+        },
+        logical(1)
+      ))
+    },
+    numeric(1)
+  ))
+  c(nodes = nodes, branches = branches)
+}
+
+test_that("a limb's outline covers everything drawn in it", {
+  # The no-crossing guarantee rests on this: a point of a branch outside the
+  # outline could meet a neighbouring limb.
   set.seed(4)
-  x <- runif(300, 0, 400)
-  y <- runif(300, 0, 400)
-  h <- 18
-  grid <- impl$.near_pairs(x, y, h)
-  d <- as.matrix(stats::dist(cbind(x, y)))
-  brute <- which(d < h & upper.tri(d), arr.ind = TRUE)
-  key <- function(p) sort(paste(pmin(p[, 1], p[, 2]), pmax(p[, 1], p[, 2])))
-  expect_identical(key(grid), key(brute))
+  rings <- seq(0, 1, length.out = impl$MST_PACK_RINGS + 1L)^1.5 * 500
+  for (k in 1:40) {
+    a <- c(runif(1, 5, 300), runif(1, -200, 200))
+    b <- c(runif(1, 5, 300), runif(1, -200, 200))
+    out <- impl$.limb_outlines(
+      a[[1]], a[[2]], b[[1]], b[[2]], 6, 1L, 1L, rings
+    )
+    s <- seq(0, 1, length.out = 200)
+    x <- a[[1]] + s * (b[[1]] - a[[1]])
+    y <- a[[2]] + s * (b[[2]] - a[[2]])
+    ring <- findInterval(sqrt(x^2 + y^2), rings, all.inside = TRUE)
+    expect_true(all(atan2(y, x) >= out$lines_lo[ring, 1] - 1e-9))
+    expect_true(all(atan2(y, x) <= out$lines_hi[ring, 1] + 1e-9))
+  }
 })
 
-test_that("relaxing a crowded fan clears every node at its exact length", {
-  # Forty leaves on one hub at four lengths, ten in a row at each: the
-  # proportional fan gives each 9 degrees, eight pixels of arc at the shortest
-  # length for a node twelve across. Clearing them needs the ends of each run
-  # turned by about a quarter of the turn relaxing is allowed.
+test_that("a crowded fan clears every node at its exact length", {
+  # Forty leaves on one hub at four lengths, ten in a row at each: shared out
+  # evenly each gets 9 degrees, eight pixels of arc at the shortest length for a
+  # node twelve across.
   leaves <- paste0("l", 1:40)
   from <- rep("hub", 40)
   ids <- c("hub", leaves)
   len <- mst_plot$mst_edge_lengths(rep(1:4, each = 10), "log")$length
-  radius <- rep(6, length(ids))
-  clashes <- function(z) {
-    d <- as.matrix(stats::dist(cbind(z$x, z$y)))
-    diag(d) <- Inf
-    sum(d < 12 - 1e-6) / 2
-  }
-  plain <- mst_plot$mst_layout(from, leaves, len, ids)
-  relaxed <- mst_plot$mst_layout(
-    from, leaves, len, ids, radius = radius, relax = TRUE
-  )
-  expect_gt(clashes(plain), 0)
-  expect_identical(clashes(relaxed), 0)
-  ix <- stats::setNames(seq_len(nrow(relaxed)), relaxed$id)
-  drawn <- sqrt(
-    (relaxed$x[ix[leaves]] - relaxed$x[ix[["hub"]]])^2 +
-      (relaxed$y[ix[leaves]] - relaxed$y[ix[["hub"]]])^2
-  )
-  expect_equal(drawn, len, tolerance = 1e-8)
+  coords <- mst_plot$mst_layout(from, leaves, len, ids, radius = 6)
+  expect_identical(sum(collisions(coords, from, leaves, 6)), 0)
+  expect_identical(attr(coords, "crowding"), 0)
+  expect_equal(sqrt(
+    (coords$x[-1] - coords$x[[1]])^2 + (coords$y[-1] - coords$y[[1]])^2
+  ), len, tolerance = 1e-8)
 })
 
-test_that("a drawing with nothing to clear is not moved by relaxing", {
-  edges <- random_tree(12L, "binary")
-  ids <- paste0("n", 1:12)
-  len <- rep(200, nrow(edges))
-  plain <- mst_plot$mst_layout(edges$from, edges$to, len, ids)
-  relaxed <- mst_plot$mst_layout(
-    edges$from, edges$to, len, ids, radius = 4, relax = TRUE
+test_that("no node lies on another or on a branch that is not its own", {
+  set.seed(8)
+  for (n in c(12L, 60L, 150L)) {
+    edges <- random_tree(n, "random")
+    w <- sample(c(1, 1, 2, 3, 8, 60), nrow(edges), replace = TRUE)
+    ids <- paste0("n", seq_len(n))
+    len <- mst_plot$mst_edge_lengths(w, "log")$length
+    coords <- mst_plot$mst_layout(edges$from, edges$to, len, ids, radius = 5)
+    expect_identical(sum(collisions(coords, edges$from, edges$to, 5)), 0)
+  }
+})
+
+test_that("a tree with no room for its nodes says so and still does not cross", {
+  # Two hundred equal branches on one hub: 1.7 pixels of arc for each node.
+  from <- c(rep("hub", 200), paste0("l", 1:20))
+  to <- c(paste0("l", 1:200), paste0("m", 1:20))
+  ids <- unique(c(from, to))
+  coords <- mst_plot$mst_layout(
+    from, to, rep(54, length(from)), ids, radius = 8
   )
-  expect_equal(relaxed$x, plain$x)
-  expect_equal(relaxed$y, plain$y)
+  expect_gt(attr(coords, "crowding"), 0)
+  expect_identical(mst_plot$mst_count_crossings(coords, from, to), 0L)
+  small <- mst_plot$mst_layout(
+    from, to, rep(54, length(from)), ids, radius = 0.5
+  )
+  # Smaller nodes need less, which is how the fit clears such a tree.
+  expect_lt(attr(small, "crowding"), attr(coords, "crowding"))
 })
 
 test_that("the layout cache hands back exactly what a fresh solve makes", {
@@ -307,13 +347,13 @@ test_that("the layout cache hands back exactly what a fresh solve makes", {
   ids <- paste0("n", 1:40)
   len <- rep(60, nrow(edges))
   fresh <- mst_plot$mst_layout(
-    edges$from, edges$to, len, ids, radius = 8, relax = TRUE
+    edges$from, edges$to, len, ids, radius = 8
   )
   first <- impl$.cached_layout(
-    edges$from, edges$to, len, ids, radius = 8, relax = TRUE
+    edges$from, edges$to, len, ids, radius = 8
   )
   again <- impl$.cached_layout(
-    edges$from, edges$to, len, ids, radius = 8, relax = TRUE
+    edges$from, edges$to, len, ids, radius = 8
   )
   expect_identical(first, fresh)
   expect_identical(again, fresh)
@@ -739,8 +779,10 @@ test_that("no region on a real-shaped tree covers a node outside it", {
   ids <- unique(c(edges$from, edges$to))
   cl <- mst_plot$mst_clusters(ids, edges$from, edges$to, w, 5)
   lens <- mst_plot$mst_edge_lengths(w, "log", spread = 15)
-  coords <- mst_plot$mst_layout(edges$from, edges$to, lens$length, ids)
   radius <- rep(14, length(ids))
+  coords <- mst_plot$mst_layout(
+    edges$from, edges$to, lens$length, ids, radius = radius
+  )
   blobs <- mst_plot$mst_cluster_blobs(
     coords, cl$node, cl$edge, edges$from, edges$to,
     radius = radius, pad = 40
@@ -767,8 +809,10 @@ test_that("node sizes that vary do not widen a region past its neighbours", {
   ids <- unique(c(edges$from, edges$to))
   cl <- mst_plot$mst_clusters(ids, edges$from, edges$to, w, 5)
   lens <- mst_plot$mst_edge_lengths(w, "log", spread = 15)
-  coords <- mst_plot$mst_layout(edges$from, edges$to, lens$length, ids)
   radius <- sample(c(6, 6, 6, 6, 16), length(ids), replace = TRUE)
+  coords <- mst_plot$mst_layout(
+    edges$from, edges$to, lens$length, ids, radius = radius
+  )
   for (pad in c(0, 14, 60)) {
     blobs <- mst_plot$mst_cluster_blobs(
       coords, cl$node, cl$edge, edges$from, edges$to,
@@ -1677,91 +1721,40 @@ test_that("the cap multiplier is a control, not just a constant", {
             max(tight$coords$x) - min(tight$coords$x))
 })
 
-test_that("a branch leaving a cluster is swung out of it, at its own length", {
-  # Ordering the fan is not enough on a real collection: a node in no cluster is
-  # usually surrounded by *unrelated* subtrees the radial layout packed against
-  # it, which no choice of wedge reaches. Swinging the branch does reach it —
-  # and it swings at the length it had, so the allelic distance the branch
-  # stands for is untouched.
-  #
-  # A parent with two cluster arms above it and the straggler placed between
-  # them, which is the shape that reads as a hole in the shading.
-  x <- c(0, -40, 40, 0)
-  y <- c(0, 90, 90, 100)
-  cl <- c("A", "A", "A", NA)
-  rad <- rep(6, 4)
-  skel <- list(
-    x = x[1:3], y = y[1:3], r = rep(60, 3),
-    seg = matrix(numeric(0), 0, 4), seg_r = numeric(0)
+test_that("a cluster's branches stay together, the ones leaving it aside", {
+  # Six leaves on a hub, alternately in its cluster and not: around the hub the
+  # clustered ones come out as one run, so their region is one shape.
+  leaves <- paste0("l", 1:6)
+  coords <- mst_plot$mst_layout(
+    c("up", rep("hub", 6)), c("hub", leaves), rep(90, 7),
+    c("up", "hub", leaves),
+    cluster = c(NA, "A", rep(c("A", NA), 3)), radius = 6
   )
-  # Where the fan left it, the region covers it outright.
-  expect_lt(impl$.cluster_reach(x[[4]], y[[4]], skel), 0)
-
-  out <- impl$.push_out_of_clusters(
-    x, y,
-    parent = c(NA, 1L, 1L, 1L),
-    subtree = list(1:4, 2L, 3L, 4L),
-    cl = cl,
-    radius = rad,
-    f = c(1L, 1L, 1L),
-    t = c(2L, 3L, 4L),
-    skel = skel
-  )
-  # Clear of it now.
-  expect_gt(impl$.cluster_reach(out$x[[4]], out$y[[4]], skel), 0)
-  # Swung, not moved: the branch is exactly as long as it was.
-  expect_equal(
-    sqrt((out$x[[4]] - out$x[[1]])^2 + (out$y[[4]] - out$y[[1]])^2),
-    100
-  )
-  # The cluster's own nodes did not move at all.
-  expect_equal(out$x[1:3], x[1:3])
-  expect_equal(out$y[1:3], y[1:3])
+  at <- atan2(coords$y[3:8] - coords$y[[2]], coords$x[3:8] - coords$x[[2]])
+  inside <- rep(c(TRUE, FALSE), 3)[order(at)]
+  # One run on the circle: membership changes twice going round it.
+  expect_identical(sum(inside != c(inside[-1], inside[[1]])), 2L)
 })
 
-test_that("the swing keeps every promise the plain layout made", {
-  # It gives up the wedges that made the layout crossing-free, so it checks for
-  # crossings itself — and it must not trade one collision for another.
+test_that("a clustering keeps every promise the plain layout makes", {
   set.seed(5)
   edges <- random_tree(50, "random")
   w <- sample(c(1, 1, 2, 3, 40, 90), nrow(edges), replace = TRUE)
   ids <- unique(c(edges$from, edges$to))
   cl <- mst_plot$mst_clusters(ids, edges$from, edges$to, w, 5)
   len <- mst_plot$mst_edge_lengths(w, "log", spread = 15)$length
-  plain <- mst_plot$mst_layout(edges$from, edges$to, len, ids)
-  swung <- mst_plot$mst_layout(
-    edges$from, edges$to, len, ids,
-    cluster = cl$node, radius = 12, pad = 25
+  coords <- mst_plot$mst_layout(
+    edges$from, edges$to, len, ids, cluster = cl$node, radius = 6
   )
-
   expect_identical(
-    mst_plot$mst_count_crossings(swung, edges$from, edges$to), 0L
+    mst_plot$mst_count_crossings(coords, edges$from, edges$to), 0L
   )
-  # No pair of nodes brought closer together than the plain layout's tightest.
-  spacing <- function(z) {
-    d <- as.matrix(stats::dist(cbind(z$x, z$y)))
-    diag(d) <- Inf
-    min(d)
-  }
-  expect_gte(spacing(swung), spacing(plain) - 1e-9)
-  # Every branch still exactly as long as its allelic distance earned it.
-  blen <- function(z) {
-    ix <- stats::setNames(seq_len(nrow(z)), z$id)
-    sqrt((z$x[ix[edges$to]] - z$x[ix[edges$from]])^2 +
-      (z$y[ix[edges$to]] - z$y[ix[edges$from]])^2)
-  }
-  expect_equal(blen(swung), blen(plain))
-})
-
-test_that("the segment-crossing test answers for every segment it is given", {
-  # Same trap as .point_seg_dist: vectorised over the second argument, so it
-  # cannot be written with ifelse().
-  cross <- impl$.crosses_any(0, 0, 10, 0, c(5, 50), c(-5, -5), c(5, 50), c(5, 5), 1e-9)
-  expect_true(cross)
-  # The crossing is the *second* segment — an implementation that only looked at
-  # the first would miss it.
-  expect_true(impl$.crosses_any(0, 0, 10, 0, c(50, 5), c(-5, -5), c(50, 5), c(5, 5), 1e-9))
-  expect_false(impl$.crosses_any(0, 0, 10, 0, c(50, 60), c(-5, -5), c(50, 60), c(5, 5), 1e-9))
+  expect_identical(sum(collisions(coords, edges$from, edges$to, 6)), 0)
+  ix <- stats::setNames(seq_len(nrow(coords)), coords$id)
+  expect_equal(sqrt(
+    (coords$x[ix[edges$to]] - coords$x[ix[edges$from]])^2 +
+      (coords$y[ix[edges$to]] - coords$y[ix[edges$from]])^2
+  ), len)
 })
 
 test_that("switching the regions on does not move a single node", {
@@ -1932,7 +1925,7 @@ test_that("the fit shrinks nodes as a collection crowds its drawing", {
   }
 })
 
-test_that("with nothing clustered the fan is the plain proportional one", {
+test_that("with nothing clustered the layout is the plain one", {
   # `cl` is all-NA when no clustering is in play, and the membership test
   # answers FALSE for every child of an NA parent — which read as "every branch
   # leaves the cluster" and re-ordered every fan in the tree. A node in no
@@ -1943,10 +1936,10 @@ test_that("with nothing clustered the fan is the plain proportional one", {
   ids <- unique(c(edges$from, edges$to))
   len <- mst_plot$mst_edge_lengths(w, "log", spread = 15)$length
 
-  plain <- mst_plot$mst_layout(edges$from, edges$to, len, ids)
+  plain <- mst_plot$mst_layout(edges$from, edges$to, len, ids, radius = 10)
   none <- mst_plot$mst_layout(
     edges$from, edges$to, len, ids,
-    cluster = rep(NA_character_, length(ids)), radius = 10, pad = 20
+    cluster = rep(NA_character_, length(ids)), radius = 10
   )
   expect_equal(none$x, plain$x)
   expect_equal(none$y, plain$y)
@@ -1956,7 +1949,24 @@ test_that("with nothing clustered the fan is the plain proportional one", {
   empty <- mst_plot$mst_clusters(ids, edges$from, edges$to, w, 0)$node
   quiet <- mst_plot$mst_layout(
     edges$from, edges$to, len, ids,
-    cluster = empty, radius = 10, pad = 20
+    cluster = empty, radius = 10
   )
   expect_equal(quiet$x, plain$x)
+})
+
+test_that("a container resize re-frames around the legend, not with vis.js's fit", {
+  # The visNetwork binding calls network.fit() whenever its container resizes.
+  after <- mst_plot$build_mst_visnetwork(
+    demo_graph(), demo_meta(), base_opts()
+  )$x$events$afterDrawing
+  expect_true(grepl(
+    "this.fit=function(){this.__ptFitted=false;this.redraw();}",
+    after,
+    fixed = TRUE
+  ))
+  # Without an extent the framing itself falls back on vis.js's fit(), which
+  # must then stay vis.js's own or the two would call each other forever.
+  bare <- impl$.drawn_js(extent = NULL)
+  expect_true(grepl("this.fit({animation:false})", bare, fixed = TRUE))
+  expect_false(grepl("this.fit=function", bare, fixed = TRUE))
 })

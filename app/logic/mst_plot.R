@@ -33,12 +33,13 @@
 #    renderer silently won: switching clusters on with a mapping active changed
 #    nothing at all on the canvas.
 #
-# 4. The layout starts crossing-free by construction (equal-angle; see
-#    mst_layout), because a crossing in a tree is a false relationship — two
-#    lineages appear to touch where no edge exists. It gives that up only where
-#    nodes would otherwise sit on top of each other, which on a large
-#    collection is most of them: branches are then turned, never lengthened,
-#    until every node is clear (.relax_collisions).
+# 4. The layout is crossing-free by construction, at every size (see mst_layout),
+#    because a crossing in a tree is a false relationship: two lineages appear
+#    to touch where no edge exists. The same goes for a node lying on a branch
+#    that is not its own, which is avoided wherever the branch lengths leave
+#    room. An earlier version turned branches afterwards until no two nodes
+#    overlapped, and paid for it with both: on a 263-node collection 4 pairs of
+#    branches crossed and 110 times a node sat on a foreign branch.
 
 box::use(
   htmltools[htmlEscape],
@@ -94,33 +95,41 @@ MST_MAX_EDGE_MULT <- 7
 # nodes overlap into the single blob they are supposed to be distinguished from.
 MST_NODE_EDGE_FRAC <- 0.42
 
-# Widest cone a subtree may be given. Below 180 degrees a cone is convex, and a
-# convex cone is closed under adding vectors that lie inside it — which is the
-# induction step that makes the layout crossing-free: a child's cone is a
-# sub-interval of its parent's with its apex inside it, so it cannot escape.
-# Only the root's full circle is exempt, and its children are clamped to this on
-# the way out.
-MST_MAX_CONE <- pi * 0.9
-
-
-# Daylight kept between two node rims once they are pushed apart, as a share of
-# the largest radius: enough for two dots to read as two rather than as one
-# with a notch in it.
-MST_NODE_GAP_FRAC <- 0.25
-
-# Budget of the collision pass (.relax_collisions()). Sixty rounds settle the
-# 972-node reference collection to no overlapping pair at its fitted node size;
-# candidate pairs are re-gathered every few rounds because a node moves.
-MST_RELAX_ITERS <- 120L
-MST_RELAX_REFRESH <- 5L
-# Furthest a branch may be turned away from the direction the fan gave it, so
-# relaxing never reorganises the drawing — it only opens it up. A quarter turn:
-# at a third of one, 16 of the reference collection's nodes stayed overlapped.
-MST_RELAX_MAX_SWING <- pi / 2
-# Largest turn one round may make, in radians, and the share of a node's push
-# passed on to the branch above it (which moves the whole limb, not one leaf).
-MST_RELAX_STEP <- 0.12
-MST_RELAX_PARENT_SHARE <- 0.35
+# Rings a limb's outline is taken in (.limb_outlines()). More rings pack tighter
+# and cost time in proportion.
+MST_PACK_RINGS <- 96L
+# Room kept between two branches for the whole-number positions vis-network
+# rounds a node to, in graph units.
+MST_LINE_SLACK <- 0.75
+# Widest angle a limb may reach to either side of the branch it hangs from, as
+# seen from the node above. Below a quarter turn, so a limb always stays in
+# front of that node and its outline is a plain interval of angles.
+MST_LIMB_SIDE <- 88 * pi / 180
+# Widest fan of any node but the root, which has the full circle.
+MST_MAX_FAN <- 1.5 * pi
+# How narrow a fan may be closed to spare the nodes around it. Which one packs a
+# dense tree better depends on the tree, so both are tried.
+MST_MIN_FAN <- c(0.7, 0.3) * pi
+# Passes over the tree: those spent on improving a drawing, and the most it may
+# take to reach a first one.
+MST_PACK_TRIES <- 14L
+MST_PACK_PASSES <- 60L
+# Gaps between nodes to try, widest first, as multiples of the largest radius.
+# Fewer on a large collection, where a wide gap never fits and each try costs a
+# tenth of a second.
+MST_NODE_GAPS <- c(3, 2, 1.2, 0.8, 0.4)
+MST_NODE_GAPS_LARGE <- c(1.2, 0.4)
+MST_PACK_LARGE <- 500L
+# What a wider gap is worth against a smaller drawing: at 0.2, doubling the gap
+# makes up for a drawing 15% larger.
+MST_GAP_WORTH <- 0.2
+# Share of nodes that may lack clear space before the fit draws nodes smaller,
+# by how much each time (the second where a tenth of the nodes lack it), and the
+# radius on screen it stops at, in pixels.
+MST_CROWDING_MAX <- 0.01
+MST_CROWDING_SHRINK <- 0.7
+MST_CROWDING_SHRINK_FAST <- 0.5
+MST_NODE_MIN_PX <- 1.2
 
 # How far a level branch's end is lifted (.unlevel_branches()): one graph unit,
 # the smallest step vis-network keeps of a node position.
@@ -348,12 +357,9 @@ mst_edge_lengths <- function(
 
 # The node the drawing is fanned out from: the busiest one.
 #
-# The root is the only node whose children share a full circle; every other fan
-# is capped below half of one (MST_MAX_CONE). A cgMLST MST is star-shaped — the
-# 991-isolate reference collection has one node with a hundred branches — and
-# rooted at the graph centre, which there was a pass-through node of degree two,
-# that hub's hundred children were packed into a cone of 162 degrees and most of
-# them drawn on top of each other. Rooted at the hub they get the whole circle.
+# The root is the only node whose children share a full circle (MST_MAX_FAN). A
+# cgMLST MST is star-shaped — the 991-isolate reference collection has one node
+# with a hundred branches — and that hub needs all of it.
 # Ties go to the more central node, then to the one holding more isolates; a
 # tree with no node of degree three (a path) keeps the plain centre.
 .root_node <- function(nb, n, weight = NULL) {
@@ -379,444 +385,476 @@ mst_edge_lengths <- function(
   hubs[[1]]
 }
 
-# Orientation, vectorised over the second segment. Not written with ifelse():
-# its result takes the length of the *test*, which collapses the answer to one
-# element the moment the tolerance comparison is scalar (see .point_seg_dist).
-.orient_all <- function(ax, ay, bx, by, cx, cy, eps) {
-  v <- (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-  o <- sign(v)
-  o[abs(v) <= eps] <- 0
-  o
+# The node whose largest limb is smallest: the middle of the tree by node count.
+# Rooted here a collection with several big hubs shares the full circle between
+# them, where rooting at the busiest hub hands the others half of it.
+.balance_node <- function(tree) {
+  n <- length(tree$parent)
+  largest <- rep(0L, n)
+  for (v in tree$order[-1]) {
+    p <- tree$parent[[v]]
+    largest[[p]] <- max(largest[[p]], tree$size[[v]])
+  }
+  worst <- pmax(largest, length(tree$order) - tree$size)
+  tree$order[[which.min(worst[tree$order])]]
 }
 
-# Does segment a-b cross any of the segments c-d? Endpoints shared between two
-# segments count as touching, not crossing — every pair of branches meeting at a
-# node does that, so they are excluded by the caller rather than here.
-.crosses_any <- function(ax, ay, bx, by, cx, cy, dx, dy, eps) {
-  d1 <- .orient_all(cx, cy, dx, dy, ax, ay, eps)
-  d2 <- .orient_all(cx, cy, dx, dy, bx, by, eps)
-  d3 <- .orient_all(ax, ay, bx, by, cx, cy, eps)
-  d4 <- .orient_all(ax, ay, bx, by, dx, dy, eps)
-  any(d1 * d2 < 0 & d3 * d4 < 0)
+# The tree hung from `root`: parent, incoming branch length, depth, children,
+# nodes per limb, and the order that visits every parent before its children.
+# compute_mst() cannot produce a disconnected graph, but a hand-built one in a
+# test could, and laying out the reachable part beats dropping vertices.
+.hang_tree <- function(adj, n, root) {
+  parent <- rep(NA_integer_, n)
+  plen <- numeric(n)
+  depth <- integer(n)
+  children <- vector("list", n)
+  order <- integer(n)
+  order[[1]] <- root
+  tail <- 1L
+  head_i <- 1L
+  while (head_i <= tail) {
+    v <- order[[head_i]]
+    head_i <- head_i + 1L
+    down <- !adj$nb[[v]] %in% parent[[v]]
+    kids <- adj$nb[[v]][down]
+    if (length(kids)) {
+      children[[v]] <- kids
+      parent[kids] <- v
+      plen[kids] <- adj$wt[[v]][down]
+      depth[kids] <- depth[[v]] + 1L
+      order[tail + seq_along(kids)] <- kids
+      tail <- tail + length(kids)
+    }
+  }
+  order <- order[seq_len(tail)]
+  size <- rep(1L, n)
+  for (v in rev(order)) {
+    size[[v]] <- 1L + sum(size[children[[v]]])
+  }
+  list(
+    parent = parent,
+    plen = plen,
+    depth = depth,
+    children = children,
+    order = order,
+    size = size,
+    root = root
+  )
 }
 
-# How far a point is from the *drawn* cluster regions: the member discs and the
-# bands along the branches inside a cluster, at the widths they will be painted
-# at. Nothing here depends on where the unclustered nodes are, which is what
-# lets `.push_out_of_clusters()` move them against it without chasing its own
-# tail.
-.cluster_reach <- function(px, py, skel) {
-  # One vector pass per *point*, not per skeleton shape: the search below asks
-  # this seventy-odd times per branch it is placing, and a cluster of 175 nodes
-  # is 350 shapes. Looping over the shapes made a single render take a second.
-  vapply(
-    seq_along(px),
+# Lowest and highest angle per ring and limb, from spans given one by one.
+.ring_extent <- function(key, lo, hi, limbs) {
+  low <- matrix(Inf, MST_PACK_RINGS, limbs)
+  high <- matrix(-Inf, MST_PACK_RINGS, limbs)
+  # The last write to a cell wins, so the extreme is written last.
+  o <- order(lo, decreasing = TRUE)
+  low[key[o]] <- lo[o]
+  o <- order(hi)
+  high[key[o]] <- hi[o]
+  list(lo = low, hi = high)
+}
+
+# The outline of every limb hanging from a node, as seen from that node: which
+# angles it covers in each of MST_PACK_RINGS rings around it. The node is the
+# origin and every limb points along angle 0.
+#
+# Two outlines come back. `lines_*` is the branches alone, which must not
+# overlap or two of them would cross. `full_*` adds the nodes at their drawn
+# size plus half the gap, which is what keeps a node off another node and off a
+# branch that is not its own.
+#
+# `x`, `y` are the nodes, `ux`, `uy` the upper end of the branch reaching each,
+# `reach` the node's radius plus half the gap, `limb` the limb it belongs to.
+.limb_outlines <- function(ux, uy, x, y, reach, limb, limbs, rings) {
+  dx <- x - ux
+  dy <- y - uy
+  len2 <- pmax(dx^2 + dy^2, 1e-12)
+  # Along a straight line the angle only ever turns one way, and the distance
+  # falls to the closest point and rises after it. Cut there, each half meets a
+  # ring boundary once, so its ends inside a ring bound its angles exactly.
+  near <- -(ux * dx + uy * dy) / len2
+  cut <- pmin(1, pmax(0, near))
+  off2 <- (ux + near * dx)^2 + (uy + near * dy)^2
+  i <- rep(seq_along(x), 2L)
+  side <- rep(c(-1, 1), each = length(x))
+  from <- c(rep(0, length(x)), cut)
+  to <- c(cut, rep(1, length(x)))
+  used <- to - from > 1e-9
+  i <- i[used]
+  side <- side[used]
+  from <- from[used]
+  to <- to[used]
+  dist_at <- function(s) sqrt((ux[i] + s * dx[i])^2 + (uy[i] + s * dy[i])^2)
+  d_from <- dist_at(from)
+  d_to <- dist_at(to)
+  inner <- pmin(d_from, d_to)
+  outer <- pmax(d_from, d_to)
+
+  first <- findInterval(inner, rings, all.inside = TRUE)
+  last <- findInterval(outer, rings, all.inside = TRUE)
+  piece <- rep(seq_along(i), last - first + 1L)
+  ring <- sequence(last - first + 1L, from = first)
+  e <- i[piece]
+  angle_at <- function(r) {
+    s <- near[e] + side[piece] * sqrt(pmax(r^2 - off2[e], 0) / len2[e])
+    s <- pmin(to[piece], pmax(from[piece], s))
+    px <- ux[e] + s * dx[e]
+    py <- uy[e] + s * dy[e]
+    a <- atan2(py, px)
+    # The hanging node itself has no direction.
+    a[px^2 + py^2 < 1e-12] <- NA
+    a
+  }
+  a <- angle_at(pmax(rings[ring], inner[piece]))
+  b <- angle_at(pmin(rings[ring + 1L], outer[piece]))
+  a[is.na(a)] <- b[is.na(a)]
+  b[is.na(b)] <- a[is.na(b)]
+  ok <- !is.na(a)
+  lines <- .ring_extent(
+    ((limb[e] - 1L) * MST_PACK_RINGS + ring)[ok],
+    pmin(a, b)[ok],
+    pmax(a, b)[ok],
+    limbs
+  )
+
+  d <- sqrt(x^2 + y^2)
+  a <- atan2(y, x)
+  half <- asin(pmin(1, reach / pmax(d, 1e-9)))
+  first <- findInterval(pmax(d - reach, 0), rings, all.inside = TRUE)
+  last <- findInterval(d + reach, rings, all.inside = TRUE)
+  j <- rep(seq_along(d), last - first + 1L)
+  ring <- sequence(last - first + 1L, from = first)
+  dots <- .ring_extent(
+    (limb[j] - 1L) * MST_PACK_RINGS + ring,
+    a[j] - half[j],
+    a[j] + half[j],
+    limbs
+  )
+  list(
+    lines_lo = lines$lo,
+    lines_hi = lines$hi,
+    full_lo = pmin(lines$lo, dots$lo),
+    full_hi = pmax(lines$hi, dots$hi)
+  )
+}
+
+# Seat limbs side by side in the order given, each turned just far enough to
+# clear everything already seated in every ring. Returns the turn of each and
+# the angle the whole fan takes up, counted ring by ring, so a closed circle is
+# judged by where its last limb really meets its first.
+.seat_limbs <- function(lo, hi, order, min_turn) {
+  front <- rep(-Inf, MST_PACK_RINGS)
+  back <- rep(Inf, MST_PACK_RINGS)
+  turn <- numeric(length(order))
+  last <- -Inf
+  for (q in seq_along(order)) {
+    i <- order[[q]]
+    at <- if (q == 1L) 0 else max(front - lo[, i], last + min_turn)
+    turn[[q]] <- at
+    last <- at
+    front <- pmax(front, hi[, i] + at)
+    back <- pmin(back, lo[, i] + at)
+  }
+  list(turn = turn, span = max(front - back, 0))
+}
+
+# Three ways to order the limbs of a fan, by `size`.
+#
+# Largest in the middle and smaller ones to either side: the limb that carries
+# on runs straight ahead, which is what gives a drawing its spokes.
+.order_petal <- function(size) {
+  o <- order(-size)
+  even <- seq_along(o) %% 2L == 0L
+  c(rev(o[even]), o[!even])
+}
+# Each next largest in the widest space left between the larger ones, so that
+# the heavy limbs of the root end up all around the circle.
+.order_around <- function(size) {
+  n <- length(size)
+  slot <- vapply(
+    seq_len(n) - 1L,
     function(i) {
-      best <- Inf
-      if (length(skel$x)) {
-        best <- min(
-          sqrt((skel$x - px[[i]])^2 + (skel$y - py[[i]])^2) - skel$r
-        )
+      at <- 0
+      step <- 0.5
+      while (i > 0L) {
+        at <- at + step * (i %% 2L)
+        i <- i %/% 2L
+        step <- step / 2
       }
-      if (nrow(skel$seg)) {
-        best <- min(
-          best,
-          min(
-            .point_seg_dist(
-              px[[i]],
-              py[[i]],
-              skel$seg[, 1],
-              skel$seg[, 2],
-              skel$seg[, 3],
-              skel$seg[, 4]
-            ) -
-              skel$seg_r
-          )
-        )
-      }
-      best
+      at
     },
     numeric(1)
   )
+  order(-size)[order(slot)]
+}
+# Large and small in turn, which packs tightest: a short branch fits in the
+# space between two long ones.
+.order_weave <- function(size) {
+  o <- order(-size)
+  half <- ceiling(length(o) / 2)
+  out <- integer(length(o))
+  out[seq(1L, length(o), by = 2L)] <- o[seq_len(half)]
+  if (length(o) > 1L) {
+    out[seq(2L, length(o), by = 2L)] <- o[-seq_len(half)]
+  }
+  out
 }
 
-# Angles tried when swinging a branch out of a cluster. Every five degrees: fine
-# enough to find the gap between two lobes, coarse enough that the search over
-# four such branches costs less than a millisecond.
-MST_PUSH_ANGLES <- 72L
+# Pack a hung tree so that no two branches cross, at exact branch lengths.
+#
+# From the tips in: each node's limbs are already drawn, so their real outlines
+# are known, and they are seated side by side around it (.seat_limbs()). Every
+# limb then has angles of its own in every ring, which is why nothing in one
+# can touch anything in another. What GrapeTree's layout does with a sector per
+# limb, this does with the limb's outline, which wastes far less of the circle.
+#
+# A fan that needs more angle than it has gives up the space around its nodes
+# first (`squeeze`, 1 = all of it kept), and never the space that keeps its
+# branches apart. If even that does not fit, or a limb reaches back past the
+# node it hangs from, the widest fans further out are closed and the limbs
+# affected are drawn again, in passes over the tree. The least squeezed pass is
+# the answer.
+#
+# `strict` gives up (NULL) unless the first pass needed no squeezing at all.
+.pack_tree <- function(tree, radius, gap, cl, min_fan, strict = FALSE) {
+  n <- length(tree$parent)
+  size <- tree$size
+  root <- tree$root
+  room <- rep(MST_MAX_FAN, n)
+  # What drawing a fan leaves behind for the ones above it and the next pass.
+  state <- new.env(parent = emptyenv())
+  state$limbs <- vector("list", n)
+  state$span <- numeric(n)
+  state$squeeze <- rep(1, n)
+  state$close_by <- rep(1, n)
+  state$invalid <- rep(FALSE, n)
+  dirty <- rep(TRUE, n)
 
-# Swing the branches that leave a cluster until they point out of it.
-#
-# The only thing that works on a large collection. A straggler is rarely
-# surrounded by its own cluster alone — on the reference database three of the
-# four unclustered nodes were surrounded by *unrelated* subtrees that the radial
-# layout happened to pack against them, and no local choice of wedge reaches
-# that.
-#
-# What is free to change is the same thing as ever: direction. The subtree is
-# rotated rigidly about the node it hangs from, so every branch length inside it
-# and the length of the branch reaching it are exactly what they were — the
-# allelic distances are untouched. Only the angle moves, and the angle never
-# carried anything.
-#
-# Two things a candidate angle must not do: put the subtree on top of another
-# node, or cross another branch. The equal-angle wedges are what normally
-# guarantee the second, and swinging out of a wedge gives that guarantee up, so
-# it is checked directly instead.
-.push_out_of_clusters <- function(
-  x,
-  y,
-  parent,
-  subtree,
-  cl,
-  radius,
-  f,
-  t,
-  skel
-) {
-  n <- length(x)
-  loose <- which(
-    is.na(cl) & !is.na(parent) & !is.na(cl[parent])
-  )
-  if (!length(loose)) {
-    return(list(x = x, y = y))
+  # Ask the widest fans of a limb to close by a factor in the next pass.
+  close_limb <- function(b, by) {
+    at <- state$limbs[[b]]$id
+    at <- at[state$span[at] >= 0.6 * max(state$span[at])]
+    state$close_by[at] <- pmin(state$close_by[at], by)
   }
-  eps <- 1e-9 * max(abs(c(x, y, 1)))^2
-  angles <- seq(0, 2 * pi, length.out = MST_PUSH_ANGLES + 1L)[-1L]
 
-  for (v in loose) {
-    p <- parent[[v]]
-    kin <- subtree[[v]]
-    # Already outside every region: nothing to escape, and the angle search
-    # below — seventy-two candidates, each checked against every branch — is
-    # what made a thousand-node render take three seconds when it ran for every
-    # straggler whether it was buried or not.
-    if (min(.cluster_reach(x[kin], y[kin], skel) - radius[kin]) > 0) {
-      next
+  draw_fan <- function(v) {
+    state$invalid[[v]] <- FALSE
+    kids <- tree$children[[v]]
+    m <- length(kids)
+    if (!m) {
+      state$limbs[[v]] <- list(id = v, x = 0, y = 0)
+      return(invisible(NULL))
     }
-    # However it is swung, the subtree stays inside a disc of `arm` about the
-    # node it hangs from. Nothing outside that disc can collide with it, cross
-    # it or shade it, so the checks below are made against what reaches the
-    # disc only — the same answers, at a thousand nodes a small share of the
-    # work.
-    ox <- x[[p]]
-    oy <- y[[p]]
-    arm <- max(sqrt((x[kin] - ox)^2 + (y[kin] - oy)^2) + radius[kin])
-    near <- which(sqrt((x - ox)^2 + (y - oy)^2) <= arm + max(radius))
-    others <- setdiff(near, kin)
-    local_skel <- skel
-    if (length(skel$x)) {
-      keep <- sqrt((skel$x - ox)^2 + (skel$y - oy)^2) - skel$r <= arm
-      local_skel$x <- skel$x[keep]
-      local_skel$y <- skel$y[keep]
-      local_skel$r <- skel$r[keep]
+    is_root <- v == root
+    have <- if (is_root) 2 * pi else room[[v]]
+    count <- size[kids]
+    limb <- rep(seq_len(m), count)
+    id <- unlist(lapply(state$limbs[kids], `[[`, "id"))
+    x <- unlist(lapply(state$limbs[kids], `[[`, "x")) + tree$plen[kids][limb]
+    y <- unlist(lapply(state$limbs[kids], `[[`, "y"))
+    angle <- atan2(y, x)
+    if (any(abs(angle) > MST_LIMB_SIDE)) {
+      widest <- vapply(split(abs(angle), limb), max, numeric(1))
+      for (i in which(widest > MST_LIMB_SIDE & count > 1L)) {
+        close_limb(kids[[i]], .clamp(MST_LIMB_SIDE / widest[[i]], 0.6, 0.92))
+        state$invalid[[v]] <- TRUE
+      }
     }
-    if (nrow(skel$seg)) {
-      keep <- .point_seg_dist(
-        ox,
-        oy,
-        skel$seg[, 1],
-        skel$seg[, 2],
-        skel$seg[, 3],
-        skel$seg[, 4]
-      ) -
-        skel$seg_r <=
-        arm
-      local_skel$seg <- skel$seg[keep, , drop = FALSE]
-      local_skel$seg_r <- skel$seg_r[keep]
-    }
-    # The branches that move with the subtree, and the ones that stay put. The
-    # fixed ones do not move between candidate angles, so their coordinates and
-    # the shared-endpoint exclusions are worked out once rather than 72 times.
-    moving <- which(f %in% kin | t %in% kin)
-    fixed <- setdiff(seq_along(f), moving)
-    if (length(fixed)) {
-      fixed <- fixed[
-        .point_seg_dist(ox, oy, x[f[fixed]], y[f[fixed]], x[t[fixed]], y[t[fixed]]) <=
-          arm
-      ]
-    }
-    fax <- x[f[fixed]]
-    fay <- y[f[fixed]]
-    fbx <- x[t[fixed]]
-    fby <- y[t[fixed]]
-    touching <- lapply(moving, function(i) {
-      f[fixed] == f[[i]] |
-        f[fixed] == t[[i]] |
-        t[fixed] == f[[i]] |
-        t[fixed] == t[[i]]
-    })
-    now <- atan2(y[[v]] - y[[p]], x[[v]] - x[[p]])
 
-    best <- NULL
-    best_score <- -Inf
-    for (a in angles) {
-      d <- a - now
-      ca <- cos(d)
-      sa <- sin(d)
-      dx <- x[kin] - x[[p]]
-      dy <- y[kin] - y[[p]]
-      nx <- x[[p]] + dx * ca - dy * sa
-      ny <- y[[p]] + dx * sa + dy * ca
+    # One limb has nothing to be kept apart from.
+    if (m == 1L) {
+      state$squeeze[[v]] <- 1
+      at <- -mean(range(angle))
+      state$limbs[[v]] <- list(
+        id = c(v, id),
+        x = c(0, x * cos(at) - y * sin(at)),
+        y = c(0, x * sin(at) + y * cos(at))
+      )
+      return(invisible(NULL))
+    }
 
-      # Clear of every other node, by both their rims.
-      gap <- Inf
-      if (length(others)) {
-        for (i in seq_along(kin)) {
-          reach <- sqrt((x[others] - nx[[i]])^2 + (y[others] - ny[[i]])^2)
-          gap <- min(gap, min(reach - radius[others]) - radius[[kin[[i]]]])
-          if (gap <= 0) {
-            break
-          }
+    up <- match(tree$parent[id], id)
+    ux <- ifelse(is.na(up), 0, x[up])
+    uy <- ifelse(is.na(up), 0, y[up])
+    reach <- radius[id] + gap / 2
+    # Finer rings close in, where a pixel is a wider angle.
+    rings <- seq(0, 1, length.out = MST_PACK_RINGS + 1L)^1.5 *
+      max(sqrt(x^2 + y^2) + reach) * 1.0001
+    out <- .limb_outlines(ux, uy, x, y, reach, limb, m, rings)
+    slack <- pmin(MST_LINE_SLACK / rings[-1], 0.02, 0.1 * have / m)
+    out$full_lo <- pmin(out$full_lo, out$lines_lo - slack)
+    out$full_hi <- pmax(out$full_hi, out$lines_hi + slack)
+
+    heft <- count + tree$plen[kids] / max(tree$plen[kids])
+    orders <- list(
+      if (is_root) .order_around(heft) else .order_petal(heft),
+      .order_weave(heft)
+    )
+    if (!is.na(cl[[v]])) {
+      # A cluster's own branches stay together, the ones leaving it to the
+      # sides, so that its region is one shape with nothing foreign inside.
+      orders <- lapply(orders, function(o) {
+        own <- cl[kids[o]] %in% cl[[v]]
+        leaving <- o[!own]
+        left <- seq_along(leaving) <= length(leaving) / 2
+        c(leaving[left], o[own], leaving[!left])
+      })
+    }
+    seat <- .seat_limbs(out$full_lo, out$full_hi, orders[[1]], 1e-3)
+    order <- orders[[1]]
+    if (seat$span > have) {
+      woven <- .seat_limbs(out$full_lo, out$full_hi, orders[[2]], 1e-3)
+      if (woven$span < 0.97 * seat$span) {
+        seat <- woven
+        order <- orders[[2]]
+      }
+    }
+
+    turn <- seat$turn
+    state$squeeze[[v]] <- 1
+    if (seat$span > have) {
+      wide <- kids[count > 1L]
+      bare <- .seat_limbs(out$lines_lo, out$lines_hi, order, 1e-4)
+      if (bare$span >= 0.999 * have) {
+        state$invalid[[v]] <- TRUE
+        for (b in wide) {
+          close_limb(b, .clamp(0.95 * have / bare$span, 0.5, 0.92))
+        }
+      } else {
+        for (b in wide[state$span[wide] > min_fan]) {
+          by <- max(min_fan / state$span[[b]], .clamp(have / seat$span, 0.7, 0.95))
+          state$close_by[[b]] <- min(state$close_by[[b]], by)
         }
       }
-      if (gap <= 0) {
-        next
+      # Every seating keeps the branches apart, so any mix of two does. The
+      # space around the nodes goes first, the slack for rounding after it.
+      least <- .seat_limbs(
+        out$lines_lo - slack,
+        out$lines_hi + slack,
+        order,
+        1e-4
+      )
+      if (least$span >= have) {
+        state$squeeze[[v]] <- 0
+        seat <- least
+        least <- bare
       }
-      # And out of the shaded regions, which is the whole point.
-      score <- min(.cluster_reach(nx, ny, local_skel) - radius[kin])
-      # Among angles that escape, the one closest to where the fan already put
-      # it: the drawing should move as little as the goal allows.
-      score <- score - 1e-6 * abs(atan2(sin(d), cos(d)))
-      if (score <= best_score) {
-        next
+      keep <- .clamp(
+        (have - least$span) / max(seat$span - least$span, 1e-9),
+        0,
+        1
+      )
+      if (state$squeeze[[v]] > 0) {
+        state$squeeze[[v]] <- keep
       }
-      px <- x
-      py <- y
-      px[kin] <- nx
-      py[kin] <- ny
-      crossed <- FALSE
-      for (k in seq_along(moving)) {
-        i <- moving[[k]]
-        ok <- !touching[[k]]
-        if (!any(ok)) {
-          next
+      turn <- least$turn + keep * (seat$turn - least$turn)
+    } else if (is_root) {
+      turn <- turn + (seq_len(m) - 1) * (have - seat$span) / m
+    }
+
+    at <- numeric(m)
+    at[order] <- turn
+    if (!is_root) {
+      at <- at - mean(range(at[limb] + angle))
+    }
+    cs <- cos(at)[limb]
+    sn <- sin(at)[limb]
+    state$limbs[[v]] <- list(
+      id = c(v, id),
+      x = c(0, x * cs - y * sn),
+      y = c(0, x * sn + y * cs)
+    )
+    state$span[[v]] <- diff(range(at))
+    invisible(NULL)
+  }
+
+  best <- NULL
+  stale <- 0L
+  fans <- lengths(tree$children)
+  for (pass in seq_len(MST_PACK_PASSES)) {
+    state$close_by[] <- 1
+    for (v in rev(tree$order)) {
+      if (dirty[[v]]) {
+        draw_fan(v)
+        if (v != root) {
+          dirty[[tree$parent[[v]]]] <- TRUE
         }
-        if (
-          .crosses_any(
-            px[f[i]],
-            py[f[i]],
-            px[t[i]],
-            py[t[i]],
-            fax[ok],
-            fay[ok],
-            fbx[ok],
-            fby[ok],
-            eps
-          )
-        ) {
-          crossed <- TRUE
-          break
-        }
-      }
-      if (!crossed) {
-        best_score <- score
-        best <- list(x = nx, y = ny)
       }
     }
-    if (!is.null(best)) {
-      x[kin] <- best$x
-      y[kin] <- best$y
-    }
-  }
-  list(x = x, y = y)
-}
-
-# Every pair of points closer than `h`, found through a grid of `h`-sized cells
-# rather than a distance matrix: a node is compared only with the nodes in its
-# own cell and the four neighbouring cells ahead of it, so the cost follows the
-# number of close pairs instead of the square of the node count (a 3,000-node
-# collection is a nine-million-cell matrix per round otherwise).
-#
-# Returns a two-column integer matrix of index pairs, each unordered pair once.
-.near_pairs <- function(x, y, h) {
-  n <- length(x)
-  if (n < 2L || !is.finite(h) || h <= 0) {
-    return(matrix(integer(0), 0, 2))
-  }
-  gx <- floor((x - min(x)) / h)
-  gy <- floor((y - min(y)) / h)
-  # Two spare columns, so the cell left of column zero cannot alias onto the
-  # last column of the row below.
-  width <- max(gx) + 3
-  key <- gx + gy * width
-  o <- order(key)
-  runs <- rle(key[o])
-  first <- cumsum(c(1L, head(runs$lengths, -1L)))
-  offsets <- list(c(0, 0), c(1, 0), c(-1, 1), c(0, 1), c(1, 1))
-  found <- lapply(offsets, function(off) {
-    cell <- match(key + off[[1]] + off[[2]] * width, runs$values)
-    has <- which(!is.na(cell))
-    count <- runs$lengths[cell[has]]
-    i <- rep(has, count)
-    j <- o[sequence(count, from = first[cell[has]])]
-    if (!any(off != 0)) {
-      keep <- i < j
-      i <- i[keep]
-      j <- j[keep]
-    }
-    cbind(i, j)
-  })
-  pairs <- do.call(rbind, found)
-  d <- sqrt((x[pairs[, 2]] - x[pairs[, 1]])^2 + (y[pairs[, 2]] - y[pairs[, 1]])^2)
-  pairs[d < h, , drop = FALSE]
-}
-
-# Turn branches until no two nodes overlap, keeping every branch length exact.
-#
-# The equal-angle fan cannot seat a real collection: the share of a circle a
-# leaf earns by its tip count is independent of how big it is drawn, and on the
-# 991-isolate reference database the leaves of one hub were given half a degree
-# each — less than a pixel of arc — so 822 of 972 nodes sat on top of another.
-# No choice of wedge fixes that (a size-aware packing of the fans needs two to
-# five full circles at the root), and shrinking the nodes does not either: at a
-# tenth of the size 411 still overlap, because many coincide exactly.
-#
-# What GrapeTree does after its static layout is a force-directed refinement;
-# this is that idea restricted to the one freedom a branch has. The state is
-# each branch's direction, positions are rebuilt from the root down, and a
-# collision only turns branches — the node's own, and a share of its parent's —
-# so the allelic distance every branch was drawn at is never touched. The cost
-# is the crossing-free guarantee: a turned limb can pass over a neighbouring
-# one. On the reference collection that is a few dozen of 971 branches, deep
-# inside the densest fans, against no overlapping node at all; a drawing with
-# nothing overlapping is returned exactly as the fan left it.
-.relax_collisions <- function(x, y, parent, depth, radius, gap) {
-  n <- length(x)
-  kids <- which(!is.na(parent))
-  if (n < 2L || !length(kids)) {
-    return(list(x = x, y = y))
-  }
-  up <- parent[kids]
-  plen <- rep(1, n)
-  plen[kids] <- pmax(sqrt((x[kids] - x[up])^2 + (y[kids] - y[up])^2), 1e-9)
-  phi0 <- rep(0, n)
-  phi0[kids] <- atan2(y[kids] - y[up], x[kids] - x[up])
-  phi <- phi0
-  # Root first, so every node's parent is already in place when it is placed.
-  levels <- split(kids, depth[kids])
-  reach <- 2 * max(radius) + gap
-
-  pairs <- NULL
-  fresh <- FALSE
-  for (k in seq_len(MST_RELAX_ITERS)) {
-    if (is.null(pairs) || (k - 1L) %% MST_RELAX_REFRESH == 0L) {
-      # Twice the contact distance: a node turns at most MST_RELAX_STEP a
-      # round, so a pair that was clear when gathered cannot close the gap
-      # before the next gathering.
-      pairs <- .near_pairs(x, y, 2 * reach)
-      fresh <- TRUE
-    }
-    if (!nrow(pairs)) {
-      break
-    }
-    i <- pairs[, 1]
-    j <- pairs[, 2]
-    dx <- x[j] - x[i]
-    dy <- y[j] - y[i]
-    d <- sqrt(dx^2 + dy^2)
-    need <- radius[i] + radius[j] + gap
-    hit <- which(d < need)
-    if (!length(hit)) {
-      # Clear against pairs gathered rounds ago proves nothing; clear against
-      # fresh ones is done.
-      if (fresh) {
+    dirty[] <- FALSE
+    if (!any(state$invalid)) {
+      lost <- sum((1 - state$squeeze) * fans)
+      if (is.null(best) || lost < best$lost - 1e-6) {
+        best <- c(state$limbs[[root]], lost = lost)
+        stale <- 0L
+      } else {
+        stale <- stale + 1L
+      }
+      if (lost == 0 || stale >= 4L) {
         break
       }
-      pairs <- NULL
-      next
     }
-    fresh <- FALSE
-
-    i <- i[hit]
-    j <- j[hit]
-    d <- d[hit]
-    ux <- dx[hit] / pmax(d, 1e-9)
-    uy <- dy[hit] / pmax(d, 1e-9)
-    # Two nodes on exactly the same spot have no direction between them; a
-    # fixed one derived from their indices keeps the result reproducible.
-    same <- d < 1e-9
-    if (any(same)) {
-      a <- ((i[same] * 7L + j[same] * 13L) %% 360L) * pi / 180
-      ux[same] <- cos(a)
-      uy[same] <- sin(a)
+    if (strict) {
+      return(NULL)
     }
-    push <- (need[hit] - d) / 2
-    who <- c(i, j)
-    fx <- rowsum(c(-ux * push, ux * push), who)
-    fy <- rowsum(c(-uy * push, uy * push), who)[, 1]
-    ids <- as.integer(rownames(fx))
-    fx <- fx[, 1]
-
-    movable <- !is.na(parent[ids])
-    v <- ids[movable]
-    fx <- fx[movable]
-    fy <- fy[movable]
-    # Only the part of a push across the branch can be spent by turning it.
-    turn <- numeric(n)
-    turn[v] <- (cos(phi[v]) * fy - sin(phi[v]) * fx) / plen[v]
-    q <- parent[v]
-    lifted <- !is.na(parent[q])
-    if (any(lifted)) {
-      share <- rowsum(
-        (cos(phi[q[lifted]]) * fy[lifted] - sin(phi[q[lifted]]) * fx[lifted]) /
-          plen[q[lifted]],
-        q[lifted]
-      )
-      at <- as.integer(rownames(share))
-      turn[at] <- turn[at] + MST_RELAX_PARENT_SHARE * share[, 1]
+    # Once there is an answer, a few passes may still improve on it.
+    if (!is.null(best) && pass >= MST_PACK_TRIES) {
+      break
     }
-    turn <- pmax(-MST_RELAX_STEP, pmin(MST_RELAX_STEP, 0.7 * turn))
-    phi <- phi + turn
-    swing <- atan2(sin(phi - phi0), cos(phi - phi0))
-    phi <- phi0 + pmax(-MST_RELAX_MAX_SWING, pmin(MST_RELAX_MAX_SWING, swing))
-
-    for (lv in levels) {
-      p <- parent[lv]
-      x[lv] <- x[p] + plen[lv] * cos(phi[lv])
-      y[lv] <- y[p] + plen[lv] * sin(phi[lv])
+    shut <- which(state$close_by < 1 & state$span > 1e-6)
+    if (!length(shut)) {
+      break
     }
+    room[shut] <- pmin(room[shut], state$span[shut]) * state$close_by[shut]
+    dirty[shut] <- TRUE
   }
-  list(x = x, y = y)
+  # Nothing settled: the last state, ranked behind any drawing that did.
+  best %||% c(state$limbs[[root]], lost = n)
 }
 
-#' Crossing-free radial coordinates for an MST.
+# How large a drawing is: the height of the smallest 3:2 frame it fits in at any
+# rotation, which is what decides how far the view has to zoom out.
+.drawing_size <- function(x, y) {
+  min(vapply(
+    seq(0, 165, by = 15) * pi / 180,
+    function(a) {
+      max(
+        diff(range(x * cos(a) - y * sin(a))) / 1.5,
+        diff(range(x * sin(a) + y * cos(a)))
+      )
+    },
+    numeric(1)
+  ))
+}
+
+#' Crossing-free radial coordinates for an MST, at exact branch lengths.
 #'
-#' The equal-angle algorithm (Meacham; the family `ape`'s unrooted layout and
-#' SplitsTree belong to). Each subtree is given an angular cone whose width is
-#' proportional to the number of tips it contains, and is drawn entirely inside
-#' that cone: sibling cones are disjoint, so no edge of one subtree can meet an
-#' edge of another, and within a subtree the argument recurses. Edge *lengths*
-#' are honoured exactly as handed in, which a force layout cannot promise.
+#' Every limb is packed by its real outline and given angles of its own around
+#' the node it hangs from (`.pack_tree()`), so no two branches can cross. A
+#' crossing in a tree is a false relationship: two lineages appear to touch
+#' where there is no edge. A node drawn on top of a branch that is not its own
+#' is the same false statement, so the nodes keep a gap to every other node and
+#' branch as well, wherever the branch lengths leave the room.
 #'
-#' The one departure from the textbook version: a child's cone is centred on the
-#' direction of the edge that reaches it, not on its parent's bisector. Without
-#' that, a path — every node with a single child — hands the whole circle down
-#' unchanged and the chain spirals into itself, which is the one shape the naive
-#' algorithm really does cross on.
-#'
-#' `cluster` is the second departure: a branch that leaves a cluster is swung,
-#' at its own length, until it points out of the region drawn around the
-#' cluster (`.push_out_of_clusters()`). The fan itself stays proportional. It
-#' used to hand every such branch a fixed share of its fan as well, and on a
-#' large collection — 402 of 991 isolates in no cluster — that squeezed the
-#' clustered subtrees into what was left and overlapped 150 nodes the plain fan
-#' does not.
+#' The gap is as wide as the tree allows. It is tried from the widest down, both
+#' from the busiest node (`.root_node()`) and from the middle of the tree
+#' (`.balance_node()`), and of the first drawings in which everything is clear
+#' the one that is both open and compact is taken. A collection too dense for
+#' that at any gap gives up space around its
+#' nodes, evenly within a fan, but never the crossings: at a given length only
+#' so many nodes of a given size fit around a hub. `mst_fit_drawing()` reads
+#' what was given up from the `crowding` attribute and draws smaller nodes.
 #'
 #' @param from,to Character vectors of edge endpoints (node ids).
 #' @param edge_len Numeric vector of edge lengths in pixels.
 #' @param ids Character vector of every node id, in output order.
 #' @param weight Optional numeric per node (isolate counts), for the root choice.
 #' @param cluster Optional cluster name per node in `ids` order, NA for none.
-#'   Branches leaving a cluster are swung clear of the regions.
+#'   A cluster's branches are kept next to each other.
 #' @param radius Optional drawn node radii, in the same units as `edge_len`.
-#'   Needed only alongside `cluster`, to know what has to clear what.
-#' @param pad Numeric. How far past its nodes a cluster region will reach.
-#' @param relax Logical. Turn branches until no two nodes of `radius` overlap
-#'   (see `.relax_collisions()`). Lengths stay exact; the crossing-free
-#'   guarantee is given up where, and only where, a collision had to be undone.
 #' @return Data frame of `id`, `x`, `y`, `depth` (hops from the root) and
-#'   `root` (logical).
+#'   `root` (logical). Its `crowding` attribute is the share of nodes that had
+#'   to give up the space around them, 0 when nothing did.
 #' @export
 mst_layout <- function(
   from,
@@ -825,21 +863,9 @@ mst_layout <- function(
   ids,
   weight = NULL,
   cluster = NULL,
-  radius = NULL,
-  pad = 0,
-  relax = FALSE
+  radius = NULL
 ) {
   n <- length(ids)
-  if (!n) {
-    return(data.frame(
-      id = character(0),
-      x = numeric(0),
-      y = numeric(0),
-      depth = integer(0),
-      root = logical(0),
-      stringsAsFactors = FALSE
-    ))
-  }
   idx <- setNames(seq_len(n), ids)
   f <- unname(idx[as.character(from)])
   t <- unname(idx[as.character(to)])
@@ -847,151 +873,80 @@ mst_layout <- function(
   f <- f[keep]
   t <- t[keep]
   len <- as.numeric(edge_len)[keep]
-
   if (!length(f)) {
     return(data.frame(
-      id = ids,
-      x = 0,
-      y = 0,
-      depth = 0L,
+      id = as.character(ids),
+      x = rep(0, n),
+      y = rep(0, n),
+      depth = rep(0L, n),
       root = seq_len(n) == 1L,
       stringsAsFactors = FALSE
     ))
   }
 
   adj <- .adjacency(f, t, len, n)
-  root <- .root_node(adj$nb, n, weight)
+  hub <- .hang_tree(adj, n, .root_node(adj$nb, n, weight))
+  trees <- list(hub)
+  middle <- .balance_node(hub)
+  if (middle != hub$root) {
+    trees <- c(trees, list(.hang_tree(adj, n, middle)))
+  }
+  cl <- if (is.null(cluster)) rep(NA_character_, n) else as.character(cluster)
+  rad <- rep_len(as.numeric(radius %||% 0), n)
+  # Without node sizes there is still a drawing to space out.
+  unit <- max(rad, 0.02 * median(len))
+  gaps <- unit * if (n > MST_PACK_LARGE) MST_NODE_GAPS_LARGE else MST_NODE_GAPS
 
-  # Parent, incoming length, depth and BFS order in one sweep.
-  parent <- rep(NA_integer_, n)
-  plen <- rep(0, n)
-  depth <- rep(0L, n)
-  order_bfs <- integer(n)
-  seen <- rep(FALSE, n)
-  order_bfs[[1]] <- root
-  seen[root] <- TRUE
-  tail <- 1L
-  head_i <- 1L
-  while (head_i <= tail) {
-    v <- order_bfs[[head_i]]
-    head_i <- head_i + 1L
-    nbv <- adj$nb[[v]]
-    wtv <- adj$wt[[v]]
-    for (k in seq_along(nbv)) {
-      u <- nbv[[k]]
-      if (!seen[u]) {
-        seen[u] <- TRUE
-        parent[u] <- v
-        plen[u] <- wtv[[k]]
-        depth[u] <- depth[v] + 1L
-        tail <- tail + 1L
-        order_bfs[[tail]] <- u
+  # The first gap everything is clear at, from either root, and the one after it:
+  # a tighter drawing is worth having when it can be shown that much larger.
+  packed <- NULL
+  most <- 0
+  left <- 2L
+  for (gap in gaps) {
+    for (candidate in trees) {
+      tried <- .pack_tree(candidate, rad, gap, cl, MST_MIN_FAN[[1]], strict = TRUE)
+      if (is.null(tried)) {
+        next
+      }
+      worth <- (gap / unit)^MST_GAP_WORTH / .drawing_size(tried$x, tried$y)
+      if (worth > most) {
+        most <- worth
+        packed <- tried
+        tree <- candidate
+      }
+    }
+    if (!is.null(packed)) {
+      left <- left - 1L
+    }
+    if (left == 0L) {
+      break
+    }
+  }
+  if (is.null(packed)) {
+    for (candidate in trees) {
+      for (min_fan in MST_MIN_FAN) {
+        tried <- .pack_tree(candidate, rad, min(gaps), cl, min_fan)
+        if (is.null(packed) || tried$lost < packed$lost) {
+          packed <- tried
+          tree <- candidate
+        }
       }
     }
   }
-  # compute_mst() cannot produce a disconnected graph, but a hand-built one in
-  # a test could, and laying out the reachable part beats dropping vertices.
-  order_bfs <- order_bfs[seq_len(tail)]
-
-  children <- vector("list", n)
-  rest <- order_bfs[-1]
-  if (length(rest)) {
-    kids <- split(rest, parent[rest])
-    for (key in names(kids)) {
-      children[[as.integer(key)]] <- kids[[key]]
-    }
-  }
-
-  tips <- rep(0L, n)
-  for (v in rev(order_bfs)) {
-    ch <- children[[v]]
-    tips[[v]] <- if (!length(ch)) 1L else sum(tips[ch])
-  }
-
-  # NA everywhere when the caller passed none: no region to swing anything out
-  # of.
-  cl <- if (is.null(cluster)) rep(NA_character_, n) else as.character(cluster)
-
-  x <- rep(0, n)
-  y <- rep(0, n)
-  facing <- rep(0, n)
-  cone <- rep(2 * pi, n)
-  for (v in order_bfs) {
-    ch <- children[[v]]
-    if (!length(ch)) {
-      next
-    }
-    span <- cone[[v]]
-    share <- tips[ch] / sum(tips[ch])
-    acc <- facing[[v]] - span / 2
-    for (i in seq_along(ch)) {
-      c <- ch[[i]]
-      w <- span * share[[i]]
-      theta <- acc + w / 2
-      facing[[c]] <- theta
-      cone[[c]] <- min(w, MST_MAX_CONE)
-      x[[c]] <- x[[v]] + plen[[c]] * cos(theta)
-      y[[c]] <- y[[v]] + plen[[c]] * sin(theta)
-      acc <- acc + w
-    }
-  }
-
-  # Open up the fans the proportional shares packed too tightly, before the
-  # regions are escaped: what a straggler has to clear is where its neighbours
-  # finally sit.
-  if (isTRUE(relax) && !is.null(radius)) {
-    rad <- rep_len(as.numeric(radius), n)
-    opened <- .relax_collisions(
-      x,
-      y,
-      parent,
-      depth,
-      rad,
-      MST_NODE_GAP_FRAC * max(rad)
-    )
-    x <- opened$x
-    y <- opened$y
-  }
-
-  # Swing whatever is still buried clear of the regions. Last, because it needs
-  # the finished coordinates to know what it is escaping from.
-  if (!is.null(radius) && anyNA(cl) && !all(is.na(cl))) {
-    rad <- rep_len(as.numeric(radius), n)
-    kin <- vector("list", n)
-    for (v in rev(order_bfs)) {
-      kin[[v]] <- c(v, unlist(kin[children[[v]]], use.names = FALSE))
-    }
-    inside <- !is.na(cl[f]) & !is.na(cl[t]) & cl[f] == cl[t]
-    member <- which(!is.na(cl))
-    moved <- .push_out_of_clusters(
-      x,
-      y,
-      parent,
-      kin,
-      cl,
-      rad,
-      f,
-      t,
-      skel = list(
-        x = x[member],
-        y = y[member],
-        r = rad[member] + pad,
-        seg = cbind(x[f[inside]], y[f[inside]], x[t[inside]], y[t[inside]]),
-        seg_r = pmax(rad[f[inside]], rad[t[inside]]) + pad
-      )
-    )
-    x <- moved$x
-    y <- moved$y
-  }
-
-  data.frame(
+  x <- numeric(n)
+  y <- numeric(n)
+  x[packed$id] <- packed$x
+  y[packed$id] <- packed$y
+  out <- data.frame(
     id = ids,
     x = x - mean(range(x)),
     y = y - mean(range(y)),
-    depth = depth,
-    root = seq_len(n) == root,
+    depth = tree$depth,
+    root = seq_len(n) == tree$root,
     stringsAsFactors = FALSE
   )
+  attr(out, "crowding") <- packed$lost / n
+  out
 }
 
 # Orientation of the triangle a-b-c, with a tolerance scaled to the
@@ -1211,7 +1166,7 @@ MST_ZOOM_TARGET <- 1
 
 # Largest node radius as a share of the radius of the disc each node would get
 # if the drawing's area were shared out evenly. At 0.19 the 972-node reference
-# collection relaxes to no overlapping pair (see .relax_collisions()).
+# collection was first drawn with no overlapping pair.
 MST_NODE_DENSITY_FRAC <- 0.19
 
 # Largest node radius on screen, as a share of the canvas width.
@@ -1249,8 +1204,8 @@ MST_CLUSTER_LABEL_MAX <- 30L
 # write names over.
 MST_CLUSTER_LABEL_BUSY <- 2
 
-# The canvas as width and height, from whatever the browser reported. The panel
-# is 16:9 by CSS (.mst-canvas-wrap), which is also the fallback's shape.
+# The canvas as width and height, from whatever the browser reported. 16:9 is
+# only the fallback's shape; the canvas itself fills its panel.
 .canvas_size <- function(canvas_px) {
   px <- suppressWarnings(as.numeric(unlist(canvas_px)))
   px <- px[is.finite(px)]
@@ -1558,7 +1513,45 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
     r_max <- min(r_max, dense, MST_NODE_MAX_FRAC * canvas[[1]] / zoom)
   }
   r_max <- .clamp(round(r_max), 2, 60)
-  r_min <- .clamp(round(r_max * 0.42), 1, r_max)
+
+  # Laid out at those sizes, and smaller nodes tried while the layout reports
+  # that some of them have no clear space. These are the arguments mst_frames()
+  # lays out with, so the drawing below reuses the answer.
+  lens <- mst_edge_lengths(
+    edges$weight,
+    mode,
+    spread,
+    isTRUE(opts$shorten_long),
+    cap
+  )$length
+  repeat {
+    r_min <- .clamp(round(r_max * 0.42), 1, r_max)
+    radii <- mst_node_radii(
+      counts,
+      if (isTRUE(opts$scale_nodes)) c(r_min, r_max) else r_max
+    )
+    seated <- .cached_layout(
+      edges$from,
+      edges$to,
+      lens,
+      ids,
+      counts,
+      cluster = found$node,
+      radius = radii
+    )
+    crowding <- attr(seated, "crowding") %||% 0
+    shrink <- if (crowding > 0.1) MST_CROWDING_SHRINK_FAST else MST_CROWDING_SHRINK
+    smaller <- max(round(r_max * shrink), ceiling(MST_NODE_MIN_PX / zoom))
+    if (
+      crowding <= MST_CROWDING_MAX ||
+        smaller >= r_max
+    ) {
+      break
+    }
+    r_max <- smaller
+  }
+  # The rotation is fitted to the drawing itself, not to the first pass.
+  turn <- .best_rotation(seated$x, seated$y, r_max, canvas, legend, caption)
 
   pad <- .clamp(round(MST_CLUSTER_PAD_FRAC * r_max), 1, 60)
 
@@ -3446,6 +3439,7 @@ mst_stats_caption <- function(counts, weights) {
     cluster_labels,
     legend,
     .caption_js(caption, caption_fg, caption_bg),
+    if (.has_extent(extent)) MST_FIT_JS,
     "if(!this.__ptFitted){this.__ptFitted=true;",
     .fit_view_js(extent),
     "}",
@@ -3456,6 +3450,8 @@ mst_stats_caption <- function(counts, weights) {
   )
 }
 
+.has_extent <- function(extent) length(extent) == 4L && all(is.finite(extent))
+
 # Frame the view on the drawing's extent, as large as the canvas allows.
 #
 # Replaces vis.js's fit(), which frames the nodes only — so a cluster name or
@@ -3465,7 +3461,7 @@ mst_stats_caption <- function(counts, weights) {
 # beside or above the drawing, whichever leaves it larger, and the caption band
 # below. Same arithmetic as .fit_scale(), which the fit predicts sizes with.
 .fit_view_js <- function(extent) {
-  if (length(extent) != 4L || !all(is.finite(extent))) {
+  if (!.has_extent(extent)) {
     return("this.fit({animation:false});")
   }
   paste0(
@@ -3494,6 +3490,15 @@ mst_stats_caption <- function(counts, weights) {
 }
 
 MST_RESIZE_JS <- "function(){this.__ptFitted=false;}"
+
+# The visNetwork binding answers every container resize (a sidebar collapsing)
+# with a bare network.fit(), which lands after the re-framing above and undoes
+# it: vis.js's fit() knows nothing of the legend or the caption, so the drawing
+# ended up underneath them. On this network fit() therefore means our framing.
+MST_FIT_JS <- paste0(
+  "if(!this.__ptFit){this.__ptFit=true;",
+  "this.fit=function(){this.__ptFitted=false;this.redraw();};}"
+)
 
 # Keeps the node/edge tooltip inside the plot (PB-72). The tooltip is not
 # vis.js's (the visNetwork binding hides that one) but the binding's own
@@ -3528,7 +3533,7 @@ MST_POPUP_JS <- paste0(
 #
 # `mst_frames()` is rebuilt for any control at all — a colour, a legend switch —
 # and the layout inside it is the one costly step: on the 991-isolate reference
-# collection the collision pass and the cluster swing take well over a second.
+# collection trying the gaps and roots takes about a second.
 # None of those controls reach the layout's arguments, so the answer is looked
 # up rather than solved again. The result is a pure function of the key, so a
 # hit is always the layout a fresh solve would have produced.
@@ -3788,8 +3793,8 @@ mst_frames <- function(graph, metadata, opts) {
 
   # -- cluster assignment
   #
-  # Ahead of the layout, not after it: which nodes fall outside a cluster is
-  # what the fan uses to decide where to point the branches that leave one (see
+  # Ahead of the layout, not after it: the branches inside a cluster are kept
+  # next to each other and the ones leaving it are put to the sides (see
   # mst_layout's `cluster`). The regions themselves are built further down, once
   # there are coordinates to build them from.
   #
@@ -3831,9 +3836,7 @@ mst_frames <- function(graph, metadata, opts) {
   # is what makes the slider do anything at all while "Scale by duplicates" is
   # on.
   #
-  # Ahead of the layout: how big the nodes are drawn, and how far the regions
-  # reach past them, is what the layout needs to know to swing a branch leaving
-  # a cluster clear of one. Neither depends on the coordinates.
+  # Ahead of the layout, which keeps nodes of this size clear of each other.
   sizes <- as.numeric(opts$node_size %||% MST_FIT_DEFAULTS$node_size)
   sizes <- sizes[is.finite(sizes)]
   if (!length(sizes)) {
@@ -3858,10 +3861,9 @@ mst_frames <- function(graph, metadata, opts) {
     ids,
     counts,
     cluster = found$node,
-    radius = radii,
-    pad = pad,
-    relax = TRUE
+    radius = radii
   )
+  crowding <- attr(coords, "crowding") %||% 0
   coords <- mst_rotate(coords, opts$rotation)
   # Whole numbers, because vis-network truncates a node position to one: made
   # here, the regions, the framing and the nodes all share the same set instead
@@ -4094,7 +4096,9 @@ mst_frames <- function(graph, metadata, opts) {
     ),
     custom = custom,
     length_mode = mode,
-    collapsed = collapsed$merged
+    collapsed = collapsed$merged,
+    # Share of nodes the layout found no clear space for (see mst_layout()).
+    crowding = crowding
   )
 }
 
