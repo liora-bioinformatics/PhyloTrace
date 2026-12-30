@@ -1,12 +1,35 @@
 box::use(
   DBI[dbConnect, dbDisconnect, dbExecute, dbGetQuery],
   RSQLite[SQLite],
-  testthat[expect_identical, expect_true, test_that],
+  testthat[expect_false, expect_identical, expect_true, test_that],
   withr[local_tempdir],
 )
 box::use(
-  app / logic / amr[AMR_ORGANISM_KEY, amr_species, db_amr_organism, store_amr_results],
+  app / logic / amr[
+    AMR_ORGANISM_KEY, amr_species, db_amr_organism, parse_amrfinder_out,
+    store_amr_results
+  ],
 )
+
+FIXTURE_42 <- testthat::test_path("fixtures", "amr", "amrfinder-4.2.7-test_dna.tsv")
+
+test_that("parse_amrfinder_out reads the AMRFinderPlus 4.x header", {
+  # 4.x renamed the columns 3.x wrote: "Gene symbol" became "Element symbol",
+  # "Element type" became "Type", and so on. Read by the 3.x names alone, every
+  # one of these comes back NA and the screen is stored without gene names,
+  # which no row count would catch.
+  hits <- parse_amrfinder_out(FIXTURE_42)
+  expect_identical(nrow(hits), 24L)
+  expect_false(anyNA(hits$gene_symbol))
+  expect_false(anyNA(hits$element_type))
+  expect_false(anyNA(hits$ref_accession))
+  # StxTyper reports an operon, which has no coverage of its own.
+  expect_identical(hits$gene_symbol[is.na(hits$pct_coverage)], "stx2a_operon")
+  van <- hits[hits$gene_symbol == "vanG", ]
+  expect_identical(van$method, "EXACTX")
+  expect_identical(van$pct_identity, 100)
+  expect_identical(van$ref_accession, "WP_063856695.1")
+})
 
 test_that("amr_species maps a plain binomial to its abritamr token", {
   expect_identical(amr_species("Staphylococcus aureus"), "Staphylococcus_aureus")

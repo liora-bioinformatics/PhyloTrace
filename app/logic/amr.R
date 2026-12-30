@@ -247,9 +247,12 @@ parse_amr_meta <- function(log_lines) {
   )
 }
 
-# Safe column lookup by exact header name; returns default when column is absent.
+# One column out of a screen, by any of the names AMRFinderPlus has given it.
+# 4.x renamed several of the columns 3.x wrote, so each lookup lists the 4.x
+# name first and the 3.x name after it, and the first that is present wins.
 .col <- function(df, name, default = NA) {
-  if (name %in% names(df)) df[[name]] else rep(default, max(1L, nrow(df)))
+  hit <- name[name %in% names(df)]
+  if (length(hit)) df[[hit[1]]] else rep(default, max(1L, nrow(df)))
 }
 
 # Parse amrfinder.out into the amr_results shape (one row per element).
@@ -292,10 +295,10 @@ parse_amrfinder_out <- function(path) {
     return(empty)
   }
   data.frame(
-    gene_symbol = as.character(.col(df, "Gene symbol")),
-    sequence_name = as.character(.col(df, "Sequence name")),
-    element_type = as.character(.col(df, "Element type")),
-    element_subtype = as.character(.col(df, "Element subtype")),
+    gene_symbol = as.character(.col(df, c("Element symbol", "Gene symbol"))),
+    sequence_name = as.character(.col(df, c("Element name", "Sequence name"))),
+    element_type = as.character(.col(df, c("Type", "Element type"))),
+    element_subtype = as.character(.col(df, c("Subtype", "Element subtype"))),
     # AMRFinderPlus shouts its vocabulary; stored cased as it should read, so a
     # legend need not undo it. Screens written before this still carry the caps,
     # which is why the plot layer relabels as well.
@@ -303,17 +306,24 @@ parse_amrfinder_out <- function(path) {
     subclass = amr_class_label(.col(df, "Subclass")),
     method = as.character(.col(df, "Method")),
     pct_coverage = suppressWarnings(as.numeric(
-      .col(df, "% Coverage of reference sequence")
+      .col(df, c("% Coverage of reference", "% Coverage of reference sequence"))
     )),
     pct_identity = suppressWarnings(as.numeric(
-      .col(df, "% Identity to reference sequence")
+      .col(df, c("% Identity to reference", "% Identity to reference sequence"))
     )),
     contig = as.character(.col(df, "Contig id")),
     start = suppressWarnings(as.integer(.col(df, "Start"))),
     stop = suppressWarnings(as.integer(.col(df, "Stop"))),
     strand = as.character(.col(df, "Strand")),
-    ref_accession = as.character(.col(df, "Accession of closest sequence")),
-    ref_name = as.character(.col(df, "Name of closest sequence")),
+    ref_accession = as.character(
+      .col(
+        df,
+        c("Closest reference accession", "Accession of closest sequence")
+      )
+    ),
+    ref_name = as.character(
+      .col(df, c("Closest reference name", "Name of closest sequence"))
+    ),
     stringsAsFactors = FALSE
   )
 }
