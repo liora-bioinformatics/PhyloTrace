@@ -15,17 +15,22 @@
 #
 # ## Versions
 #
-# Nothing is pinned to keep it old. A fresh solve takes the newest build of
-# everything, so an install picks up upstream security fixes instead of
-# carrying a version we froze months ago. The three constraints below are
-# compatibility bounds, not preferences, and each says what would break:
+# One file for PhyloTrace and its desktop build, so both type and screen with
+# the same tools.
 #
+# R packages are not pinned: a fresh solve takes the newest build, so an
+# install picks up upstream security fixes instead of carrying a version we
+# froze months ago. What is held, and why:
+#
+#   - `r-base` at 4.5, the newest R that every package here is built for.
+#     Bioconductor's ggtree has no R 4.6 build yet. To move on, change r-base
+#     and the build string of r-visnetwork (r46_0) together.
 #   - `r-visnetwork` is fpaskali's patched build, not conda-forge's stock one.
-#     It is built for R 4.3, which is the only reason `r-base` is held at 4.3.
-#     Nothing else in the file needs an old R. Lifting this is PHYL-171.
-#   - `pymlst` is capped below 3: `loop-pymlst.sh` and `app/logic/pymlst.R`
-#     parse its command-line output, so a new major version could change what
-#     typing reads without any error. Within 2.x it takes the newest.
+#     Keep the build string, or conda silently takes the stock package.
+#   - The typing and AMR tools, because their versions decide the results: the
+#     same genome must give the same alleles and the same AMR genes on every
+#     computer. Raise them on purpose, and compare a typing run before and
+#     after. abritamr and ncbi-amrfinderplus go together.
 #
 # `environment.lock` records the exact builds a release shipped, which is a
 # separate question from what a fresh install should take; regenerate it from
@@ -36,9 +41,8 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  # Held at 4.3 only by the r-visnetwork build below (PHYL-171); takes the
-  # newest 4.3.x, so patch-level fixes still arrive.
-  - r-base=4.3.*
+  # Takes the newest 4.5.x, so patch-level fixes still arrive.
+  - r-base=4.5.*
   - nodejs
   # --- R packages the app imports directly ---
   - r-ape
@@ -84,9 +88,8 @@ dependencies:
   - r-tibble
   - r-tidyr
   - r-viridislite
-  # The patched fork, not conda-forge's stock package. Built for R 4.3, which
-  # is what holds r-base back; see PHYL-171.
-  - r-visnetwork=2.1.4=r43_0
+  # The patched fork, not conda-forge's stock package; r45_0 = for R 4.5.
+  - r-visnetwork=2.1.4=r45_0
   - r-waiter
   - r-withr
   - r-zip
@@ -95,13 +98,13 @@ dependencies:
   - bioconductor-complexheatmap
   - r-circlize
   # --- cgMLST / classical MLST typing (pyMLST toolchain) ---
-  - python
-  - blat
-  - mafft
+  - python=3.12
+  - blat=35
+  - mafft=7.525
   # --- AMR screening (blast + hmmer come in transitively) ---
-  - abritamr
-  - ncbi-amrfinderplus
+  - abritamr=1.3.0
+  - ncbi-amrfinderplus=4.2.7
   # --- pyMLST itself (pip, non-editable so it stays self-contained) ---
   - pip
   - pip:
-      - pymlst>=2.2.2,<3
+      - pymlst==2.2.2
