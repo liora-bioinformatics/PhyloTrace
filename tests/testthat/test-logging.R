@@ -25,3 +25,16 @@ test_that("or_log stays quiet about shiny::req()", {
   )
   expect_null(out)
 })
+
+test_that("old dated logs are removed, recent and other files kept", {
+  dir <- local_tempdir()
+  old <- c("session_1.log", "typing_1_ab.log", "scheme_download_1_cd.log")
+  kept <- c("session_new.log", "last_session.log", "notes.txt")
+  file.create(file.path(dir, c(old, kept)))
+  Sys.setFileTime(file.path(dir, c(old, kept[-1])), Sys.time() - 40 * 86400)
+
+  removed <- logging$prune_logs(dir, days = 30)
+
+  expect_identical(sort(basename(removed)), sort(old))
+  expect_identical(sort(list.files(dir)), sort(kept))
+})

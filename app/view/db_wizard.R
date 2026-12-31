@@ -30,6 +30,7 @@ box::use(
   app / logic / ui_hold[hold_ui, with_ui_hold],
   app / view / file_dialog,
   app / view / mlst_import,
+  app / view / platform_ui[require_tools],
   app / view / scheme_source,
 )
 
@@ -1640,6 +1641,9 @@ server <- function(id) {
     # Both the storage card and the footer button trigger it.
     start_build <- function() {
       shiny$req(is.null(state$build), is.na(first_open_step()), !finished())
+      if (!require_tools(session, context = "database")) {
+        return()
+      }
       build_plan <- plan()
       build <- tryCatch(start_db_build(build_plan), error = function(e) e)
       if (inherits(build, "error")) {

@@ -27,16 +27,11 @@ box::use(
   app / logic / db_connect[connect],
   app / logic / logging[log_event],
   app / logic / mlst_scheme[write_mlst_scheme],
+  app / logic / platform[pymlst_command],
   app / logic / pymlst[conda_env],
   app / logic / scheme_files[pymlst_gene_id, write_coregene],
   app / logic / species[TAXID_KEY, species_parts],
 )
-
-# The conda executable, as the typing scripts resolve it.
-conda_exe <- function() {
-  exe <- Sys.getenv("CONDA_EXE")
-  if (nzchar(exe)) exe else "conda"
-}
 
 # TRUE for a single non-empty, non-NA string.
 has_text <- function(x) {
@@ -127,20 +122,21 @@ start_db_build <- function(plan, env = conda_env) {
   log <- tempfile("db_build_", fileext = ".log")
 
   version <- plan$cg$info$version
+  cmd <- pymlst_command(
+    "wgMLST",
+    c(
+      "create",
+      "-s", plan$species,
+      if (has_text(version)) c("-V", trimws(version)),
+      partial,
+      coregene
+    ),
+    env = env
+  )
   proc <- tryCatch(
-    process$new(
-      command = conda_exe(),
-      args = c(
-        "run", "--no-capture-output", "-n", env,
-        "wgMLST", "create",
-        "-s", plan$species,
-        if (has_text(version)) c("-V", trimws(version)),
-        partial,
-        coregene
-      ),
-      stdout = log,
-      stderr = "2>&1",
-      cleanup_tree = TRUE
+    do.call(
+      process$new,
+      c(cmd, list(stdout = log, stderr = "2>&1", cleanup_tree = TRUE))
     ),
     error = function(e) {
       unlink(c(coregene, log))

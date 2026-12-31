@@ -41,16 +41,11 @@ box::use(
     tooltip
   ],
   shinyjs[runjs],
-  waiter[useWaiter, waiterShowOnLoad, Waiter, spin_flower],
+  waiter[useWaiter, Waiter, spin_flower],
   htmltools[attachDependencies, findDependencies],
   rlang[`%||%`],
 )
 box::use(
-  app / logic / app_meta[
-    APP_RELEASE_STAGE_NOTE,
-    app_version_label,
-    release_stage_badge
-  ],
   app / logic / cluster_watch[raise_cluster_alerts],
   app / logic / clusters[cluster_column, cluster_setup_pending, stale_definitions],
   app / logic / database_functions[sync_metadata_table],
@@ -89,6 +84,7 @@ box::use(
   app / view / analysis_dashboard,
   app / view / visualization,
   app / view / issue_report,
+  app / view / platform_ui,
   integrity_view = app / view / db_integrity,
 )
 
@@ -125,29 +121,12 @@ ui <- function(id) {
   main_layout <- tagList(
     tags$script(HTML(theme_restore_script())),
     tags$link(rel = "stylesheet", href = "static/fonts/fonts.css"),
+    platform_ui$page_head(),
     useWaiter(),
-    waiterShowOnLoad(
-      html = div(
-        class = "waiter-splash",
-        tags$img(
-          src = "static/images/PhyloTrace_flat_256.png",
-          width = "200px",
-          height = "200px"
-        ),
-        div(class = "waiter-splash-title", "PhyloTrace"),
-        release_stage_badge(class = "mt-3 fs-6")
-      )
-    ),
+    platform_ui$splash(),
     page_navbar(
       id = ns("tabs"),
-      title = div(
-        id = "navbar-title",
-        tags$img(
-          src = "static/images/PhyloTrace_flat_128.png",
-        ),
-        div("PhyloTrace"),
-        release_stage_badge(class = "align-self-center ms-2", style = "font-size: 0.6em;")
-      ),
+      title = platform_ui$navbar_title(),
       window_title = "PhyloTrace",
       # Baseline Bootstrap 5 theme; the navbar button toggles its light/dark mode.
       # The preset's fonts would be imported from Google Fonts; the app serves
@@ -174,11 +153,7 @@ ui <- function(id) {
       nav_item(
         div(
           class = "navbar-utilities",
-          tags$span(
-            class = "navbar-version",
-            title = paste("PhyloTrace version.", APP_RELEASE_STAGE_NOTE),
-            app_version_label()
-          ),
+          platform_ui$version_label(),
           about$ui(ns("about")),
           help$ui(ns("help"), variant = "navbar"),
           issue_report$ui(ns("issue_report")),
@@ -189,13 +164,7 @@ ui <- function(id) {
             title = "Toggle Light/Dark Mode",
             `aria-label` = "Toggle light/dark mode"
           ),
-          actionButton(
-            inputId = ns("quit"),
-            label = NULL,
-            icon = icon("power-off"),
-            title = "Turn Off",
-            `aria-label` = "Turn off PhyloTrace"
-          )
+          platform_ui$quit_button(ns("quit"))
         )
       )
     )
