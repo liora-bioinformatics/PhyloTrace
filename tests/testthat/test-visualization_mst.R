@@ -413,6 +413,11 @@ test_that("a saved definition's labels reach the drawn network", {
       )))
     }
     set_mst_inputs(session)
+    settle(session)
+    # Reported once by the control before it is filled, then picked.
+    session$setInputs(mst_definition = impl$CUSTOM_DEFINITION)
+    session$setInputs(mst_definition = "7")
+    session$setInputs(mst_definition = impl$CUSTOM_DEFINITION)
     generate(1L)
     settle(session)
     expect_identical(drawn_names(), "Cluster 1")
@@ -429,6 +434,60 @@ test_that("a saved definition's labels reach the drawn network", {
     table(now)
     settle(session)
     expect_identical(drawn_names(), "PT-0002")
+  })
+})
+
+test_that("a plot opens on the definition saved at the default distance", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  save_clusters(db, 7L)
+  generate <- reactiveVal(0L)
+  policy <- reactiveVal("ignore_na")
+  args <- args_for(db, generate)
+  args$na_handling <- reactive(policy())
+  testServer(visualization_mst$server, args = args, {
+    set_mst_inputs(session)
+    settle(session)
+    expect_identical(chosen(), "7")
+
+    # The control's first report is what it was built with, not a pick.
+    session$setInputs(mst_definition = impl$CUSTOM_DEFINITION)
+    settle(session)
+    expect_identical(chosen(), "7")
+
+    # "This plot" is a choice, and a reset is what takes it back.
+    session$setInputs(mst_definition = "7")
+    session$setInputs(mst_definition = impl$CUSTOM_DEFINITION)
+    apply_scheme_threshold()
+    expect_identical(chosen(), NULL)
+    apply_scheme_threshold(force_default = TRUE)
+    expect_identical(chosen(), "7")
+
+    # A plot saved on its own clustering reopens on it.
+    restore(list(
+      mst_definition = impl$CUSTOM_DEFINITION,
+      mst_cluster_threshold = 7
+    ))
+    expect_identical(chosen(), NULL)
+    restore(list(mst_definition = "7", mst_cluster_threshold = 7))
+    expect_identical(chosen(), "7")
+
+    # Made under another policy, it does not describe this plot.
+    policy("omit")
+    settle(session)
+    apply_scheme_threshold(force_default = TRUE)
+    expect_identical(chosen(), NULL)
+  })
+})
+
+test_that("a plot opens on its own clustering without such a definition", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  save_clusters(db, 3L)
+  testServer(visualization_mst$server, args = args_for(db, reactiveVal(0L)), {
+    set_mst_inputs(session)
+    settle(session)
+    expect_identical(chosen(), NULL)
   })
 })
 

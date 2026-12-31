@@ -988,8 +988,34 @@ server <- function(
         )
         set_fitted("mst_cluster_threshold", value)
       }
+      # Open on the definition saved at that distance, so the plot carries its
+      # names from the start. Never over a choice, or a plot already drawn.
+      if (
+        force_default ||
+          (!definition_settled &&
+            !isTRUE(shiny$isolate(generated())) &&
+            isTRUE(all.equal(
+              shiny$isolate(fitted$mst_cluster_threshold),
+              value
+            )))
+      ) {
+        chosen(shiny$isolate(usable_definition(value)))
+      }
       invisible(NULL)
     }
+
+    # The definition saved at a distance as `chosen` holds it, or NULL when
+    # there is none or it was made under another missing-value policy than the
+    # one in force, which only picking it may change.
+    usable_definition <- function(threshold) {
+      runs <- definitions()
+      hit <- runs$threshold == suppressWarnings(as.integer(threshold)) &
+        runs$na_policy == na_handling()
+      if (isTRUE(any(hit))) as.character(runs$threshold[which(hit)[[1]]])
+    }
+
+    # TRUE once the user or a restored plot has decided the definition.
+    definition_settled <- FALSE
 
     shiny$observeEvent(
       scheme_threshold(),
@@ -1083,12 +1109,21 @@ server <- function(
       )
     })
 
+    definition_reported <- FALSE
     shiny$observeEvent(input$mst_definition, {
       picked <- input$mst_definition
       shiny$req(length(picked) == 1L, nzchar(picked))
+      # The control's first report is the static choice it was built with, not
+      # a pick, and must not undo the definition the plot opened on.
+      first <- !definition_reported
+      definition_reported <<- TRUE
+      if (first && identical(picked, CUSTOM_DEFINITION)) {
+        return()
+      }
       if (identical(picked, shiny$isolate(shown())$selected)) {
         return()
       }
+      definition_settled <<- TRUE
       if (identical(picked, CUSTOM_DEFINITION)) {
         chosen(NULL)
         return()
@@ -1134,6 +1169,8 @@ server <- function(
     # number here would change nothing about them. Picking "This plot" gives
     # the slider back.
     shiny$observe({
+      # Again once the control is in the page: a plot can open on a definition.
+      mounted()
       shinyjs::toggleState(
         id = "mst_cluster_threshold",
         condition = is.null(chosen())
@@ -2074,6 +2111,19 @@ server <- function(
           set_fitted(id, vals[[id]])
         }
       }
+      # As it was saved, not the default a new plot opens on.
+      definition_settled <<- TRUE
+      chosen(
+        if (
+          isTRUE(vals$mst_definition != CUSTOM_DEFINITION) &&
+            isTRUE(all.equal(
+              as.numeric(vals$mst_definition),
+              as.numeric(vals$mst_cluster_threshold)
+            ))
+        ) {
+          shiny$isolate(usable_definition(vals$mst_definition))
+        }
+      )
 
       layers <- normalize_layers(vals$.layers, LAYER_DEFAULTS, MEDIUM)
       if (is.null(layers)) {
