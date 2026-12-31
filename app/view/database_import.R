@@ -95,6 +95,7 @@ box::use(
     ],
   app / logic / logging[or_log],
   app / logic / pymlst[existing_strains],
+  app / logic / ui_hold[hold_ui, release_ui],
   app / view / file_dialog,
 )
 
@@ -426,13 +427,13 @@ server <- function(
       pattern = table_files
     )
 
-    # Takes a picked file over, blocking the panel until output$body, which
-    # reads it, has rendered. Only when it will render: the same file again
+    # Takes a picked file over, holding the UI (busy cursor, no clicks) until
+    # output$body, which reads it, has rendered. Only when it will render: the same file again
     # changes nothing, and without a profile the other two are not read yet.
     take_file <- function(target, path) {
       if (!identical(target(), path)) {
         target(path)
-        if (!is.null(profile_path())) db_waiter$show()
+        if (!is.null(profile_path())) hold_ui(ns("read"))
       }
     }
     observeEvent(picked_profile(), take_file(profile_path, picked_profile()))
@@ -876,7 +877,10 @@ server <- function(
     }
 
     output$body <- renderUI({
-      on.exit(db_waiter$hide())
+      on.exit({
+        db_waiter$hide()
+        release_ui(ns("read"))
+      })
 
       if (typing()) {
         return(typing_body())

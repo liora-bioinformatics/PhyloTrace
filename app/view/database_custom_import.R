@@ -13,7 +13,6 @@ box::use(
   shinyWidgets[pickerInput, pickerOptions],
   stats[setNames],
   utils[head],
-  waiter[spin_flower, Waiter],
 )
 
 box::use(
@@ -23,6 +22,7 @@ box::use(
   app / logic / field_labels[field_labels_for],
   app / logic / field_types[TYPE_LABELS],
   app / logic / functions[stat_tile],
+  app / logic / ui_hold[with_ui_hold],
   app / view / file_dialog,
 )
 
@@ -214,24 +214,11 @@ server <- function(
       TRUE
     }
 
-    # Covers the whole page: reading a large table takes seconds in which the
-    # file dialog is already gone and the assessment not there yet.
-    reading <- Waiter$new(
-      id = NULL,
-      html = shiny$div(
-        class = "spinner-custom",
-        spin_flower(),
-        shiny$h5("Reading table ...")
-      )
-    )
-
-    # Loads a table and shows its assessment, with the page blocked meanwhile.
+    # Loads a table and shows its assessment with the UI held (busy cursor, no
+    # clicks): reading a large table takes seconds in which the file dialog is
+    # already gone and the assessment not there yet.
     open_table <- function(...) {
-      reading$show()
-      on.exit(reading$hide())
-      if (load_table(...)) {
-        show_assessment()
-      }
+      with_ui_hold(ns("read"), if (load_table(...)) show_assessment())
     }
 
     # A picked file opens the assessment. Refused while the Values grid holds
