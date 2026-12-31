@@ -472,10 +472,61 @@ test_that("a plot opens on the definition saved at the default distance", {
     restore(list(mst_definition = "7", mst_cluster_threshold = 7))
     expect_identical(chosen(), "7")
 
-    # Made under another policy, it does not describe this plot.
+    # Another policy leaves the definition, and a reset asks for its own back.
     policy("omit")
     settle(session)
+    expect_identical(chosen(), NULL)
     apply_scheme_threshold(force_default = TRUE)
+    settle(session)
+    expect_identical(chosen(), "7")
+    expect_identical(request_na_handling(), "ignore_na")
+  })
+})
+
+test_that("a definition brings the missing-value policy it was saved with", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  save_clusters(db, 7L, na_policy = "omit")
+  policy <- reactiveVal("ignore_na")
+  args <- args_for(db, reactiveVal(0L))
+  args$na_handling <- reactive(policy())
+  testServer(visualization_mst$server, args = args, {
+    set_mst_inputs(session)
+    settle(session)
+    # Opens on it, and asks for the policy only once the control is there.
+    expect_identical(chosen(), "7")
+    expect_identical(request_na_handling(), NULL)
+    session$setInputs(mst_definition = impl$CUSTOM_DEFINITION)
+    expect_identical(request_na_handling(), "omit")
+    policy("omit")
+    settle(session)
+    expect_identical(chosen(), "7")
+    expect_identical(request_na_handling(), NULL)
+
+    # The user's own policy leaves it, for good.
+    policy("category")
+    settle(session)
+    expect_identical(chosen(), NULL)
+    apply_scheme_threshold()
+    expect_identical(chosen(), NULL)
+
+    # Picking it again asks again, and survives the wait.
+    session$setInputs(mst_definition = "7")
+    settle(session)
+    expect_identical(chosen(), "7")
+    expect_identical(request_na_handling(), "omit")
+    policy("omit")
+    settle(session)
+    expect_identical(chosen(), "7")
+
+    # A saved plot carries its policy ahead of the control's report.
+    policy("ignore_na")
+    settle(session)
+    saved <- list(mst_definition = "7", mst_cluster_threshold = 7)
+    restore(c(saved, .na_handling = "omit"))
+    settle(session)
+    expect_identical(chosen(), "7")
+    restore(c(saved, .na_handling = "category"))
     expect_identical(chosen(), NULL)
   })
 })

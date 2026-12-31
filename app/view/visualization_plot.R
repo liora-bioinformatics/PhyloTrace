@@ -2525,7 +2525,12 @@ server <- function(
       # A failed restore still draws the plot, from whatever it got to; but
       # the reader is told the settings may not be the saved ones.
       if (!is.null(eng$restore)) {
-        tryCatch(eng$restore(snap$engine), error = function(e) {
+        # With the policy, whose control has not reported back yet.
+        vals <- snap$engine
+        if (!is.null(snap$na_handling)) {
+          vals$.na_handling <- snap$na_handling
+        }
+        tryCatch(eng$restore(vals), error = function(e) {
           message("Plot restore failed: ", conditionMessage(e))
           showNotification(
             paste(

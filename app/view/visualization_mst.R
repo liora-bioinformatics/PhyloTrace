@@ -988,8 +988,9 @@ server <- function(
         )
         set_fitted("mst_cluster_threshold", value)
       }
-      # Open on the definition saved at that distance, so the plot carries its
-      # names from the start. Never over a choice, or a plot already drawn.
+      # Open on the definition saved at that distance, with the missing-value
+      # policy it was saved under, so the plot carries its names from the
+      # start. Never over a choice, or a plot already drawn.
       if (
         force_default ||
           (!definition_settled &&
@@ -999,19 +1000,26 @@ server <- function(
               value
             )))
       ) {
-        chosen(shiny$isolate(usable_definition(value)))
+        show_definition(shiny$isolate(saved_definition(value)))
       }
       invisible(NULL)
     }
 
-    # The definition saved at a distance as `chosen` holds it, or NULL when
-    # there is none or it was made under another missing-value policy than the
-    # one in force, which only picking it may change.
-    usable_definition <- function(threshold) {
+    # The definition saved at a distance, as its row, or NULL.
+    saved_definition <- function(threshold) {
       runs <- definitions()
-      hit <- runs$threshold == suppressWarnings(as.integer(threshold)) &
-        runs$na_policy == na_handling()
-      if (isTRUE(any(hit))) as.character(runs$threshold[which(hit)[[1]]])
+      hit <- which(runs$threshold == suppressWarnings(as.integer(threshold)))
+      if (length(hit)) runs[hit[[1]], , drop = FALSE]
+    }
+
+    # Show a saved definition, asking for its missing-value policy when another
+    # is in force; NULL is "This plot".
+    show_definition <- function(row) {
+      chosen(if (!is.null(row)) as.character(row$threshold[[1]]))
+      policy <- row$na_policy[[1]]
+      wanted_policy(
+        if (!identical(policy, shiny$isolate(na_handling()))) policy
+      )
     }
 
     # TRUE once the user or a restored plot has decided the definition.
@@ -1060,10 +1068,25 @@ server <- function(
     mounted <- shiny$reactiveVal(FALSE)
     shiny$observeEvent(input$mst_definition, mounted(TRUE), once = TRUE)
 
-    # Set when a saved definition is picked whose policy differs from the one
-    # in force; the parent owns that control (visualization_plot.R) and
-    # applies it.
-    request_na_handling <- shiny$reactiveVal(NULL)
+    # The policy the shown definition needs, from asking for it until it is in
+    # force. The parent owns that control (visualization_plot.R) and applies
+    # it, which takes a round trip through the browser; the control sits in the
+    # same panel as the picker, so it can only be asked for once that is there.
+    wanted_policy <- shiny$reactiveVal(NULL)
+    request_na_handling <- shiny$reactive(if (mounted()) wanted_policy())
+
+    # A policy nobody here asked for is the user's own choice, which a default
+    # definition must not take back.
+    policy_seen <- NULL
+    shiny$observe({
+      now <- na_handling()
+      if (identical(now, wanted_policy())) {
+        wanted_policy(NULL)
+      } else if (!is.null(policy_seen) && !identical(now, policy_seen)) {
+        definition_settled <<- TRUE
+      }
+      policy_seen <<- now
+    })
 
     # The column a saved definition wrote, which is where its clusters are
     # read from. NULL whenever the plot is on its own clustering, or when the
@@ -1136,7 +1159,7 @@ server <- function(
       runs <- definitions()
       row <- runs[as.character(runs$threshold) == picked, , drop = FALSE]
       shiny$req(nrow(row) == 1L)
-      chosen(picked)
+      show_definition(row)
       # The distance and the policy are set to the definition's own, even
       # though its clusters are now read rather than recomputed: the number on
       # screen has to be the number the definition used, and the policy
@@ -1147,9 +1170,6 @@ server <- function(
         value = row$threshold[[1]]
       )
       set_fitted("mst_cluster_threshold", row$threshold[[1]])
-      if (!identical(row$na_policy[[1]], na_handling())) {
-        request_na_handling(row$na_policy[[1]])
-      }
     })
 
     # Moving either control leaves the definition: the clusters shown would no
@@ -1163,7 +1183,8 @@ server <- function(
       row <- runs[as.character(runs$threshold) == pick, , drop = FALSE]
       still <- nrow(row) == 1L &&
         isTRUE(all.equal(fitted$mst_cluster_threshold, row$threshold[[1]])) &&
-        identical(na_handling(), row$na_policy[[1]])
+        # In force, or asked for and on its way.
+        row$na_policy[[1]] %in% c(na_handling(), wanted_policy())
       if (!still) {
         chosen(NULL)
       }
@@ -2116,19 +2137,20 @@ server <- function(
           set_fitted(id, vals[[id]])
         }
       }
-      # As it was saved, not the default a new plot opens on.
+      # As it was saved, not the default a new plot opens on. A definition
+      # saved again since under another policy is no longer the one drawn.
       definition_settled <<- TRUE
-      chosen(
-        if (
-          isTRUE(vals$mst_definition != CUSTOM_DEFINITION) &&
-            isTRUE(all.equal(
-              as.numeric(vals$mst_definition),
-              as.numeric(vals$mst_cluster_threshold)
-            ))
-        ) {
-          shiny$isolate(usable_definition(vals$mst_definition))
-        }
-      )
+      row <- if (
+        isTRUE(vals$mst_definition != CUSTOM_DEFINITION) &&
+          isTRUE(all.equal(
+            as.numeric(vals$mst_definition),
+            as.numeric(vals$mst_cluster_threshold)
+          ))
+      ) {
+        shiny$isolate(saved_definition(vals$mst_definition))
+      }
+      policy <- vals$.na_handling %||% shiny$isolate(na_handling())
+      show_definition(if (identical(row$na_policy[[1]], policy)) row)
 
       layers <- normalize_layers(vals$.layers, LAYER_DEFAULTS, MEDIUM)
       if (is.null(layers)) {
