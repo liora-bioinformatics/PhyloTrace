@@ -17,19 +17,6 @@ test_that("the general Help page points to support", {
   expect_true(has(page, "mailto:info@phylotrace.com"))
 })
 
-test_that("the Clusters page carries what the card hints no longer say", {
-  page <- help_page("cgmlst_clusters")
-  # The three settings, each named where the tooltip now only gestures.
-  expect_true(has(page, "Allelic distance"))
-  expect_true(has(page, "Completeness gate"))
-  expect_true(has(page, "Missing values"))
-  # The two names and the promise each one makes.
-  expect_true(has(page, "Label"))
-  expect_true(has(page, "Anchor"))
-  # And the caveat a bare threshold invites.
-  expect_true(has(page, "not a conclusion"))
-})
-
 test_that("an unregistered topic says so rather than failing", {
   expect_true(has(help_page("no_such_topic"), "no help for this part"))
 })

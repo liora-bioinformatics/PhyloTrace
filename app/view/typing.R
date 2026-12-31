@@ -37,6 +37,7 @@ box::use(
   ],
   rlang[`%||%`],
   stats[na.omit, setNames],
+  utils[head],
   bslib[
     page_sidebar,
     sidebar,
@@ -211,22 +212,45 @@ start_hold_key <- "typing-start"
 # acts on. The two report statuses below follow from that split.
 typeable_status <- "new"
 skipped_status <- "name_taken"
+repeated_status <- "name_repeated"
 
 # Why a file was left out, in the user's terms rather than classifier
-# vocabulary. One reason only: the name axis is the sole thing that skips a
-# file, and it is not hashed, so nothing finer is known about it.
-name_taken_reason <- "Isolate name already exists. Rename the file to add it as a new isolate."
+# vocabulary. Only the name axis skips a file, and a skipped file is not
+# hashed, so nothing finer is known about it.
+skip_reasons <- c(
+  name_taken = "Isolate name already exists. Rename the file to add it as a new isolate.",
+  name_repeated = paste(
+    "Another selected file already uses this isolate name. Rename the file to",
+    "add it as a separate isolate."
+  )
+)
+
+# A skip notification names at most this many isolates; the Duplicate Check
+# panel lists them all.
+skip_notice_max <- 5L
+
+# The text of the notification that files were skipped.
+skip_notice <- function(strains, reason, hint) {
+  n <- length(strains)
+  more <- n - skip_notice_max
+  HTML(paste0(
+    sprintf("<strong>%d genome%s skipped, %s:</strong><br>", n, if (n == 1L) "" else "s", reason),
+    paste(htmlEscape(head(strains, skip_notice_max)), collapse = "<br>"),
+    if (more > 0L) sprintf("<br>and %d more, see \"Duplicate Check\".", more),
+    sprintf("<br><em>%s</em>", hint)
+  ))
+}
 
 # Rows of the pre-run check worth reporting, rendered for display: the outcome
 # spelled out per file, plus the reason. Skipped files (name axis) and typed
 # files that duplicate stored content (content axis) share one table, so the
 # panel is the single place either kind of "duplicate" is explained.
 build_dup_report_df <- function(rep) {
-  skipped <- rep$status == skipped_status
+  skipped <- rep$status %in% names(skip_reasons)
   outcome <- ifelse(skipped, "Skipped", "Will be typed")
   detail <- ifelse(
     skipped,
-    name_taken_reason,
+    unname(skip_reasons[rep$status]),
     sprintf(
       "Typed as a new isolate. Identical assembly already stored as \"%s\".",
       htmlEscape(rep$other)
@@ -487,8 +511,8 @@ dup_report_columns <- list(
     name = "Outcome",
     class = "pt-col-outcome",
     tip = paste(
-      "Whether this file is typed in this run. Files whose isolate name",
-      "already exists in the database are skipped."
+      "Whether this file is typed in this run. Files whose isolate name is",
+      "already taken are skipped."
     )
   ),
   list(
@@ -2181,7 +2205,8 @@ server <- function(
         tags$p(
           class = "mb-1",
           tags$strong("Isolate name"),
-          " already in the database: the file is skipped."
+          " already in the database or used by another selected file: the",
+          "file is skipped."
         ),
         tags$p(
           class = "mb-0",
@@ -2889,9 +2914,12 @@ server <- function(
       # the user goes ahead, cancels at the gate, or nothing is typeable at all.
       # The hashing phase adds its content-axis rows to this later.
       Typing$dup_report <- data.frame(
-        strain = Typing$skipped_strains,
-        status = rep(skipped_status, sum(name_taken)),
-        other = rep(NA_character_, sum(name_taken)),
+        strain = c(Typing$skipped_strains, Typing$repeated_strains),
+        status = rep(
+          c(skipped_status, repeated_status),
+          c(sum(name_taken), sum(repeated))
+        ),
+        other = rep(NA_character_, sum(name_taken) + sum(repeated)),
         stringsAsFactors = FALSE
       )
 
@@ -2930,38 +2958,36 @@ server <- function(
             name_conflict_gate_min
           )
         )
-        show_skip_gate(sum(name_taken), length(Typing$strains), sum(typeable))
+        show_skip_gate(nrow(Typing$dup_report), length(Typing$strains), sum(typeable))
         return()
       }
 
       if (sum(repeated) > 0) {
         showNotification(
-          HTML(paste0(
-            "<strong>",
-            sum(repeated),
-            " file(s) skipped, another selected file already uses the ",
-            "isolate name:</strong><br>",
-            paste(htmlEscape(Typing$repeated_strains), collapse = "<br>"),
-            "<br><em>Only the first file of each name is typed. Rename the ",
-            "others to add them as separate isolates.</em>"
-          )),
-          type = "error",
-          duration = NULL
+          skip_notice(
+            Typing$repeated_strains,
+            "another selected file already uses the isolate name",
+            paste(
+              "Only the first file of each name is typed. Rename the others to",
+              "add them as separate isolates."
+            )
+          ),
+          id = ns("skipped_repeated"),
+          type = "warning",
+          duration = 15
         )
       }
 
       if (sum(name_taken) > 0) {
         showNotification(
-          HTML(paste0(
-            "<strong>",
-            sum(name_taken),
-            " genome(s) skipped, isolate name already exists:",
-            "</strong><br>",
-            paste(htmlEscape(Typing$skipped_strains), collapse = "<br>"),
-            "<br><em>Rename the files to add them as new isolates.</em>"
-          )),
-          type = "error",
-          duration = NULL
+          skip_notice(
+            Typing$skipped_strains,
+            "isolate name already exists",
+            "Rename the files to add them as new isolates."
+          ),
+          id = ns("skipped_taken"),
+          type = "warning",
+          duration = 15
         )
       }
 
@@ -2979,7 +3005,7 @@ server <- function(
         tags$p(sprintf(
           paste(
             "%d of %d selected genomes will be skipped because their isolate",
-            "name already exists. Rename the files to add them as new isolates."
+            "name is already taken. Rename the files to add them as new isolates."
           ),
           n_skipped,
           n_total

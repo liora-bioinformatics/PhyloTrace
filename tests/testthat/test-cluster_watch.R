@@ -336,6 +336,24 @@ test_that("removing the isolate that linked a cluster takes its label off the re
   expect_false(identical(now[["A"]], label))
 })
 
+test_that("the note on what an alert means is a tooltip, and not claimed after a failure", {
+  events <- data.frame(
+    event = "new", label = "PT-0001", isolates = 2L, joined = 2L,
+    members = "A, B", absorbed = ""
+  )
+  entry <- function(error) {
+    list(list(
+      threshold = 5L, min_completeness = 90, policy_label = "p", clusters = 1L,
+      error = error, events = events
+    ))
+  }
+  html <- as.character(watch_modal(entry(NA_character_)))
+  expect_match(html, "<bslib-tooltip", fixed = TRUE)
+  expect_match(html, "<th>Details</th>", fixed = TRUE)
+  expect_false(grepl("text-end", html, fixed = TRUE))
+  expect_false(grepl("triage trigger", as.character(watch_modal(entry("locked"))), fixed = TRUE))
+})
+
 test_that("removing every isolate leaves the watch standing", {
   db <- watch_db()
   save_clusters(db, 1)

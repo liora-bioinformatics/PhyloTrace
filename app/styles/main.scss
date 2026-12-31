@@ -2201,14 +2201,16 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     }
 }
 
-.ad-add-stack {
+.ad-add-row {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     gap: 0.5rem;
     height: 100%;
 
+    // Beside each other; one below the other only where a cell is too narrow.
     .add-box {
-        flex: 1;
+        flex: 1 1 11rem;
+        height: auto;
     }
 }
 
@@ -6679,8 +6681,16 @@ table.dataTable thead>tr>th.sorting {
     font-size: 12px;
 }
 
-.shiny-notification {
+// Doubled class: beats bslib's own doubled `padding: 2rem`.
+.shiny-notification.shiny-notification {
     word-break: break-word;
+    padding: 1.25rem 2.25rem 1.25rem 1.25rem;
+}
+
+// A long message scrolls in its toast instead of growing past the window.
+.shiny-notification-content-text {
+    max-height: 40vh;
+    overflow-y: auto;
 }
 
 // Notifications always in front (PB-80). bslib puts the panel at
@@ -6690,6 +6700,13 @@ table.dataTable thead>tr>th.sorting {
 // transparent and has to keep swallowing clicks while R is busy.
 #shiny-notification-panel {
     z-index: 2147482999 !important;
+}
+
+// As wide as the space beside a large (800px) dialog, so a toast does not cover
+// its buttons (PB-127). bslib's 450px where there is room for it; below 300px a
+// toast would be unreadable, so small windows still overlap.
+#shiny-notification-panel#shiny-notification-panel {
+    width: clamp(300px, calc(50vw - 400px - 0.5rem), 450px);
 }
 
 .pretty .state label {
@@ -7468,7 +7485,7 @@ table.dataTable thead>tr>th.sorting {
 
 .cluster-alert_table {
     font-size: 0.85rem;
-    // Fixed, so one long isolate name cannot push the "Which isolates" column
+    // Fixed, so one long isolate name cannot push the "Details" column
     // past the dialog; the cell below wraps instead.
     table-layout: fixed;
 
@@ -8136,6 +8153,12 @@ table.dataTable thead>tr>th.sorting {
         color: var(--bs-primary);
         outline: none;
     }
+}
+
+// Beside a dialog title (cluster alerts), smaller than its heading.
+.modal-title .overview-hint {
+    margin-left: 0.5rem;
+    font-size: 0.7em;
 }
 
 // Several calls of one element in an isolate (AMR Screening) are set apart.

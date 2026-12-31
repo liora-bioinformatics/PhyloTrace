@@ -27,6 +27,8 @@ box::use(
   app / view / typing[later_duplicate],
 )
 
+impl <- attr(typing, "namespace")
+
 ALLELES <- "gapA=3,infB=3,mdh=1,pgi=1,phoE=1,rpoB=1,tonB=4"
 
 test_that("only the first file of an isolate name is queued (PB-112)", {
@@ -41,6 +43,32 @@ test_that("only the first file of an isolate name is queued (PB-112)", {
     c(FALSE, FALSE)
   )
   expect_identical(later_duplicate(character(0)), logical(0))
+})
+
+test_that("a skip notice stays short however many files were skipped (PB-132)", {
+  notice <- function(n) {
+    as.character(impl$skip_notice(sprintf("iso<%d>", seq_len(n)), "why", "hint"))
+  }
+  expect_match(notice(1), "1 genome skipped, why:", fixed = TRUE)
+  expect_no_match(notice(5), "more, see", fixed = TRUE)
+  long <- notice(300)
+  expect_match(long, "300 genomes skipped", fixed = TRUE)
+  expect_match(long, "iso&lt;5&gt;", fixed = TRUE)
+  expect_no_match(long, "iso&lt;6&gt;", fixed = TRUE)
+  expect_match(long, "and 295 more, see \"Duplicate Check\"", fixed = TRUE)
+})
+
+test_that("the duplicate report gives each skipped file its own reason", {
+  df <- impl$build_dup_report_df(data.frame(
+    strain = c("A", "B", "C"),
+    status = c("name_taken", "name_repeated", "new"),
+    other = c(NA, NA, "D")
+  ))
+  expect_match(df$Outcome[1:2], "Skipped")
+  expect_match(df$Outcome[3], "Will be typed")
+  expect_match(df$Why[1], "already exists", fixed = TRUE)
+  expect_match(df$Why[2], "Another selected file", fixed = TRUE)
+  expect_match(df$Why[3], "stored as \"D\"", fixed = TRUE)
 })
 
 # The tool versions the script reports once per run, before the first genome.
@@ -649,6 +677,23 @@ test_that("a large skip list pauses for confirmation before anything is hashed",
     expect_identical(Typing$status, "idle")
     expect_identical(Typing$log_file, NULL)
     expect_identical(chk$n, NULL)
+  })
+})
+
+test_that("a file repeating another one's isolate name lands in the duplicate report", {
+  dir <- local_tempdir()
+  path <- file.path(dir, "db.db")
+  build_db(path, default_local())
+  files <- file.path(dir, c("NEW.fasta", "NEW.fa", "NEW.fna"))
+  for (f in files) writeLines(c(">c1", "ATGCATGCATGC"), f)
+
+  testServer(typing$server, args = list(db_path = reactive(path)), {
+    Typing$files <- files
+    Typing$strains <- rep("NEW", 3)
+    session$setInputs(start = 1)
+    expect_identical(Typing$queued_files, files[1])
+    expect_identical(Typing$dup_report$status, rep("name_repeated", 2))
+    expect_identical(Typing$dup_report$strain, rep("NEW", 2))
   })
 })
 

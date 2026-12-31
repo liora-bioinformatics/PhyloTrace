@@ -47,6 +47,7 @@ box::use(
   app / logic / cgmlst_overview[load_cgmlst_overview],
   app / logic / db_import[isolate_profile_hashes],
   app / logic / logging[log_event, or_log],
+  app / logic / overview_ui[hint_icon],
   app / logic / phylo[compute_distance],
 )
 
@@ -396,7 +397,7 @@ MAX_NAMES <- 6L
         unname(WATCH_LABELS[[e$event]])
       )),
       shiny$tags$td(shiny$strong(e$label)),
-      shiny$tags$td(class = "text-end", if (e$isolates > 0L) e$isolates else "\u2014"),
+      shiny$tags$td(if (e$isolates > 0L) e$isolates else "\u2014"),
       shiny$tags$td(class = "cluster-alert_detail", detail)
     )
   })
@@ -406,8 +407,8 @@ MAX_NAMES <- 6L
       shiny$tags$thead(shiny$tags$tr(
         shiny$tags$th("Change"),
         shiny$tags$th("Cluster"),
-        shiny$tags$th(class = "text-end", "Isolates"),
-        shiny$tags$th("Which isolates")
+        shiny$tags$th("Isolates"),
+        shiny$tags$th("Details")
       )),
       shiny$tags$tbody(rows)
     ),
@@ -464,7 +465,18 @@ watch_modal <- function(watch) {
     shiny$modalDialog(
       title = shiny$tagList(
         shiny$icon("triangle-exclamation", class = "text-warning me-2"),
-        if (length(watch) == 1L) "Cluster alert" else "Cluster alerts"
+        if (length(watch) == 1L) "Cluster alert" else "Cluster alerts",
+        # Not claimed when a definition could not be re-run.
+        if (!any(failed)) {
+          hint_icon(
+            "cluster alerts",
+            paste(
+              "Each definition listed was re-run and saved, so its variable is",
+              "current and every label still means what it did. A threshold is",
+              "a triage trigger, not evidence of transmission."
+            )
+          )
+        }
       ),
       size = "l",
       easyClose = TRUE,
@@ -498,19 +510,7 @@ watch_modal <- function(watch) {
               .events_table(w$events)
             }
           )
-        }),
-        if (any(failed)) {
-          NULL
-        } else {
-          shiny$p(
-            class = "text-muted small mb-0 mt-3",
-            paste(
-              "Each definition above was re-run and saved, so its variable is",
-              "current and every label still means what it did. A threshold is",
-              "a triage trigger, not evidence of transmission."
-            )
-          )
-        }
+        })
       ),
       # A plain dismiss: the dialog reports, it does not ask anything, and the
       # run it reports on is already written.
