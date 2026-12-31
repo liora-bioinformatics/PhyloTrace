@@ -51,8 +51,9 @@ NOT_OPENED <- c(
 )
 
 # Scripts that may hold URL literals themselves: the central module, and the scheme providers'
-# registry, which keeps each address next to its terms and citation.
-LITERAL_HOMES <- c("logic/urls.R", "logic/scheme_sources.R")
+# registry, which keeps each address next to its terms and citation. desktop_urls.R exists only
+# in a build with functions of its own (app/logic/platform.R).
+LITERAL_HOMES <- c("logic/urls.R", "logic/scheme_sources.R", "logic/desktop_urls.R")
 
 APP_DIR <- "../../app"
 

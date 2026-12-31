@@ -695,6 +695,63 @@ test_that("abritamr logs land in the AMR dir, not the database folder (PB-53)", 
   expect_true(file.exists(file.path(amr_out, "abritamr.log")))
 })
 
+test_that("AMR screening takes paths with spaces and reports a silent failure (PB-129)", {
+  dir <- file.path(local_tempdir(), "with space")
+  release <- file.path(dir, "site packages", "2026-05-15.1")
+  amr_out <- file.path(dir, "amr out")
+  bin <- file.path(dir, "bin")
+  for (d in c(release, amr_out, bin)) dir.create(d, recursive = TRUE)
+  file.create(file.path(release, "version.txt"))
+  genomes <- file.path(dir, c("good one.fna", "bad one.fna"))
+  writeLines(c(">c1", "ACGT"), genomes[1])
+  writeLines(c(">c1", "NNNN"), genomes[2])
+  tool <- function(name, ...) {
+    path <- file.path(bin, name)
+    writeLines(c("#!/bin/bash", ..., "exit 0"), path)
+    Sys.chmod(path, "0755")
+  }
+  for (name in c("wgMLST", "blat", "mafft", "amrfinder")) tool(name)
+  # Asked for the database abritamr brings.
+  tool("python", sprintf("echo '%s'", release))
+  # Like abritamr: its paths go to a shell unquoted, and it exits 0 even when
+  # AMRFinderPlus failed. The database must keep its release name.
+  tool(
+    "abritamr",
+    "[[ \"$1\" == run ]] || exit 0",
+    "while (( $# )); do case \"$1\" in -c) c=$2 ;; -px) px=$2 ;; -d) d=$2 ;; esac; shift; done",
+    "[[ \"$d\" == */2026-05-15.1 ]] || exit 0",
+    paste0(
+      "sh -c \"grep -q ACGT $c && test -f $d/version.txt && ",
+      "printf 'head\\nhit\\n' > $px/amrfinder.out\""
+    )
+  )
+
+  out <- run(
+    pymlst$bash_exe(),
+    c(
+      SCRIPT,
+      impl$typing_args(
+        file.path(dir, "x.db"), genomes, 0.95, 0.9,
+        amr_env = pymlst$conda_env, amr_out = amr_out
+      )
+    ),
+    wd = dir,
+    env = c(
+      "current",
+      PATH = paste(bin, Sys.getenv("PATH"), sep = .Platform$path.sep),
+      CONDA_DEFAULT_ENV = pymlst$conda_env
+    ),
+    error_on_status = FALSE
+  )
+  lines <- strsplit(out$stdout, "\n", fixed = TRUE)[[1]]
+  expect_true("AMR database version: 2026-05-15.1" %in% lines)
+  expect_true("AMR: done good one (1 elements)" %in% lines)
+  expect_true(file.exists(file.path(amr_out, "good one", "amrfinder.out")))
+  expect_true("AMR: failed bad one" %in% lines)
+  expect_false(any(grepl("AMR: done bad one", lines, fixed = TRUE)))
+  expect_false(any(dir.exists(Sys.glob("/tmp/phylotrace-amr.*"))))
+})
+
 test_that("tools of the active environment are run directly, others through conda", {
   dir <- local_tempdir()
   genome <- file.path(dir, "g1.fna")

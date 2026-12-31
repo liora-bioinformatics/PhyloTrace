@@ -37,6 +37,10 @@ CLA_COVERAGE=""
 AMR_ENV=""
 AMR_SPECIES=""
 AMR_OUT=""
+# Set below: the folder of links abritamr is given (PB-129), and in it the
+# database abritamr brings.
+AMR_LINKS=""
+AMR_DB=""
 
 # ==============================================================================
 # Helper Functions
@@ -118,22 +122,22 @@ process_genome() {
         amr_cores=$(nproc 2>/dev/null || echo 2)
         amr_jobs=$(( amr_cores - 2 ))
         (( amr_jobs < 1 )) && amr_jobs=1
-        
+
         echo "AMR: screening $strain_name"
         # Run from the AMR dir: abritamr writes its logs to the working
         # directory, which is the database folder here (PB-53).
-        local amr_file
-        amr_file=$(realpath -- "$file")
-        if (cd "$AMR_OUT" && timeout -k 30 1200 "${amr_via[@]}" \
-                abritamr run -c "$amr_file" -px "$amr_prefix" \
+        # abritamr exits 0 when AMRFinderPlus failed, so only a written
+        # amrfinder.out (a header at least) counts as a screen (PB-129).
+        if [[ -n "$AMR_LINKS" ]] && mkdir -p "$amr_prefix" &&
+                ln -sfn "$(realpath -- "$file")" "$AMR_LINKS/genome.fa" &&
+                ln -sfn "$amr_prefix" "$AMR_LINKS/out" &&
+                (cd "$AMR_OUT" && timeout -k 30 1200 "${amr_via[@]}" \
+                abritamr run -c "$AMR_LINKS/genome.fa" -px "$AMR_LINKS/out" \
+                ${AMR_DB:+-d "$AMR_DB"} \
                 ${AMR_SPECIES:+--species "$AMR_SPECIES"} --jobs "$amr_jobs" \
-                >/dev/null 2>&1 </dev/null); then
-            local n_amr=0
-            if [[ -f "$amr_prefix/amrfinder.out" ]]; then
-                n_amr=$(($(wc -l < "$amr_prefix/amrfinder.out") - 1))
-                (( n_amr < 0 )) && n_amr=0
-            fi
-            echo "AMR: done $strain_name ($n_amr elements)"
+                >/dev/null 2>&1 </dev/null) &&
+                [[ -s "$amr_prefix/amrfinder.out" ]]; then
+            echo "AMR: done $strain_name ($(( $(wc -l < "$amr_prefix/amrfinder.out") - 1 )) elements)"
         else
             echo "AMR: failed $strain_name"
         fi
@@ -237,12 +241,23 @@ if [[ -n "$AMR_OUT" && -n "$AMR_ENV" ]]; then
     echo "------------------------------------------------"
     echo "AMR screening enabled (env: $AMR_ENV, species: ${AMR_SPECIES:-none/fallback})"
     # Importing abritamr opens its log files in the working directory too.
-    (
-    cd "$AMR_OUT" || exit
-    echo "AMR abritamr version: $("${amr_via[@]}" abritamr --version 2>/dev/null | awk '{print $NF}')"
-    echo "AMR finder version: $("${amr_via[@]}" amrfinder --version 2>/dev/null | tr -d '\r')"
-    echo "AMR database version: $("${amr_via[@]}" python -c "import abritamr, os; d = os.path.join(os.path.dirname(abritamr.__file__), 'db', 'amrfinderplus', 'data'); print(sorted(os.listdir(d))[-1])" 2>/dev/null)"
-    )
+    amr_run() (cd "$AMR_OUT" && "${amr_via[@]}" "$@" 2>/dev/null)
+    amr_db_dir=$(amr_run python -c "import abritamr, os; d = os.path.join(os.path.dirname(abritamr.__file__), 'db', 'amrfinderplus', 'data'); print(os.path.join(d, sorted(os.listdir(d))[-1]))")
+    echo "AMR abritamr version: $(amr_run abritamr --version | awk '{print $NF}')"
+    echo "AMR finder version: $(amr_run amrfinder --version | tr -d '\r')"
+    echo "AMR database version: ${amr_db_dir##*/}"
+
+    # abritamr hands its paths to a shell unquoted, so a space in any of them
+    # breaks the screen (PB-129): it gets links without one. In /tmp, not
+    # $TMPDIR, which may hold a space itself. The database link keeps the
+    # release name, which abritamr checks its catalogue against.
+    if AMR_LINKS=$(mktemp -d /tmp/phylotrace-amr.XXXXXX); then
+        trap 'rm -rf "$AMR_LINKS"' EXIT
+        if [[ -d "$amr_db_dir" ]]; then
+            AMR_DB="$AMR_LINKS/${amr_db_dir##*/}"
+            ln -s "$amr_db_dir" "$AMR_DB"
+        fi
+    fi
 fi
 
 # ==============================================================================

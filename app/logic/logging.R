@@ -2,7 +2,8 @@
 #
 # Central application logging sink.
 # Manages session log file creation, structured event logging to file and console,
-# and typing module log file generation.
+# and typing module log file generation. Dated logs (session, typing run, scheme
+# download) older than LOG_RETENTION_DAYS are removed when the app starts.
 
 box::use(
   app / logic / paths[app_local_share_path],
@@ -137,3 +138,31 @@ typing_log_file <- function() {
     fileext = ".log"
   )
 }
+
+#' Days a dated log (session, typing run, scheme download) is kept.
+#' @export
+LOG_RETENTION_DAYS <- 30
+
+#' Remove Old Dated Logs
+#'
+#' Deletes `session_*`, `typing_*` and `scheme_download_*` logs last written
+#' more than `days` days ago. Every other file, such as the output of the last
+#' launch, is left alone.
+#'
+#' @param dir Log directory.
+#' @param days Age limit in days.
+#' @return Invisible character vector of the removed files.
+#' @export
+prune_logs <- function(dir = logdir, days = LOG_RETENTION_DAYS) {
+  files <- list.files(
+    dir,
+    pattern = "^(session|typing|scheme_download)_.*[.]log$",
+    full.names = TRUE
+  )
+  old <- files[file.mtime(files) < Sys.time() - days * 86400]
+  unlink(old)
+  invisible(old)
+}
+
+# expected: a log that cannot be removed must not keep the app from starting
+tryCatch(prune_logs(), error = function(e) NULL)

@@ -80,6 +80,9 @@ box::use(
     database_functions[load_db_scheme_overview, sync_metadata_table],
   app / logic / functions[render_info],
   app / logic / logging[typing_log_file, log_event, or_log],
+  app /
+    logic /
+    platform[close_staging, kill_tools, merge_staged, new_staging, open_staging],
   app / logic / provenance[overview_value, scheme_provenance, store_provenance],
   app / logic / ui_hold[hold_on_click, release_ui],
   app /
@@ -132,6 +135,7 @@ box::use(
       store_genome_hash,
     ],
   app / view / file_dialog,
+  app / view / platform_ui[require_tools],
 )
 
 # Accepted assembly extensions, mirroring the glob in loop-pymlst.sh.
@@ -1147,6 +1151,8 @@ server <- function(
     # can retry the rest once the pyMLST process - the only other writer - is
     # gone.
     persisted <- new.env(parent = emptyenv())
+    # Strains handed over by the run (see app/logic/platform.R).
+    staging <- new_staging()
     reset_persisted <- function() {
       steps <- list(
         cla = character(0),
@@ -1238,6 +1244,7 @@ server <- function(
         on.exit(options(previous), add = TRUE)
       }
       ready <- cg_outcome(results) == "Added"
+      merge_staged(staging, db_path(), results$strain[ready], retry, log_typing)
       # The log is only pyMLST's word for it. Before anything is keyed to an
       # isolate, confirm its allele calls are actually in `mlst` - a save that
       # failed after DONE used to leave hash and provenance rows for isolates
@@ -1534,11 +1541,11 @@ server <- function(
       stop_genome_check(chk$job)
       if (!is.null(live_proc) && live_proc$is_alive()) {
         log_typing("Session ended: killing orphaned typing process")
-        # expected: the process may have ended by itself
-        tryCatch(live_proc$kill_tree(), error = function(e) NULL)
+        kill_tools(live_proc)
       }
       cleanup_cla_db(live_cla_db)
       cleanup_amr_out(live_amr_out)
+      close_staging(staging)
     })
 
     # Reset server reactives on session reset
@@ -1548,8 +1555,7 @@ server <- function(
         if (!is.null(Typing$proc) && Typing$proc$is_alive()) {
           log_typing("Killing live process on reset")
           Typing$terminated <- TRUE
-          # expected: the process may have ended by itself
-          tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
+          kill_tools(Typing$proc)
         }
         stop_genome_check(chk$job)
         chk$job <- NULL
@@ -1558,6 +1564,7 @@ server <- function(
         live_cla_db <<- NULL
         cleanup_amr_out(live_amr_out)
         live_amr_out <<- NULL
+        close_staging(staging)
         Typing$genome_input <- NULL
         Typing$files <- character(0)
         Typing$strains <- character(0)
@@ -2844,6 +2851,10 @@ server <- function(
         log_typing("Start ignored: run already in progress", Typing$status)
         return()
       }
+      if (!require_tools(session, amr = isTRUE(input$run_amr))) {
+        log_typing("Start deferred: typing tools not set up")
+        return()
+      }
 
       # Both decisions here are made on names alone, which is why they can be
       # made now: the isolate name settles whether pyMLST can accept a file at
@@ -3408,6 +3419,7 @@ server <- function(
       live_amr_out <<- Typing$amr_out
       Typing$amr_enabled <- run_amr
       Typing$amr_organism <- amr_sp
+      open_staging(staging)
 
       log_typing(
         "Launching typing run",
@@ -3462,7 +3474,8 @@ server <- function(
             NA_character_
           } else {
             Typing$amr_out
-          }
+          },
+          staging = staging
         ),
         error = function(e) e
       )
@@ -3471,6 +3484,7 @@ server <- function(
         log_typing("Typing failed to start", conditionMessage(proc))
         cleanup_cla_db(Typing$cla_db)
         cleanup_amr_out(Typing$amr_out)
+        close_staging(staging)
         Typing$cla_db <- NULL
         Typing$cla_scheme <- NULL
         Typing$amr_out <- NULL
@@ -3543,8 +3557,7 @@ server <- function(
       req(identical(Typing$status, "running"), !is.null(Typing$proc))
       log_typing("Terminate requested: killing typing process")
       Typing$terminated <- TRUE
-      # expected: the process may have ended by itself
-      tryCatch(Typing$proc$kill_tree(), error = function(e) NULL)
+      kill_tools(Typing$proc)
     })
 
     # Incremented whenever a typing run (completed or terminated) has written at
@@ -3692,6 +3705,7 @@ server <- function(
       Typing$cla_scheme <- NULL
       Typing$cla_alembic <- NULL
       live_cla_db <<- NULL
+      close_staging(staging)
 
       # A strain the log called added but whose allele calls never reached the
       # database failed, whatever pyMLST printed: count it as such, so the run

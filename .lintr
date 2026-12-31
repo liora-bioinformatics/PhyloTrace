@@ -2,6 +2,8 @@ linters:
   linters_with_defaults(
     defaults = box.linters::rhino_default_linters,
     line_length_linter = line_length_linter(100),
+    # lintr 3.3 reports `<<-` unless it is listed.
+    assignment_linter = assignment_linter(operator = c("<-", "<<-")),
     # Also the views' reactiveValues: Typing, State, TYPING_vals.
     object_name_linter = object_name_linter(
       styles = c("snake_case", "symbols", "SNAKE_CASE"),

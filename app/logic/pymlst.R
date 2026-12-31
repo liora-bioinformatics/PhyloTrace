@@ -19,6 +19,7 @@ box::use(
   app / logic / db_connect[connect],
   app / logic / locus_names[bare_locus],
   app / logic / logging[log_event, or_log],
+  app / logic / platform[typing_command],
 )
 
 #' Classical MLST Results Table
@@ -195,6 +196,7 @@ typing_args <- function(
 #' @param amr_env Character string (optional). Conda environment for AMR screening tools.
 #' @param amr_species Character string (optional). Species token for point mutation screening.
 #' @param amr_out Character string (optional). Output directory for AMR results.
+#' @param staging What `new_staging()` in app/logic/platform.R returned, or `NULL`.
 #'
 #' @return A `processx::process` instance.
 #' @export
@@ -214,47 +216,46 @@ start_typing <- function(
   cla_version = NA_character_,
   amr_env = NA_character_,
   amr_species = NA_character_,
-  amr_out = NA_character_
+  amr_out = NA_character_,
+  staging = NULL
 ) {
-  # processx has no append mode for `stdout` (a plain path is opened truncated,
-  # and it silently fails to start the process at all if given a `>>` prefix -
-  # that syntax is shell redirection, not something processx's C exec layer
-  # understands). So the append the caller relies on - preserving a note
-  # already written into a fresh log_file before launching - is done by bash
-  # itself: `exec` replaces the wrapper shell with the real script in place
-  # (so cleanup_tree still tracks a single process), while "$0" "$@" hand the
-  # script path and every typing arg through untouched, exactly like passing
-  # them as a plain argv vector would.
-  process$new(
-    command = bash_exe(),
-    args = c(
-      "-c",
-      paste("exec \"$0\" \"$@\" >>", shQuote(log_file), "2>&1"),
-      normalizePath(script_path, mustWork = TRUE),
-      typing_args(
-        db_path,
-        genome_files,
-        identity,
-        coverage,
-        cla_identity,
-        cla_coverage,
-        cla_db,
-        cla_dir,
-        cla_species,
-        cla_version,
-        amr_env,
-        amr_species,
-        amr_out
-      )
+  cmd <- typing_command(
+    typing_args(
+      db_path,
+      genome_files,
+      identity,
+      coverage,
+      cla_identity,
+      cla_coverage,
+      cla_db,
+      cla_dir,
+      cla_species,
+      cla_version,
+      amr_env,
+      amr_species,
+      amr_out
     ),
+    genome_files,
+    log_file,
+    script_path,
     wd = dirname(db_path),
-    # cleanup_tree terminates child Python subprocesses to prevent orphaned
-    # locks on the SQLite database
-    cleanup_tree = TRUE,
-    # cleanup_tree needs a living R. When R is killed or crashes, processx's
-    # supervisor stops the script; otherwise it would type every remaining
-    # genome. Windows ends the process together with R by itself.
-    supervise = .Platform$OS.type != "windows"
+    bash = bash_exe(),
+    staging = staging
+  )
+  do.call(
+    process$new,
+    c(
+      cmd,
+      list(
+        # cleanup_tree terminates child Python subprocesses to prevent orphaned
+        # locks on the SQLite database
+        cleanup_tree = TRUE,
+        # cleanup_tree needs a living R. When R is killed or crashes, processx's
+        # supervisor stops the script; otherwise it would type every remaining
+        # genome. Windows ends the process together with R by itself.
+        supervise = .Platform$OS.type != "windows"
+      )
+    )
   )
 }
 

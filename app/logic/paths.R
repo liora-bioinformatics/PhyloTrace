@@ -8,13 +8,12 @@ box::use(
   jsonlite[fromJSON, write_json],
 )
 
-#' Base directory path for local application data storage (`~/.local/share/phylotrace`).
+#' Base directory path for local application data storage
+#' (`~/.local/share/phylotrace`, unless `PHYLOTRACE_DATA` names another folder).
 #' @export
-app_local_share_path <- file.path(
-  path_home(),
-  ".local",
-  "share",
-  "phylotrace"
+app_local_share_path <- Sys.getenv(
+  "PHYLOTRACE_DATA",
+  file.path(path_home(), ".local", "share", "phylotrace")
 )
 
 if (!dir.exists(file.path(app_local_share_path))) {

@@ -335,11 +335,11 @@ test_that("the format picker spans the same width as the preset row", {
   # is. `width=` here reaches the same .form-group wrapper the preset row's
   # own `width=` reaches on its outer div, so both actually agree.
   html <- as.character(viz_export$export_modal(identity, "e", "ggplot"))
-  expect_true(grepl(
-    '<div class="form-group shiny-input-container" style="width:100%;">',
+  # Newer shinyWidgets versions add a class of their own to the wrapper.
+  expect_match(
     html,
-    fixed = TRUE
-  ))
+    '<div class="form-group shiny-input-container[^"]*" style="width:100%;">'
+  )
 })
 
 test_that("the modal footer commits or abandons the export", {
