@@ -480,6 +480,46 @@ test_that("a plot opens on the definition saved at the default distance", {
   })
 })
 
+test_that("two definition updates in transit at once settle", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  save_clusters(db, 7L)
+  testServer(visualization_mst$server, args = args_for(db, reactiveVal(0L)), {
+    set_mst_inputs(session)
+    settle(session)
+    session$setInputs(mst_definition = impl$CUSTOM_DEFINITION)
+    session$setInputs(mst_definition = "7")
+    settle(session)
+
+    # The browser reports every update it is sent, one round trip late.
+    pushed <- new.env()
+    pushed$echoes <- character()
+    root <- session$rootScope()
+    unlockBinding("sendInputMessage", root)
+    root$sendInputMessage <- function(inputId, message) {
+      if (grepl("mst_definition$", inputId)) {
+        pushed$echoes <- c(pushed$echoes, unlist(message$value))
+      }
+    }
+    settle(session)
+    pushed$echoes <- character()
+
+    chosen(NULL)
+    session$flushReact()
+    chosen("7")
+    session$flushReact()
+    expect_identical(pushed$echoes, c(impl$CUSTOM_DEFINITION, "7"))
+
+    reported <- 0L
+    while (length(pushed$echoes) > reported && reported < 20L) {
+      reported <- reported + 1L
+      session$setInputs(mst_definition = pushed$echoes[[reported]])
+    }
+    expect_identical(reported, 2L)
+    expect_identical(chosen(), "7")
+  })
+})
+
 test_that("a plot opens on its own clustering without such a definition", {
   dir <- local_tempdir()
   db <- fixture_db(dir)

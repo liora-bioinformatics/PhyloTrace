@@ -1123,6 +1123,11 @@ server <- function(
       if (identical(picked, shiny$isolate(shown())$selected)) {
         return()
       }
+      # The widget already shows what it reports, so a report is never answered
+      # with an update. With two updates in transit, the late echo of the first
+      # is indistinguishable from a pick; answering it sent another update,
+      # whose echo was late in turn, and the picker flipped without end.
+      shown(utils::modifyList(shiny$isolate(shown()), list(selected = picked)))
       definition_settled <<- TRUE
       if (identical(picked, CUSTOM_DEFINITION)) {
         chosen(NULL)
