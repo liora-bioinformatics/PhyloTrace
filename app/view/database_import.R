@@ -41,7 +41,7 @@ box::use(
     withProgress
   ],
   shinyjs[disable, disabled, enable, hidden, toggle],
-  shinyWidgets[pickerInput, pickerOptions],
+  shinyWidgets[pickerInput, virtualSelectInput],
   stats[setNames],
   utils[head],
   waiter[spin_flower, useWaiter, Waiter],
@@ -425,9 +425,19 @@ server <- function(
       title = "Optional: a metadata table for these isolates",
       pattern = table_files
     )
-    observeEvent(picked_profile(), profile_path(picked_profile()))
-    observeEvent(picked_seq(), seq_path(picked_seq()))
-    observeEvent(picked_meta(), meta_path(picked_meta()))
+
+    # Takes a picked file over, blocking the panel until output$body, which
+    # reads it, has rendered. Only when it will render: the same file again
+    # changes nothing, and without a profile the other two are not read yet.
+    take_file <- function(target, path) {
+      if (!identical(target(), path)) {
+        target(path)
+        if (!is.null(profile_path())) db_waiter$show()
+      }
+    }
+    observeEvent(picked_profile(), take_file(profile_path, picked_profile()))
+    observeEvent(picked_seq(), take_file(seq_path, picked_seq()))
+    observeEvent(picked_meta(), take_file(meta_path, picked_meta()))
 
     # Parse selected profile file using current database scheme
     parsed <- reactive({
@@ -628,6 +638,31 @@ server <- function(
       setdiff(cols, METADATA_RESERVED)
     })
 
+    # Multi-select of the columns to import, everything selected to begin with;
+    # the same popup as on the Export panel.
+    import_picker <- function(id, cols, noun) {
+      virtualSelectInput(
+        ns(id),
+        label = NULL,
+        choices = setNames(cols, field_labels_for(cols)),
+        selected = cols,
+        multiple = TRUE,
+        search = TRUE,
+        selectAllOnlyVisible = TRUE,
+        searchPlaceholderText = sprintf("Search %ss ...", noun),
+        placeholder = sprintf("Select %ss \u2026", noun),
+        optionsCount = 10,
+        noOfDisplayValues = 2,
+        optionsSelectedText = sprintf("%ss selected", noun),
+        optionSelectedText = sprintf("%s selected", noun),
+        allOptionsSelectedText = sprintf("All %ss", noun),
+        dropboxWrapper = "body",
+        showDropboxAsPopup = TRUE,
+        popupDropboxBreakpoint = "10000px",
+        width = "100%"
+      )
+    }
+
     output$meta_picker_ui <- renderUI({
       cols <- tryCatch(
         if (typing()) typing_meta_cols() else ext_meta_cols(),
@@ -636,22 +671,7 @@ server <- function(
       if (!length(cols)) {
         return(div(class = "dest-label is-empty", "No metadata to import"))
       }
-      pickerInput(
-        ns("meta_cols"),
-        label = NULL,
-        choices = setNames(cols, field_labels_for(cols)),
-        selected = cols,
-        multiple = TRUE,
-        options = pickerOptions(
-          actionsBox = TRUE,
-          title = "Select fields …",
-          selectedTextFormat = "count > 3",
-          countSelectedText = paste0("{0} / ", length(cols), " fields"),
-          liveSearch = TRUE,
-          liveSearchPlaceholder = "Search fields ...",
-          container = "body"
-        )
-      )
+      import_picker("meta_cols", cols, "field")
     })
 
     # -- Custom variables ----------------------------------------------------
@@ -687,22 +707,7 @@ server <- function(
 
       cols <- split$importable
       tagList(
-        pickerInput(
-          ns("custom_fields"),
-          label = NULL,
-          choices = setNames(cols, field_labels_for(cols)),
-          selected = cols,
-          multiple = TRUE,
-          options = pickerOptions(
-            actionsBox = TRUE,
-            title = "Select variables …",
-            selectedTextFormat = "count > 3",
-            countSelectedText = paste0("{0} / ", length(cols), " variables"),
-            liveSearch = TRUE,
-            liveSearchPlaceholder = "Search variables ...",
-            container = "body"
-          )
-        ),
+        import_picker("custom_fields", cols, "variable"),
         if (nrow(split$conflicts)) conflict_note(split$conflicts)
       )
     })
@@ -1155,7 +1160,7 @@ server <- function(
       if (!is.null(md) && "isolate" %in% names(md)) {
         keep <- c(
           "isolate",
-          intersect(names(md), input$meta_cols %||% character(0))
+          intersect(names(md), as.character(input$meta_cols))
         )
         md <- md[, keep, drop = FALSE]
       } else {
@@ -1390,10 +1395,10 @@ server <- function(
           local_path = local,
           ext_path = staged$path,
           resolutions = resolutions(),
-          metadata_cols = input$meta_cols %||% character(0),
+          metadata_cols = as.character(input$meta_cols),
           include_classical = isTRUE(input$include_classical),
           include_amr = isTRUE(input$include_amr),
-          custom_fields = input$custom_fields %||% character(0),
+          custom_fields = as.character(input$custom_fields),
           adopt_mlst_scheme = isTRUE(input$adopt_mlst_scheme) &&
             isTRUE(tryCatch(
               scheme_relation()$adopt_offer,

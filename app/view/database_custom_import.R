@@ -13,6 +13,7 @@ box::use(
   shinyWidgets[pickerInput, pickerOptions],
   stats[setNames],
   utils[head],
+  waiter[spin_flower, Waiter],
 )
 
 box::use(
@@ -213,6 +214,26 @@ server <- function(
       TRUE
     }
 
+    # Covers the whole page: reading a large table takes seconds in which the
+    # file dialog is already gone and the assessment not there yet.
+    reading <- Waiter$new(
+      id = NULL,
+      html = shiny$div(
+        class = "spinner-custom",
+        spin_flower(),
+        shiny$h5("Reading table ...")
+      )
+    )
+
+    # Loads a table and shows its assessment, with the page blocked meanwhile.
+    open_table <- function(...) {
+      reading$show()
+      on.exit(reading$hide())
+      if (load_table(...)) {
+        show_assessment()
+      }
+    }
+
     # A picked file opens the assessment. Refused while the Values grid holds
     # unsaved edits: the import reloads the panel, which would discard them.
     shiny$observeEvent(picked(), {
@@ -226,9 +247,7 @@ server <- function(
         )
         return()
       }
-      if (load_table(path)) {
-        show_assessment()
-      }
+      open_table(path)
     })
 
     # -- Step 1: assessment --------------------------------------------------
@@ -435,18 +454,14 @@ server <- function(
     shiny$observeEvent(input$key, {
       a <- State$assessment
       shiny$req(a, identical(State$step, 1L), !identical(input$key, a$key))
-      if (load_table(State$path, State$read$sheet, input$key)) {
-        show_assessment()
-      }
+      open_table(State$path, State$read$sheet, input$key)
     })
 
     # Re-reads the workbook when another sheet is picked.
     shiny$observeEvent(input$sheet, {
       r <- State$read
       shiny$req(r, !identical(input$sheet, r$sheet))
-      if (load_table(State$path, input$sheet)) {
-        show_assessment()
-      }
+      open_table(State$path, input$sheet)
     })
 
     shiny$observeEvent(input$to_plan, {
