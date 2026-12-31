@@ -13,6 +13,7 @@ box::use(
   withr[local_tempdir],
 )
 box::use(
+  app / logic / clusters[append_cluster, save_clusters],
   app / logic / mst_plot,
   app / logic / mst_plot[mst_node_sizes],
   app / logic / tree_plot[MISSING_COLOR],
@@ -392,6 +393,42 @@ test_that("the widget is rebuilt on a changed value, not a changed input", {
     session$setInputs(mst_legend_ori = "right")
     settle(session)
     expect_false(identical(shell_built(), built))
+  })
+})
+
+test_that("a saved definition's labels reach the drawn network", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  save_clusters(db, 7L)
+  table <- reactiveVal(append_cluster(meta(), db))
+  generate <- reactiveVal(0L)
+  args <- args_for(db, generate)
+  args$viz_metadata <- reactive(table())
+  testServer(visualization_mst$server, args = args, {
+    drawn_names <- function() {
+      widget <- paste(as.character(output$mst_plot), collapse = "")
+      unique(unlist(regmatches(
+        widget,
+        gregexpr("PT-[0-9]{4}|Cluster [0-9]+", widget)
+      )))
+    }
+    set_mst_inputs(session)
+    generate(1L)
+    settle(session)
+    expect_identical(drawn_names(), "Cluster 1")
+
+    # At the distance already on screen, so nothing but the choice changes.
+    expect_equal(fitted$mst_cluster_threshold, 7)
+    session$setInputs(mst_definition = "7")
+    settle(session)
+    expect_identical(drawn_names(), "PT-0001")
+
+    # The definition is run again and issues another label.
+    now <- table()
+    now$cluster_t7 <- sub("PT-0001", "PT-0002", now$cluster_t7)
+    table(now)
+    settle(session)
+    expect_identical(drawn_names(), "PT-0002")
   })
 })
 
