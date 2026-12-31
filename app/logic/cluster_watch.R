@@ -26,9 +26,12 @@
 # a grown cluster keeps its name, and the history records what the data did. If
 # the alert only reported, the stored variable would be stale from the moment
 # of the import and the user would have to go and press Save to fix it - which
-# is the step that gets skipped. Nothing here can retire a cited label by
-# itself, because the definition's own parameters are re-used unchanged; only a
-# user changing the gate or the policy can do that, and that still asks first.
+# is the step that gets skipped. Nothing here *redefines* anything - the
+# definition's own parameters are re-used unchanged, and only a user changing
+# the gate or the policy can do that, which still asks first. It can still
+# retire a label, because a cluster whose isolates have all been removed has
+# stopped existing and leaving its name current would be the lie; every
+# retirement is named in the dialog.
 
 box::use(
   shiny,
@@ -304,10 +307,42 @@ watch_clusters <- function(db_path, dist_fn = compute_distance) {
 
   head$clusters <- saved$clusters[[1]]
   head$events <- assignment_diff(before, .assignment(db_path, threshold))
+
+  # A label whose every isolate was removed is invisible to the diff: the
+  # member rows that named it went with the isolates, so it is in neither
+  # assignment and `assignment_diff()` has nothing to compare. The run itself
+  # knows - it is what retired the label - so take the answer from there
+  # rather than leave a cluster's disappearance off the one report that exists
+  # to say a cluster changed.
+  gone <- as.character(attr(saved, "retired"))
+  vanished <- setdiff(
+    gone[!is.na(gone)],
+    head$events$label[head$events$event == "retired"]
+  )
+  if (length(vanished)) {
+    head$events <- rbind(head$events, .retired_rows(vanished))
+    head$events <- head$events[
+      order(match(head$events$event, WATCH_EVENTS), -head$events$joined, head$events$label), ,
+      drop = FALSE
+    ]
+  }
   if (!nrow(head$events)) {
     return(NULL)
   }
   head
+}
+
+# The `retired` rows of an events frame, for labels the diff could not see.
+.retired_rows <- function(labels) {
+  data.frame(
+    event = "retired",
+    label = labels,
+    isolates = 0L,
+    joined = 0L,
+    absorbed = "",
+    members = "",
+    stringsAsFactors = FALSE
+  )
 }
 
 #' One line per definition, for a toast or a log.

@@ -344,6 +344,31 @@ test_that("removing every isolate leaves the watch standing", {
   expect_true(all(vapply(watch, function(w) is.na(w$error), logical(1))))
 })
 
+test_that("a cluster whose isolates all went is reported as retired", {
+  # The member rows that named the label were deleted with the isolates, so
+  # neither assignment the diff compares mentions it and the disappearance
+  # used to be reported nowhere at all - while the label itself stayed
+  # current in the database. Both halves are checked here.
+  db <- watch_db()
+  save_clusters(db, 1)
+  label <- cluster_table(db, 1)$label
+  expect_length(label, 1L)
+
+  remove_isolates(db, c("A", "B", "C"))
+  watch <- watch_clusters(db)
+
+  expect_length(watch, 1L)
+  expect_identical(watch[[1]]$events$event, "retired")
+  expect_identical(watch[[1]]$events$label, label)
+  expect_equal(watch_joined(watch), 0L)
+  expect_match(as.character(watch_modal(watch)), "no longer in use", fixed = TRUE)
+
+  # And it is retired in the database, not merely mentioned.
+  expect_equal(nrow(cluster_table(db, 1)), 0L)
+  stamped <- cluster_table(db, 1, include_retired = TRUE)
+  expect_false(is.na(stamped$retired[stamped$label == label]))
+})
+
 test_that("definitions that differ in their distance only share one matrix", {
   db <- watch_db()
   save_clusters(db, 1)

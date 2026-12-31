@@ -357,6 +357,57 @@ test_that("the definitions behind their isolates are named, and only those", {
   expect_identical(stale_definitions(db), 1L)
 })
 
+test_that("a label whose isolates were all removed is retired, not left live", {
+  # The member rows are what a run remembers of the last one, and
+  # `remove_isolates()` deletes them along with the isolates. A cluster that
+  # lost every member therefore leaves nothing for the next run to retire,
+  # and before this it simply stayed current: the Clusters table went on
+  # listing it with the isolate count it had on the day it vanished, and the
+  # panel's tiles counted its isolates again on top of the real ones. A
+  # database whose isolates had all been typed again showed twice the
+  # clusters it had, over twice as many isolates as it held.
+  db <- fixture_db()
+  save_clusters(db, 5)
+  gone <- cluster_table(db, 5)
+  expect_identical(gone$label, "PT-0001")
+
+  remove_isolates(db, c("A", "B", "C"))
+  save_clusters(db, 5)
+
+  expect_equal(nrow(cluster_table(db, 5)), 0L)
+  expect_equal(cluster_runs(db)$clusters, 0L)
+  kept <- cluster_table(db, 5, include_retired = TRUE)
+  expect_identical(kept$label, "PT-0001")
+  expect_false(is.na(kept$retired))
+
+  # Said once, where a reader tracing the label looks for it.
+  log <- cluster_history(db, 5)
+  retired <- log[log$event == "retired", , drop = FALSE]
+  expect_identical(retired$label, "PT-0001")
+
+  # And still spent: the serial is not handed to whatever is clustered next.
+  expect_false("PT-0001" %in% cluster_table(db, 1)$label)
+})
+
+test_that("a run whose settings changed also retires the labels left behind", {
+  # The same sweep on the redefinition path, where the retirements are
+  # counted into the one history line instead of being listed.
+  db <- fixture_db()
+  save_clusters(db, 5)
+  remove_isolates(db, c("A", "B", "C"))
+  # The lower gate lets D and E in, so this run has a cluster of its own -
+  # a new one, which must not inherit the name of the one that is gone.
+  save_clusters(db, 5, min_completeness = 80)
+
+  expect_identical(cluster_table(db, 5)$label, "PT-0002")
+  kept <- cluster_table(db, 5, include_retired = TRUE)
+  expect_false(is.na(kept$retired[kept$label == "PT-0001"]))
+  redefined <- cluster_history(db, 5)
+  redefined <- redefined[redefined$event == "redefined", , drop = FALSE]
+  expect_equal(nrow(redefined), 1L)
+  expect_true(grepl("1 retired", redefined$detail, fixed = TRUE))
+})
+
 test_that("a database with nothing stored yields no columns", {
   db <- fixture_db()
   expect_null(load_clusters(db))

@@ -506,7 +506,8 @@ cluster_scope <- function(
 #'   the one that gets saved, rather than an identical one computed again.
 #' @param overview,keys An already-loaded cgMLST overview and the isolates'
 #'   profile hashes, for a caller running several definitions in a row.
-#' @return The run row, invisibly, as a one-row data frame.
+#' @return The run row, invisibly, as a one-row data frame, carrying the
+#'   labels this run retired in its `"retired"` attribute.
 #' @export
 save_clusters <- function(
   db_path,
@@ -553,7 +554,7 @@ save_clusters <- function(
   # from the same connection that then writes them: read it out here and two
   # windows saving the same threshold at once could both see the same highest
   # serial and mint the same label.
-  .write_run(db_path, run, members, anchors, scope, now)
+  named <- .write_run(db_path, run, members, anchors, scope, now)
 
   log_event(
     "CLUSTER",
@@ -566,6 +567,11 @@ save_clusters <- function(
       length(scope$excluded)
     )
   )
+  # Which labels this run took out of use, for a caller that has to report it.
+  # On the run rather than worked out again from the database, because a label
+  # whose every isolate has gone leaves no member row behind to find it by -
+  # which is the whole reason `cluster_watch$assignment_diff()` cannot see it.
+  attr(run, "retired") <- named$retired
   invisible(run)
 }
 
@@ -829,11 +835,19 @@ cluster_preview <- function(
       ))
       previous <- setNames(stored$label, stored$isolate)
       previous <- previous[!is.na(previous)]
-      serials <- .label_serials(dbGetQuery(
+      issued <- dbGetQuery(
         con,
-        "SELECT label, serial FROM phylotrace_clusters WHERE threshold = ?",
+        "SELECT label, serial, retired FROM phylotrace_clusters
+          WHERE threshold = ?",
         params = list(thr)
-      ))
+      )
+      serials <- .label_serials(issued)
+      # The labels the cluster table still presents as current. Read beside
+      # the serials rather than derived from `previous`, because the two can
+      # disagree: removing every isolate of a cluster deletes its member rows,
+      # so the label vanishes from `previous` while still standing in this
+      # table. See the retirement sweep below.
+      active <- intersect(names(serials), issued$label[is.na(issued$retired)])
 
       # A different gate or missing-value policy is a different question, not
       # new data: the partition it produces is not an evolution of the stored
@@ -860,8 +874,28 @@ cluster_preview <- function(
       # Serials carry over even then, so a retired label is never handed to a
       # second, different cluster.
       named <- assign_cluster_labels(members, anchors, previous, serials)
+
+      # Every label this table still presents as current that the run did not
+      # issue and `assign_cluster_labels()` did not already account for.
+      #
+      # It sees only what the member rows remember, and those are deleted with
+      # the isolates themselves: remove every isolate of a cluster - a purge, a
+      # re-typing, an overwriting merge - and its label leaves no trace for the
+      # next run to retire, so it stayed live for ever. The Clusters table then
+      # listed a cluster that no longer existed, with the isolate count it had
+      # on the day it vanished, and every figure drawn from those rows counted
+      # it: a database whose 253 isolates had been typed again showed 4
+      # clusters over 498 isolates, two of them ghosts of the first run.
+      #
+      # Swept here rather than in `assign_cluster_labels()` because only the
+      # transaction can see the cluster table; the pure function is still the
+      # one that decides what the labels of a run *are*.
+      orphans <- setdiff(
+        active,
+        c(named$labels, named$retired, if (!is.null(change)) effect$retired)
+      )
       if (!is.null(change)) {
-        named$retired <- effect$retired
+        named$retired <- c(effect$retired, orphans)
         # One line, not one per label: the labels did not each do something,
         # the assignment was replaced.
         named$events <- .events_frame(list(c(
@@ -871,7 +905,7 @@ cluster_preview <- function(
             "%s, %d kept, %d retired, %d new",
             change,
             length(effect$kept),
-            length(effect$retired),
+            length(effect$retired) + length(orphans),
             effect$new
           )
         )))
@@ -886,6 +920,16 @@ cluster_preview <- function(
         named$events <- rbind(
           .events_frame(list(c("defined", cluster_column(thr), .run_detail(run)))),
           named$events
+        )
+      }
+      # Outside a redefinition each one is its own event, exactly as a label
+      # retired the ordinary way: the data did move, and the history is where
+      # a reader tracing the label finds out when it stopped meaning anything.
+      if (is.null(change) && length(orphans)) {
+        named$retired <- c(named$retired, orphans)
+        named$events <- rbind(
+          named$events,
+          .events_frame(lapply(orphans, function(l) c("retired", l, NA_character_)))
         )
       }
 
