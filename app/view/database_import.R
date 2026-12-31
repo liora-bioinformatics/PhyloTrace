@@ -95,7 +95,7 @@ box::use(
     ],
   app / logic / logging[or_log],
   app / logic / pymlst[existing_strains],
-  app / logic / ui_hold[hold_ui, release_ui],
+  app / logic / ui_hold[hold_until_flushed],
   app / view / file_dialog,
 )
 
@@ -361,6 +361,9 @@ server <- function(
       path <- picked_db()
       req(length(path) == 1L, file.exists(path))
       db_waiter$show()
+      # Not left to output$body: the same unreadable file picked again changes
+      # nothing it depends on, so it would not re-render.
+      session$onFlushed(function() db_waiter$hide(), once = TRUE)
       set_source(path)
     })
 
@@ -427,14 +430,11 @@ server <- function(
       pattern = table_files
     )
 
-    # Takes a picked file over, holding the UI (busy cursor, no clicks) until
-    # output$body, which reads it, has rendered. Only when it will render: the same file again
-    # changes nothing, and without a profile the other two are not read yet.
+    # Takes a picked file over, holding the UI (busy cursor, no clicks) while
+    # the outputs read it, whether they succeed or fail.
     take_file <- function(target, path) {
-      if (!identical(target(), path)) {
-        target(path)
-        if (!is.null(profile_path())) hold_ui(ns("read"))
-      }
+      target(path)
+      hold_until_flushed(ns("read"))
     }
     observeEvent(picked_profile(), take_file(profile_path, picked_profile()))
     observeEvent(picked_seq(), take_file(seq_path, picked_seq()))
@@ -877,11 +877,6 @@ server <- function(
     }
 
     output$body <- renderUI({
-      on.exit({
-        db_waiter$hide()
-        release_ui(ns("read"))
-      })
-
       if (typing()) {
         return(typing_body())
       }

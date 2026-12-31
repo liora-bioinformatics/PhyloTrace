@@ -86,3 +86,14 @@ test_that("hold_until holds now and returns the release for its key", {
   expect_identical(sent[[1]]$message, list(key = "k1", hold = TRUE, max = 3000L))
   expect_identical(sent[[3]]$message, list(key = "k1", hold = FALSE))
 })
+
+test_that("hold_until_flushed holds now and releases once the flush is over", {
+  s <- recording_session()
+  flushed <- NULL
+  s$onFlushed <- function(fun, once) flushed <<- fun
+  ui_hold$hold_until_flushed("k1", session = s)
+  expect_length(s$sent(), 1L)
+
+  flushed()
+  expect_identical(s$sent()[[2]]$message, list(key = "k1", hold = FALSE))
+})
