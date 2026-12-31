@@ -56,6 +56,24 @@ GENOME_TABLES <- c("genome_hashes", "typing_provenance")
 #' @export
 CUSTOM_TABLES <- c("phylotrace_custom_fields", "phylotrace_custom_values")
 
+# The stored cgMLST cluster definitions (app/logic/clusters.R). Named here
+# rather than imported for the same reason every other group above is: this
+# file's business is which tables travel, not what they mean.
+#
+# They travel only with a whole collection. A saved definition is an answer
+# about the isolates it was run over - its run row says how many there were,
+# its labels were issued for the clusters they made, and its anchor is the
+# smallest profile hash among members. Carry that into an export holding a
+# tenth of those isolates and every one of those statements becomes false,
+# with no way for the recipient to tell. Re-running the definition over the
+# subset is the honest thing, and it is theirs to do.
+CLUSTER_TABLES <- c(
+  "phylotrace_cluster_runs",
+  "phylotrace_clusters",
+  "phylotrace_cluster_members",
+  "phylotrace_cluster_history"
+)
+
 # The Analysis Dashboard's tables. Only an export of one Analysis carries them:
 # plot previews can show any isolate and any variable, so they must not slip
 # into an export that leaves some of those out.
@@ -409,6 +427,13 @@ export_database <- function(
     intersect(ANALYSIS_TABLES, src_tables)
   }
 
+  # Only when every isolate the source holds is going: see CLUSTER_TABLES.
+  cluster_tables <- if (!length(setdiff(setdiff(known, REF_SOUCHE), isolates))) {
+    intersect(CLUSTER_TABLES, src_tables)
+  } else {
+    character(0)
+  }
+
   copy_tables <- c(
     intersect(SCHEME_TABLES, src_tables),
     "mlst",
@@ -417,6 +442,7 @@ export_database <- function(
     result_tables,
     custom_tables,
     geocode_tables,
+    cluster_tables,
     analysis_tables
   )
 
@@ -571,6 +597,12 @@ export_database <- function(
             WHERE isolate IN (SELECT isolate FROM sel)
               AND field_id IN (SELECT id FROM phylotrace_custom_fields)"
         )
+      }
+
+      # Whole tables, with no `sel` filter: they are only here when the whole
+      # collection is, so every member row still names an isolate that went.
+      for (nm in cluster_tables) {
+        DBI$dbExecute(con, sprintf("INSERT INTO %1$s SELECT * FROM src.%1$s", nm))
       }
 
       for (nm in analysis_tables) {

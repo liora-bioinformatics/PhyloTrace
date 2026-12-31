@@ -22,7 +22,6 @@
 
 box::use(
   DBI[dbDisconnect, dbExecute, dbGetQuery, dbListTables],
-  igraph[components, graph_from_adjacency_matrix],
   openssl[sha256],
   rlang[`%||%`],
   stats[setNames],
@@ -129,6 +128,7 @@ CLUSTER_SCHEMA_DDL <- c(
      na_policy TEXT NOT NULL,
      min_completeness REAL NOT NULL,
      min_called REAL,
+     min_shared INTEGER,
      scheme_version TEXT,
      loci INTEGER,
      isolates INTEGER NOT NULL,
@@ -210,9 +210,35 @@ CLUSTER_NA_LABELS <- c(
     file.exists(db_path)
 }
 
+# Columns added to a cluster table after the first release that shipped it.
+# `CREATE TABLE IF NOT EXISTS` leaves an existing table exactly as it is, so a
+# database saved by an earlier version keeps the shape it was written with
+# until one of these puts the column back. Each is nullable and each reader
+# treats a missing value as "not recorded", so an old run stays readable
+# rather than being rewritten with a number nobody computed.
+.CLUSTER_SCHEMA_COLUMNS <- list(
+  phylotrace_cluster_runs = c(min_shared = "INTEGER")
+)
+
 .ensure_tables <- function(con) {
   for (sql in CLUSTER_SCHEMA_DDL) {
     dbExecute(con, sql)
+  }
+  for (table in names(.CLUSTER_SCHEMA_COLUMNS)) {
+    want <- .CLUSTER_SCHEMA_COLUMNS[[table]]
+    have <- tryCatch(
+      dbGetQuery(con, sprintf("SELECT * FROM %s LIMIT 0", table)),
+      error = or_log("Reading the cluster table's columns")
+    )
+    if (is.null(have)) {
+      next
+    }
+    for (column in setdiff(names(want), names(have))) {
+      dbExecute(
+        con,
+        sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, want[[column]])
+      )
+    }
   }
   invisible(NULL)
 }
@@ -244,11 +270,38 @@ cluster_components <- function(dist, threshold) {
     return(list())
   }
 
-  near <- dist <= thr
-  diag(near) <- FALSE
-  comp <- components(
-    graph_from_adjacency_matrix(near, mode = "undirected", diag = FALSE)
-  )$membership
+  # Union-find a row at a time, rather than a second n-by-n logical and an
+  # igraph graph built from it. The answer is the same - these are the
+  # connected components either way - but the distance matrix is already
+  # dense, and on a large collection the copy and the graph were two more
+  # objects of its size to hold at once. `mst_plot$mst_clusters()` answers the
+  # same question about the MST's edges the same way.
+  #
+  # A pair whose distance is NA is not within the threshold: unreachable
+  # through `compute_distance()`, which counts loci and so cannot produce one,
+  # but `dist_fn` is the caller's to supply and igraph used to stop dead on it.
+  parent <- seq_len(n)
+  # Path halving, so a long chain of near-identical isolates - the shape an
+  # outbreak actually has - does not make every lookup walk it end to end.
+  find <- function(i) {
+    while (parent[[i]] != i) {
+      parent[[i]] <<- parent[[parent[[i]]]]
+      i <- parent[[i]]
+    }
+    i
+  }
+  for (i in seq_len(n - 1L)) {
+    rest <- seq.int(i + 1L, n)
+    hit <- rest[which(dist[i, rest] <= thr)]
+    for (j in hit) {
+      ra <- find(i)
+      rb <- find(j)
+      if (ra != rb) {
+        parent[[ra]] <- rb
+      }
+    }
+  }
+  comp <- vapply(seq_len(n), find, integer(1))
 
   labels <- rownames(dist)
   members <- split(labels, comp)
@@ -482,6 +535,33 @@ cluster_scope <- function(
   )
 }
 
+# The fewest loci any pair in the run was actually compared at.
+#
+# The one figure that says how much of the scheme a distance rests on, and it
+# is not the gate. Under `ignore_na` a pair is compared at the loci called in
+# both, which the gate bounds from below at `2g - 100` of the scheme. Under
+# `omit` every pair is compared at the loci called in *all* of them, and
+# nothing bounds that at all: the more isolates, the smaller the intersection,
+# until every distance is drawn from a fraction of the scheme and reads far
+# too low. On 253 *P. aeruginosa* genomes at a gate of 90 that is 2,398 of
+# 3,867 loci, a median distance of 8 where `ignore_na` gives 19, and one
+# cluster of 252 where `ignore_na` gives two. Nothing on screen said so.
+#
+# `shared_loci` comes from `phylo$compute_dist_matrix()` and is counted under
+# the policy in force, so it answers for whichever one was chosen. NA when the
+# matrix carries no such count or there is no pair to count over.
+.min_shared <- function(dist) {
+  shared <- attr(dist, "shared_loci")
+  if (is.null(shared) || !length(dist) || nrow(dist) < 2L) {
+    return(NA_integer_)
+  }
+  pairs <- shared[upper.tri(shared)]
+  if (!length(pairs) || all(is.na(pairs))) {
+    return(NA_integer_)
+  }
+  as.integer(min(pairs, na.rm = TRUE))
+}
+
 # A fingerprint of what the run saw, so staleness is a fact rather than a
 # guess. Keyed on isolate AND profile hash, so a rename or a retyped isolate
 # shows up as well as a new one.
@@ -506,7 +586,9 @@ cluster_scope <- function(
 #'   the one that gets saved, rather than an identical one computed again.
 #' @param overview,keys An already-loaded cgMLST overview and the isolates'
 #'   profile hashes, for a caller running several definitions in a row.
-#' @return The run row, invisibly, as a one-row data frame.
+#' @return The run row, invisibly, as a one-row data frame, carrying the
+#'   labels this run retired in its `"retired"` attribute and the ones that
+#'   came out smaller - `label`, `now`, `was` - in its `"shrank"` one.
 #' @export
 save_clusters <- function(
   db_path,
@@ -539,6 +621,7 @@ save_clusters <- function(
     na_policy = policy,
     min_completeness = gate,
     min_called = scope$min_called,
+    min_shared = .min_shared(dist),
     scheme_version = scope$scheme_version,
     loci = as.integer(scope$loci),
     isolates = length(scope$eligible),
@@ -553,7 +636,7 @@ save_clusters <- function(
   # from the same connection that then writes them: read it out here and two
   # windows saving the same threshold at once could both see the same highest
   # serial and mint the same label.
-  .write_run(db_path, run, members, anchors, scope, now)
+  named <- .write_run(db_path, run, members, anchors, scope, now)
 
   log_event(
     "CLUSTER",
@@ -566,6 +649,15 @@ save_clusters <- function(
       length(scope$excluded)
     )
   )
+  # Which labels this run took out of use, for a caller that has to report it.
+  # On the run rather than worked out again from the database, because a label
+  # whose every isolate has gone leaves no member row behind to find it by -
+  # which is the whole reason `cluster_watch$assignment_diff()` cannot see it.
+  attr(run, "retired") <- named$retired
+  # And which kept labels came out smaller, as `label`, `now` and `was`: the
+  # isolates that went are in neither assignment for the alert to diff, so
+  # this is the only way it can report a cluster that merely shrank.
+  attr(run, "shrank") <- named$shrank
   invisible(run)
 }
 
@@ -685,7 +777,9 @@ delete_clusters <- function(db_path, threshold) {
 #'   the database for the hashes it already has; it never re-hashes, so a
 #'   database mid-import simply shows no anchors rather than stalling a redraw.
 #' @return List of `threshold`, `min_completeness`, `na_policy`, `clustered`,
-#'   `excluded`, `unclustered`, `clusters`, `largest`, `table` (a frame of
+#'   `excluded`, `unclustered`, `clusters`, `largest`, `min_shared` (the fewest
+#'   loci any pair was compared at, NA when unknown) and `loci` (the scheme's
+#'   own count), `table` (a frame of
 #'   `anchor` and `isolates`, largest cluster first), `redefines` - the
 #'   sentence a save would log, or NULL when a save would simply update - and
 #'   `changes`, what that redefinition does to the stored labels: `kept` and
@@ -728,6 +822,8 @@ cluster_preview <- function(
     unclustered = length(scope$eligible) - sum(sizes),
     clusters = length(members),
     largest = if (length(sizes)) max(sizes) else 0L,
+    min_shared = .min_shared(dist),
+    loci = as.integer(scope$loci),
     # Same shape and order as `cluster_table()`'s, minus the label and serial,
     # which do not exist until a save issues them.
     table = data.frame(
@@ -806,6 +902,53 @@ cluster_preview <- function(
   paste(parts, collapse = ", ")
 }
 
+# A label that came out of this run smaller than the cluster table says it
+# was, as one `shrunk` event each.
+#
+# `assign_cluster_labels()` reports a shrink by naming the isolates that left
+# the cluster, which it finds by comparing the stored membership with the new
+# one. Isolates *removed from the database* are not in either: their member
+# rows went with them, so a cluster that lost two patients' isolates and
+# nothing else looked, to the pure function, exactly like a cluster that had
+# always been that size. The size on the label row is the only thing that
+# still remembers, so the reduction is read from there.
+#
+# Deliberately beside that event rather than instead of it, and worded as a
+# plain before-and-after: the two answer different questions - which
+# surviving isolates left, and how many fewer there are - and when both
+# happen at once both are true. No parentheses in the detail: the history
+# reader's whitelist drops anything it cannot vouch for, and they are not on
+# it.
+.shrinkage <- function(labels, sizes, issued, active) {
+  had <- setNames(suppressWarnings(as.integer(issued$isolates)), issued$label)
+  known <- labels %in% active
+  was <- rep(NA_integer_, length(labels))
+  was[known] <- unname(had[labels[known]])
+  smaller <- !is.na(was) & was > sizes
+  data.frame(
+    label = labels[smaller],
+    now = as.integer(sizes[smaller]),
+    was = was[smaller],
+    stringsAsFactors = FALSE
+  )
+}
+
+# Those same reductions as history rows.
+.shrink_events <- function(shrank) {
+  .events_frame(lapply(seq_len(nrow(shrank)), function(i) {
+    c(
+      "shrunk",
+      shrank$label[[i]],
+      sprintf(
+        "%d isolate%s, down from %d",
+        shrank$now[[i]],
+        if (shrank$now[[i]] == 1L) "" else "s",
+        shrank$was[[i]]
+      )
+    )
+  }))
+}
+
 # The whole write, in one transaction: a half-saved assignment would hand the
 # next run a previous state that never existed.
 .write_run <- function(db_path, run, members, anchors, scope, now) {
@@ -829,11 +972,19 @@ cluster_preview <- function(
       ))
       previous <- setNames(stored$label, stored$isolate)
       previous <- previous[!is.na(previous)]
-      serials <- .label_serials(dbGetQuery(
+      issued <- dbGetQuery(
         con,
-        "SELECT label, serial FROM phylotrace_clusters WHERE threshold = ?",
+        "SELECT label, serial, retired, isolates FROM phylotrace_clusters
+          WHERE threshold = ?",
         params = list(thr)
-      ))
+      )
+      serials <- .label_serials(issued)
+      # The labels the cluster table still presents as current. Read beside
+      # the serials rather than derived from `previous`, because the two can
+      # disagree: removing every isolate of a cluster deletes its member rows,
+      # so the label vanishes from `previous` while still standing in this
+      # table. See the retirement sweep below.
+      active <- intersect(names(serials), issued$label[is.na(issued$retired)])
 
       # A different gate or missing-value policy is a different question, not
       # new data: the partition it produces is not an evolution of the stored
@@ -860,8 +1011,28 @@ cluster_preview <- function(
       # Serials carry over even then, so a retired label is never handed to a
       # second, different cluster.
       named <- assign_cluster_labels(members, anchors, previous, serials)
+
+      # Every label this table still presents as current that the run did not
+      # issue and `assign_cluster_labels()` did not already account for.
+      #
+      # It sees only what the member rows remember, and those are deleted with
+      # the isolates themselves: remove every isolate of a cluster - a purge, a
+      # re-typing, an overwriting merge - and its label leaves no trace for the
+      # next run to retire, so it stayed live for ever. The Clusters table then
+      # listed a cluster that no longer existed, with the isolate count it had
+      # on the day it vanished, and every figure drawn from those rows counted
+      # it: a database whose 253 isolates had been typed again showed 4
+      # clusters over 498 isolates, two of them ghosts of the first run.
+      #
+      # Swept here rather than in `assign_cluster_labels()` because only the
+      # transaction can see the cluster table; the pure function is still the
+      # one that decides what the labels of a run *are*.
+      orphans <- setdiff(
+        active,
+        c(named$labels, named$retired, if (!is.null(change)) effect$retired)
+      )
       if (!is.null(change)) {
-        named$retired <- effect$retired
+        named$retired <- c(effect$retired, orphans)
         # One line, not one per label: the labels did not each do something,
         # the assignment was replaced.
         named$events <- .events_frame(list(c(
@@ -871,7 +1042,7 @@ cluster_preview <- function(
             "%s, %d kept, %d retired, %d new",
             change,
             length(effect$kept),
-            length(effect$retired),
+            length(effect$retired) + length(orphans),
             effect$new
           )
         )))
@@ -888,6 +1059,29 @@ cluster_preview <- function(
           named$events
         )
       }
+      # Outside a redefinition each one is its own event, exactly as a label
+      # retired the ordinary way: the data did move, and the history is where
+      # a reader tracing the label finds out when it stopped meaning anything.
+      if (is.null(change) && length(orphans)) {
+        named$retired <- c(named$retired, orphans)
+        named$events <- rbind(
+          named$events,
+          .events_frame(lapply(orphans, function(l) c("retired", l, NA_character_)))
+        )
+      }
+      # Carried on the result as well as written to the history: the alert
+      # cannot work it out either, for exactly the same reason.
+      named$shrank <- if (is.null(change)) {
+        .shrinkage(named$labels, lengths(members), issued, active)
+      } else {
+        # A redefinition answers another question, so its labels are not the
+        # old ones grown or shrunk and a before-and-after would be comparing
+        # two different things. It has its own one-line summary.
+        .shrinkage(character(0), integer(0), issued, active)
+      }
+      if (nrow(named$shrank)) {
+        named$events <- rbind(named$events, .shrink_events(named$shrank))
+      }
 
       dbExecute(
         con,
@@ -897,9 +1091,10 @@ cluster_preview <- function(
       dbExecute(
         con,
         "INSERT INTO phylotrace_cluster_runs
-           (threshold, na_policy, min_completeness, min_called, scheme_version,
-            loci, isolates, excluded, clusters, isolates_digest, created)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           (threshold, na_policy, min_completeness, min_called, min_shared,
+            scheme_version, loci, isolates, excluded, clusters,
+            isolates_digest, created)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         params = unname(as.list(run))
       )
 
@@ -1097,7 +1292,13 @@ cluster_preview <- function(
   if (!nrow(df)) {
     return(df)
   }
-  for (col in c("threshold", "loci", "isolates", "excluded", "clusters")) {
+  # A run saved before this column existed simply has no answer, and a read
+  # never runs the DDL that would add it. Same shape either way, so no caller
+  # has to ask which release wrote the row.
+  if (is.null(df$min_shared)) {
+    df$min_shared <- NA_integer_
+  }
+  for (col in c("threshold", "loci", "isolates", "excluded", "clusters", "min_shared")) {
     df[[col]] <- suppressWarnings(as.integer(df[[col]]))
   }
   for (col in c("min_completeness", "min_called")) {
@@ -1131,7 +1332,7 @@ cluster_runs <- function(db_path) {
     "SELECT * FROM phylotrace_cluster_runs ORDER BY threshold",
     list(),
     c(
-      "threshold", "na_policy", "min_completeness", "min_called",
+      "threshold", "na_policy", "min_completeness", "min_called", "min_shared",
       "scheme_version", "loci", "isolates", "excluded", "clusters",
       "isolates_digest", "created"
     )
@@ -1452,7 +1653,7 @@ cluster_run_caption <- function(run, short = FALSE) {
   head <- sprintf(
     paste0(
       "Single linkage at \u2264 %d alleles over %s (%s loci), gate %g%%, %s. ",
-      "%d cluster(s) over %d isolate(s) at or above the gate; %d below it."
+      "%d cluster(s) over %d isolate(s) at or above the gate; %d below it.%s"
     ),
     run$threshold,
     scheme,
@@ -1461,7 +1662,18 @@ cluster_run_caption <- function(run, short = FALSE) {
     policy,
     run$clusters,
     run$isolates,
-    run$excluded
+    run$excluded,
+    # How much of the scheme the distances actually rest on. Under "omit" this
+    # is the whole story and the gate says nothing about it, so it belongs in
+    # the short caption too - the one a report carries.
+    if (is.na(run$min_shared)) {
+      ""
+    } else {
+      sprintf(
+        " No pair was compared at fewer than %s loci.",
+        format(run$min_shared, big.mark = ",")
+      )
+    }
   )
   if (isTRUE(short)) {
     return(head)

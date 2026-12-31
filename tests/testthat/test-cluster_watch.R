@@ -328,8 +328,22 @@ test_that("removing the isolate that linked a cluster takes its label off the re
   expect_identical(watch[[1]]$events$members, "A")
   expect_equal(watch_joined(watch), 0L)
   expect_match(as.character(watch_modal(watch)), "left: ", fixed = TRUE)
+  # Two shrinks, because two different things happened and each answers a
+  # question the other cannot: A is a surviving isolate that left the
+  # cluster, and the cluster as a whole went from four isolates to two - the
+  # other two being B, removed, and A. Only the first is visible to
+  # `assignment_diff()`; the second is read from the size on the label row,
+  # which is all that still remembers B was ever in it.
   log <- cluster_history(db, 1)
-  expect_identical(log$detail[log$event == "shrunk"], "1 isolate left")
+  expect_setequal(
+    log$detail[log$event == "shrunk"],
+    c("1 isolate left", "2 isolates, down from 4")
+  )
+  # In the dialog the two are one row, not two: a reader counting clusters
+  # down a list must not see PT-0001 twice for one run.
+  expect_equal(nrow(watch[[1]]$events), 1L)
+  expect_equal(watch[[1]]$events$was, 4L)
+  expect_match(as.character(watch_modal(watch)), "down from 4", fixed = TRUE)
   now <- load_clusters(db)
   now <- setNames(now[[cluster_column(1)]], now$isolate)
   expect_identical(unname(now[c("C", "F")]), c(label, label))
@@ -360,6 +374,55 @@ test_that("removing every isolate leaves the watch standing", {
   remove_isolates(db, c("A", "B", "C", "D"))
   watch <- watch_clusters(db)
   expect_true(all(vapply(watch, function(w) is.na(w$error), logical(1))))
+})
+
+test_that("a cluster that merely shrank is reported too", {
+  # Removing an end of the chain leaves the rest joined, so no surviving
+  # isolate left the cluster and the diff has nothing to compare: A's member
+  # row went with A. The alert used to say nothing at all here, while
+  # reporting the same removal when it happened to empty a cluster outright.
+  db <- watch_db(c("A", "B", "C", "F"))
+  save_clusters(db, 1)
+  expect_equal(cluster_table(db, 1)$isolates, 4L)
+
+  remove_isolates(db, "A")
+  watch <- watch_clusters(db)
+
+  expect_length(watch, 1L)
+  expect_identical(watch[[1]]$events$event, "shrunk")
+  expect_equal(watch[[1]]$events$isolates, 3L)
+  expect_equal(watch[[1]]$events$was, 4L)
+  # No isolates to name - they are not in the database any more - so the
+  # figure is the whole of what the row can say.
+  expect_identical(watch[[1]]$events$members, "")
+  shown <- as.character(watch_modal(watch))
+  expect_match(shown, "down from 4", fixed = TRUE)
+  expect_false(grepl("no longer in use", shown, fixed = TRUE))
+})
+
+test_that("a cluster whose isolates all went is reported as retired", {
+  # The member rows that named the label were deleted with the isolates, so
+  # neither assignment the diff compares mentions it and the disappearance
+  # used to be reported nowhere at all - while the label itself stayed
+  # current in the database. Both halves are checked here.
+  db <- watch_db()
+  save_clusters(db, 1)
+  label <- cluster_table(db, 1)$label
+  expect_length(label, 1L)
+
+  remove_isolates(db, c("A", "B", "C"))
+  watch <- watch_clusters(db)
+
+  expect_length(watch, 1L)
+  expect_identical(watch[[1]]$events$event, "retired")
+  expect_identical(watch[[1]]$events$label, label)
+  expect_equal(watch_joined(watch), 0L)
+  expect_match(as.character(watch_modal(watch)), "no longer in use", fixed = TRUE)
+
+  # And it is retired in the database, not merely mentioned.
+  expect_equal(nrow(cluster_table(db, 1)), 0L)
+  stamped <- cluster_table(db, 1, include_retired = TRUE)
+  expect_false(is.na(stamped$retired[stamped$label == label]))
 })
 
 test_that("definitions that differ in their distance only share one matrix", {
