@@ -2573,15 +2573,16 @@ $session-new-tint: 20%;
     gap: 1rem;
 }
 
-#plot-setup .bslib-sidebar-layout>.collapse-toggle {
+#plot-setup .bslib-sidebar-layout:not(.sidebar-collapsed:not(.transitioning))>.collapse-toggle {
     top: unset;
 }
 
-// The button that reopens a collapsed plot sidebar floats over the plot, whose
-// background need not follow the theme: a bare theme-coloured chevron vanished
+// The button that reopens a collapsed sidebar floats over the main panel. Over
+// a plot that need not follow the theme: a bare theme-coloured chevron vanished
 // on a white plot in dark mode. It gets a surface of its own, as a tab on the
-// panel's edge narrow enough to stay clear of the legend drawn 18px in.
-#plot-setup .bslib-sidebar-layout.sidebar-collapsed:not(.transitioning)>.collapse-toggle {
+// panel's edge narrow enough to stay clear of an MST legend drawn 18px in. The
+// same on every sidebar of the app.
+.bslib-sidebar-layout.sidebar-collapsed:not(.transitioning)>.collapse-toggle {
     top: 0.5rem;
     right: -16px;
     width: 16px;
@@ -2605,7 +2606,7 @@ $session-new-tint: 20%;
     }
 }
 
-#plot-setup .bslib-sidebar-layout.sidebar-right.sidebar-collapsed:not(.transitioning)>.collapse-toggle {
+.bslib-sidebar-layout.sidebar-right.sidebar-collapsed:not(.transitioning)>.collapse-toggle {
     right: unset;
     left: -16px;
     border-left: 1px solid var(--bs-border-color);
