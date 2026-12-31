@@ -47,7 +47,6 @@ box::use(
   app / logic / dist_cache[new_dist_cache],
   app / logic / functions[render_info, stat_tile],
   app / logic / overview_ui,
-  app / view / help,
 )
 
 # DataTables shown with a loading overlay until their first draw.
@@ -158,7 +157,6 @@ ui <- function(id) {
   ns <- shiny$NS(id)
 
   shiny$tagList(
-    help$ui(ns("help")),
     overview_ui$split_layout(
       # No overlay of its own. This panel used to veil both result cards
       # together with a custom spinner, which is the one spinner in the app
@@ -274,8 +272,7 @@ ui <- function(id) {
           ),
           # Sized to its controls, so the rest of the column is the history's.
           grow = FALSE,
-          # One sentence, because this is a tooltip: the rest is in the help
-          # page behind the floating "?" button, and at length in
+          # One sentence, because this is a tooltip: the rest is in
           # docs/cgmlst-clusters.md.
           hint = paste(
             "The three settings that decide what counts as a cluster, over",
@@ -1379,8 +1376,6 @@ server <- function(
       db_path(),
       overview_ui$reset_table_overlays(session$ns, TABLE_IDS)
     )
-
-    help$server("help", topic = "cgmlst_clusters")
 
     clusters_server(
       input,

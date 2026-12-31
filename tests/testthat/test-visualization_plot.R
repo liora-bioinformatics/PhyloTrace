@@ -122,6 +122,34 @@ test_that("a further Generate picks the change up", {
   }))
 })
 
+test_that("a drawn plot follows the stored cluster labels, and only those", {
+  with_tab(c("A", "B", "C"), quote({
+    session$setInputs(generate = 1)
+    session$flushReact()
+
+    # Saved after the plot was drawn, with C removed and a host edited.
+    now <- meta_for(c("B", "A"))
+    now$host <- "edited"
+    now$cluster_t12 <- c("PT-0004", "Unclustered")
+    meta(now)
+    session$flushReact()
+    for (drawn in list(viz_metadata_selected(), viz_metadata_selected_all())) {
+      expect_identical(drawn$isolate, c("A", "B", "C"))
+      expect_identical(drawn$host, paste0("host-", c("A", "B", "C")))
+      expect_identical(drawn$cluster_t12, c("Unclustered", "PT-0004", NA))
+    }
+
+    # Run again under other labels.
+    now$cluster_t12 <- c("PT-0006", "PT-0006")
+    meta(now)
+    session$flushReact()
+    expect_identical(
+      viz_metadata_selected()$cluster_t12,
+      c("PT-0006", "PT-0006", NA)
+    )
+  }))
+})
+
 # --- staleness --------------------------------------------------------------
 
 test_that("a freshly generated plot is not stale", {

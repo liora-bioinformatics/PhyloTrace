@@ -77,6 +77,7 @@ box::use(
       profile_for,
       scale_categories_for,
     ],
+  app / logic / field_labels[CLUSTER_COL_PREFIX],
   app / logic / functions[render_info],
   app /
     logic /
@@ -1810,6 +1811,13 @@ server <- function(
         clusters = o$show_clusters,
         cluster_style = o$cluster_style,
         cluster_threshold = o$cluster_threshold,
+        # Picking a saved definition at the distance already on screen changes
+        # nothing above, and a re-run renames its clusters under the same
+        # column, so both the choice and the labels count.
+        cluster_column = o$cluster_column,
+        cluster_labels = p$metadata[
+          grep(paste0("^", CLUSTER_COL_PREFIX), names(p$metadata))
+        ],
         cluster_col_scale = o$cluster_col_scale,
         cluster_width = o$cluster_width,
         cluster_label_size = o$cluster_label_size,

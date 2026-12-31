@@ -621,7 +621,7 @@ server <- function(
 
       # A list, empty when locked: a NULL would still take up a grid cell.
       add_card_placeholder <- if (!locked()) list(div(
-        class = "ad-add-stack",
+        class = "ad-add-row",
         actionButton(
           ns("add_box_btn"),
           "Add Plot",

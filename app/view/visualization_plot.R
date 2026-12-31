@@ -81,7 +81,7 @@ box::use(
   app / logic / db_guard[db_failed, db_failure_reason, guard_db, guard_db_read],
   app / logic / db_staging[imported_metadata_wide],
   app / logic / dist_cache[new_dist_cache],
-  app / logic / field_labels[field_labels_for],
+  app / logic / field_labels[CLUSTER_COL_PREFIX, field_labels_for],
   app / logic / field_types[as_date_safe, date_fields],
   app /
     logic /
@@ -492,6 +492,24 @@ plot_type_meta <- stats::setNames(
     return(meta)
   }
   meta[meta$isolate %in% sel, , drop = FALSE]
+}
+
+# A drawn plot's metadata with the cluster labels as they are stored now. A
+# label is the definition's current answer, so the snapshot must not keep an
+# old one. An isolate no longer in the database keeps what it was drawn with,
+# as does a column whose definition was deleted.
+.refresh_clusters <- function(snap, live) {
+  if (is.null(snap) || is.null(live)) {
+    return(snap)
+  }
+  at <- match(snap$isolate, live$isolate)
+  known <- !is.na(at)
+  for (col in names(live)[startsWith(names(live), CLUSTER_COL_PREFIX)]) {
+    values <- snap[[col]] %||% rep(NA_character_, nrow(snap))
+    values[known] <- live[[col]][at[known]]
+    snap[[col]] <- values
+  }
+  snap
 }
 
 # Thumbnail size (px). Small on purpose: it only backs the dashboard box
@@ -931,6 +949,15 @@ server <- function(
     # a database is loaded, which must keep working before anything is drawn.
     applied_metadata <- reactiveVal(NULL)
     applied_metadata_all <- reactiveVal(NULL)
+    # Cluster labels are the exception to the snapshot: saving or re-running a
+    # definition renames them without touching the isolates or the topology.
+    # Setting an identical value invalidates nothing, so other database changes
+    # still leave the drawing alone.
+    reg(observeEvent(viz_metadata(), {
+      live <- viz_metadata()
+      applied_metadata(.refresh_clusters(applied_metadata(), live))
+      applied_metadata_all(.refresh_clusters(applied_metadata_all(), live))
+    }))
     # Record of the data behind the drawing, stored with it on a save. Taken at
     # Generate, not at the save: the database may change in between.
     applied_record <- reactiveVal(NULL)
