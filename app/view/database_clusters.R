@@ -495,7 +495,8 @@ clusters_server <- function(
   figures <- shiny$reactive({
     if (!saved()) {
       return(live()[c(
-        "clusters", "clustered", "unclustered", "excluded", "largest"
+        "clusters", "clustered", "unclustered", "excluded", "largest",
+        "min_shared", "loci"
       )])
     }
     sizes <- stored()$isolates
@@ -505,7 +506,9 @@ clusters_server <- function(
       clustered = clustered,
       unclustered = max(0L, run()$isolates[[1]] - clustered),
       excluded = run()$excluded[[1]],
-      largest = if (length(sizes)) max(sizes) else 0L
+      largest = if (length(sizes)) max(sizes) else 0L,
+      min_shared = run()$min_shared[[1]],
+      loci = run()$loci[[1]]
     )
   })
 
@@ -1225,6 +1228,14 @@ clusters_server <- function(
           gate(),
           CLUSTER_NA_LABELS[[na_policy()]]
         )),
+        # How much of the scheme the distances rest on, next to the policy
+        # that decides it. Under "omit" the loci compared are those called in
+        # *every* isolate, which the gate does not bound and which shrinks as
+        # the collection grows: on 253 P. aeruginosa genomes it is 2,398 of
+        # 3,867, enough to turn two clusters into one of 252. The figure is
+        # the only thing on the card that says so, so it is shown whenever it
+        # is known rather than only past some threshold nobody agreed.
+        compared(),
         note
       )
     }
@@ -1235,6 +1246,23 @@ clusters_server <- function(
     waiting <- awaiting()
     seen <- if (!waiting) figures()
     figure <- function(x) if (waiting) "\u2013" else fmt(x)
+
+    # Nothing at all while the figures are pending, and nothing for a run
+    # saved before the number was recorded: a blank is honest, a zero is not.
+    compared <- function() {
+      known <- function(x) length(x) == 1L && !is.na(x)
+      if (waiting || !known(seen$min_shared) || !known(seen$loci)) {
+        return(NULL)
+      }
+      shiny$span(
+        class = "text-muted",
+        sprintf(
+          " \u00b7 %s of %s loci compared",
+          fmt(seen$min_shared),
+          fmt(seen$loci)
+        )
+      )
+    }
 
     shiny$tagList(
       headline(if (waiting) {

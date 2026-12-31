@@ -14,6 +14,7 @@ box::use(
   app /
     logic /
     db_export[export_preview, export_database, exportable_custom_fields],
+  app / logic / clusters[cluster_runs, cluster_table, save_clusters],
   app / logic / provenance[store_provenance],
   app / logic / db_compat[check_import_compatibility],
   app / logic / geocode_cache[read_geocodes, write_geocodes],
@@ -179,6 +180,36 @@ test_that("a full export is a structural clone of the source", {
       info = tbl
     )
   }
+})
+
+test_that("saved cluster definitions travel with a whole collection only", {
+  # The label, the anchor and the run row are the nomenclature, and until now
+  # an export carried none of them: a colleague received a database whose
+  # cgMLST clusters had simply vanished.
+  dir <- local_tempdir()
+  src <- fixture(dir)
+  save_clusters(src, 3, min_completeness = 0)
+  expect_equal(nrow(cluster_table(src, 3)), 1L)
+
+  whole <- file.path(dir, "whole.db")
+  export_database(src, whole, c("A", "B"))
+  expect_identical(
+    qdf(whole, "SELECT * FROM phylotrace_clusters"),
+    qdf(src, "SELECT * FROM phylotrace_clusters")
+  )
+  expect_equal(cluster_runs(whole)$threshold, 3L)
+  expect_identical(cluster_table(whole, 3)$label, cluster_table(src, 3)$label)
+
+  # A subset is a different collection, so the definition is not an answer
+  # about it: its run row would claim isolates the file does not hold and its
+  # anchor would name a profile that is no longer the smallest.
+  part <- file.path(dir, "part.db")
+  export_database(src, part, "A")
+  expect_equal(nrow(cluster_runs(part)), 0L)
+  expect_false("phylotrace_clusters" %in% qdf(
+    part,
+    "SELECT name FROM sqlite_master WHERE type = 'table'"
+  )$name)
 })
 
 test_that("a partial export keeps the source's column order", {

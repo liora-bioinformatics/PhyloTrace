@@ -328,8 +328,17 @@ test_that("removing the isolate that linked a cluster takes its label off the re
   expect_identical(watch[[1]]$events$members, "A")
   expect_equal(watch_joined(watch), 0L)
   expect_match(as.character(watch_modal(watch)), "left: ", fixed = TRUE)
+  # Two shrinks, because two different things happened and each answers a
+  # question the other cannot: A is a surviving isolate that left the
+  # cluster, and the cluster as a whole went from four isolates to two - the
+  # other two being B, removed, and A. Only the first is visible to
+  # `assignment_diff()`; the second is read from the size on the label row,
+  # which is all that still remembers B was ever in it.
   log <- cluster_history(db, 1)
-  expect_identical(log$detail[log$event == "shrunk"], "1 isolate left")
+  expect_setequal(
+    log$detail[log$event == "shrunk"],
+    c("1 isolate left", "2 isolates, down from 4")
+  )
   now <- load_clusters(db)
   now <- setNames(now[[cluster_column(1)]], now$isolate)
   expect_identical(unname(now[c("C", "F")]), c(label, label))

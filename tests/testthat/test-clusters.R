@@ -105,6 +105,22 @@ test_that("components are exact single linkage and drop singletons", {
   expect_length(cluster_components(dist, 0), 0L)
 })
 
+test_that("a pair with no distance is simply not within the threshold", {
+  # `dist_fn` is the caller's to supply, and the matrix it hands back used to
+  # go straight into igraph, which stops dead on an NA. A and C have no
+  # distance here, so nothing joins them directly - they are in one cluster
+  # only because B is within reach of both.
+  dist <- matrix(
+    c(0, 1, NA, 1, 0, 2, NA, 2, 0),
+    nrow = 3,
+    dimnames = list(c("A", "B", "C"), c("A", "B", "C"))
+  )
+  expect_setequal(cluster_components(dist, 5)[[1]], c("A", "B", "C"))
+
+  # Without B there is no edge left at all, so neither is in a cluster.
+  expect_length(cluster_components(dist[c("A", "C"), c("A", "C")], 5), 0L)
+})
+
 test_that("the partition nests as the threshold grows", {
   db <- fixture_db()
   dist <- compute_distance(db, "ignore_na", c("A", "B", "C", "D"))
@@ -389,6 +405,35 @@ test_that("a label whose isolates were all removed is retired, not left live", {
   expect_false("PT-0001" %in% cluster_table(db, 1)$label)
 })
 
+test_that("a cluster that lost isolates to a removal records the shrink", {
+  # Removing C leaves A and B joined, so no *surviving* isolate left the
+  # cluster and `assign_cluster_labels()` has nothing to compare: C's member
+  # row went with C. The cluster quietly went from three isolates to two with
+  # nothing anywhere to say so, which for a label somebody may have cited is
+  # exactly the thing the history exists to record.
+  db <- fixture_db()
+  save_clusters(db, 5)
+  expect_equal(cluster_table(db, 5)$isolates, 3L)
+
+  remove_isolates(db, "C")
+  save_clusters(db, 5)
+
+  expect_identical(cluster_table(db, 5)$label, "PT-0001")
+  expect_equal(cluster_table(db, 5)$isolates, 2L)
+  log <- cluster_history(db, 5)
+  shrunk <- log[log$event == "shrunk", , drop = FALSE]
+  expect_equal(nrow(shrunk), 1L)
+  expect_identical(shrunk$label, "PT-0001")
+  expect_identical(shrunk$detail, "2 isolates, down from 3")
+  # And it survives the reader's whitelist, which decides whether a row
+  # written here is ever shown again - parentheses would not have.
+  expect_true(grepl("^[A-Za-z0-9 ,.%_-]{0,200}$", shrunk$detail))
+
+  # Saying it once is the point: a re-run that changes nothing adds no row.
+  save_clusters(db, 5)
+  expect_equal(sum(cluster_history(db, 5)$event == "shrunk"), 1L)
+})
+
 test_that("a run whose settings changed also retires the labels left behind", {
   # The same sweep on the redefinition path, where the retirements are
   # counted into the one history line instead of being listed.
@@ -552,6 +597,60 @@ test_that("a run row another laboratory's file could carry is dropped on read", 
   # cluster_stale(), which would stop on it.
   expect_equal(nrow(cluster_runs(db)), 0L)
   expect_true(is.na(cluster_stale(db, 5)))
+})
+
+test_that("the loci a run actually compared are recorded and carried", {
+  # The gate bounds how much of the scheme a pair shares only under
+  # "ignore_na". Under "omit" the loci compared are those called in *every*
+  # isolate, which nothing bounds and which shrinks as the collection grows -
+  # the distances then read low and clusters merge that otherwise would not.
+  # This is the figure that says so, and before it the card and the caption
+  # named the policy without ever naming its cost.
+  db <- fixture_db()
+  save_clusters(db, 5, min_completeness = 0)
+  wide <- cluster_runs(db)
+  expect_false(is.na(wide$min_shared))
+  expect_true(wide$min_shared <= wide$loci)
+  expect_true(grepl(
+    sprintf("fewer than %s loci", format(wide$min_shared, big.mark = ",")),
+    cluster_run_caption(wide, short = TRUE)
+  ))
+
+  # E is missing three of the twenty loci, so "omit" drops those three for
+  # every pair and leaves 17. Here that happens to equal the worst pair under
+  # "ignore_na", because E is the only incomplete isolate; the two diverge as
+  # soon as isolates are missing *different* loci, which is what makes the
+  # figure worth recording at all - on 253 real genomes it is 3,744 against
+  # 2,398. So the claim that holds in general is the inequality.
+  save_clusters(db, 5, min_completeness = 0, na_policy = "omit")
+  narrow <- cluster_runs(db)
+  expect_equal(narrow$min_shared, 17L)
+  expect_true(narrow$min_shared <= wide$min_shared)
+
+  # The preview answers it too, which is where the choice is actually made.
+  seen <- cluster_preview(db, 5, 0, "omit")
+  expect_equal(seen$min_shared, narrow$min_shared)
+  expect_equal(seen$loci, narrow$loci)
+})
+
+test_that("a run saved before the column existed still reads, and gains it", {
+  db <- fixture_db()
+  save_clusters(db, 5)
+
+  # A database written by the release before this one: the table is created
+  # with CREATE TABLE IF NOT EXISTS, so it keeps the shape it was made with.
+  con <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(con, "ALTER TABLE phylotrace_cluster_runs DROP COLUMN min_shared")
+  DBI::dbDisconnect(con)
+
+  old <- cluster_runs(db)
+  expect_equal(nrow(old), 1L)
+  expect_true(is.na(old$min_shared))
+  # Nothing claimed in the caption that was never computed.
+  expect_false(grepl("fewer than", cluster_run_caption(old, short = TRUE)))
+
+  save_clusters(db, 5)
+  expect_false(is.na(cluster_runs(db)$min_shared))
 })
 
 test_that("the short caption carries the settings and drops the caveats", {
