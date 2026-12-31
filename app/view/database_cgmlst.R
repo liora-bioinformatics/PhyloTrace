@@ -394,6 +394,9 @@ loci_info_server <- function(input, output, session, db_path, overview) {
     function() display_cols(overview()$loci)
   )
 
+  # The empty hash line is hidden by CSS, and Shiny does not render a hidden
+  # output: suspended, it would stay empty for good.
+  shiny$outputOptions(output, "allele_info", suspendWhenHidden = FALSE)
   shiny$outputOptions(output, "allele_sequence", suspendWhenHidden = FALSE)
 }
 

@@ -24,6 +24,7 @@ box::use(
 )
 
 box::use(
+  app / logic / amr[db_amr_organism],
   app /
     logic /
     amr_overview[
@@ -89,6 +90,12 @@ empty_reason <- function(ov) {
     return(sprintf(
       "AMR screening was switched off for all %s isolate(s) when they were typed.",
       fmt(sum(ov$isolates$status == "skipped"))
+    ))
+  }
+  if (!nrow(ov$isolates)) {
+    return(paste(
+      "This database holds no isolates yet. They are screened when they are added,",
+      "with AMR screening turned on in <strong>Add Isolates</strong>."
     ))
   }
   paste(
@@ -365,15 +372,35 @@ screening_rows <- function(ov, species) {
   )
 }
 
+# Key/value rows describing how isolates will be screened, values as HTML, for a
+# database without a screen; `status` says why there is none. Tool and database
+# versions are left out: they are only known once a screen has run.
+planned_rows <- function(organism, species, status) {
+  species <- if (is.null(species)) NA_character_ else species
+  c(
+    "Screening Tools" = "abritamr, AMRFinderPlus",
+    "Reference Database" = "NCBI AMRFinderPlus",
+    "Organism" = if (is.na(organism)) {
+      "None - acquired genes only, no point mutations"
+    } else {
+      sprintf("%s (point mutations screened)", htmlEscape(gsub("_", " ", organism)))
+    },
+    "Species" = if (is.na(species)) NA_character_ else htmlEscape(species),
+    "Element Types" = paste(ELEMENT_TYPES, collapse = ", "),
+    "Status" = status
+  )
+}
+
 # Handles server logic for the screening metadata and summary.
-screening_info_server <- function(input, output, overview, species, reason) {
+screening_info_server <- function(input, output, overview, species, reason, organism) {
   output$screening_table <- renderDT({
     render_info("output$screening_table")
     ov <- overview()
-    if (!identical(ov$state, "ok")) {
-      return(overview_ui$message_table(reason()))
+    rows <- if (identical(ov$state, "ok")) {
+      screening_rows(ov, species())
+    } else {
+      planned_rows(organism(), species(), reason())
     }
-    rows <- screening_rows(ov, species())
     overview_ui$key_value_table(names(rows), unname(rows))
   },
   # Client-side, like every other table in the app that renders HTML of its
@@ -886,13 +913,20 @@ server <- function(
       guard_db_read("Loading the scheme", load_db_species(db_path()))
     })
 
+    # Organism point mutations are screened for, NA for acquired genes only.
+    organism <- shiny$reactive({
+      shiny$req(db_path())
+      db_events$depend(db_rev, "schema")
+      guard_db_read("Loading the AMR settings", db_amr_organism(db_path()))
+    })
+
     # Put the loading overlays back while a newly opened database's tables draw.
     shiny$observeEvent(db_path(), overview_ui$reset_table_overlays(session$ns, TABLE_IDS))
 
     # Why there are no screening results to show, shared by every tab.
     reason <- shiny$reactive(empty_reason(overview()))
 
-    screening_info_server(input, output, overview, species, reason)
+    screening_info_server(input, output, overview, species, reason, organism)
     elements_server(input, output, session, db_path, overview, reason)
     distribution_server(input, output, overview, reason)
     diagnostics_server(input, output, overview)
