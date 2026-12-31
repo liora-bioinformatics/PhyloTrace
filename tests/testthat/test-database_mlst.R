@@ -105,3 +105,24 @@ test_that("the Typing sidebar's link brings Scheme Setup to the front", {
     }
   )
 })
+
+test_that("a stored scheme is described before any isolate is called (PB-137)", {
+  path <- file.path(local_tempdir(), "db.db")
+  build_db(path, list(ref = ref_alleles()))
+  info <- list(name = "Toy <MLST>", source_label = "PubMLST", url = "https://pubmlst.org")
+
+  testServer(database_mlst$server, args = list(db_path = reactive(path)), {
+    session$flushReact()
+    expect_match(output$scheme_table, "once a scheme is added", fixed = TRUE)
+    expect_match(paste(unlist(output$allele_info), collapse = ""), "No locus is selected")
+  })
+
+  mlst_scheme$store_mlst_scheme(path, toy_scheme(), info)
+  testServer(database_mlst$server, args = list(db_path = reactive(path)), {
+    session$flushReact()
+    shown <- output$scheme_table
+    expect_match(shown, "Toy &lt;MLST&gt;", fixed = TRUE)
+    expect_match(shown, "1 (adk)", fixed = TRUE)
+    expect_match(shown, "holds no isolates yet", fixed = TRUE)
+  })
+})

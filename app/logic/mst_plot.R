@@ -1150,10 +1150,10 @@ mst_auto_layout <- function(
 MST_PRINT_IN <- 7
 
 # Room, in canvas pixels, kept between the drawing and the canvas edge, and the
-# band the two-line caption takes at the foot (two 16px lines, 7px padding top
+# band the two-line caption takes at the foot (two 16px lines, 4px padding top
 # and bottom, 6px off the edge — see .caption_js).
 MST_FIT_MARGIN_PX <- 12
-MST_CAPTION_PX <- 52
+MST_CAPTION_PX <- 46
 
 # The furthest the view zooms in to fill the canvas. vis.js's own fit stops at
 # 1, which left a small tree floating in the middle of an empty panel.
@@ -1239,12 +1239,18 @@ MST_CLUSTER_LABEL_BUSY <- 2
     return(NULL)
   }
   geom <- mst_legend_layout(items, canvas)
-  chars <- max(nchar(vapply(geom$items, function(i) i$label %||% "", character(1))))
-  col <- min(
-    chars * geom$font_size * TEXT_EM + geom$symbol_size * 2.2 + 8,
-    canvas[[1]] * geom$width / geom$ncol
+  # Only a key's label stands behind a symbol; a header or a note starts at the
+  # column's edge.
+  needs <- vapply(
+    geom$items,
+    function(i) {
+      nchar(i$label %||% "") * geom$font_size * TEXT_EM +
+        if (identical(i$kind, "key")) geom$symbol_size * 2.2 else 0
+    },
+    numeric(1)
   )
-  c(col * geom$ncol + 26, geom$rows * geom$step_y + 24)
+  col <- min(max(needs) + 8, canvas[[1]] * geom$width / geom$ncol)
+  c(col * geom$ncol + 18, geom$rows * geom$step_y + 24)
 }
 
 # The rotation that lets the drawing fill the canvas the most, in 5-degree
@@ -3305,13 +3311,14 @@ mst_stats_caption <- function(counts, weights) {
   paste0(out, ".")
 }
 
-# The caption bar: one or more lines, centred at the foot of the canvas, sized
-# to its own text rather than to a column grid — the legend's per-key layout
-# would ellipsise a sentence meant to be read whole. Lines rather than one long
+# The caption: one or more lines at the foot of the canvas, flush with the
+# legend's edge so it reads as the legend's footnote, and sized to its own text
+# rather than to a column grid — the legend's per-key layout would ellipsise a
+# sentence meant to be read whole. Lines rather than one long
 # sentence because the two things it says — the length convention and the
 # summary statistics — are read separately, and a caption wider than the canvas
 # is squeezed by fillText() into unreadable condensed type.
-.caption_js <- function(lines, font_color, panel_color) {
+.caption_js <- function(lines, font_color, panel_color, side = "left") {
   lines <- as.character(lines %||% character(0))
   lines <- lines[!is.na(lines) & nzchar(lines)]
   if (!length(lines)) {
@@ -3327,22 +3334,27 @@ mst_stats_caption <- function(counts, weights) {
     "];",
     "var lh=f+4,tw=0;",
     "ls.forEach(function(s){tw=Math.max(tw,ctx.measureText(s).width);});",
-    "var pad=7,bw=Math.min(tw+2*pad,W-10),bh=ls.length*lh+2*pad;",
+    # 8 and 10: the legend panel's own padding and offset, so the two line up.
+    "var pad=4,bh=ls.length*lh+2*pad,y0=H-bh-6;",
+    # A legend reaching down to the caption moves it to the legend's other side.
+    "var res=this.__ptReserve,off=10+(res&&res.h>y0?res.w:0);",
+    "var bw=Math.min(tw+16,W-10-off);",
     # What the framing has to keep clear at the foot (.fit_view_js).
     "this.__ptCaption=bh+6;",
-    "var x0=(W-bw)/2,y0=H-bh-6;",
+    "var R=",
+    if (identical(side, "right")) "true" else "false",
+    ",x0=R?W-bw-off:off;",
     "ctx.globalAlpha=0.88;ctx.fillStyle='",
     panel_color,
     "';",
-    "ctx.fillRect(x0,y0,bw,bh);ctx.globalAlpha=1;",
-    "ctx.strokeStyle='rgba(0,0,0,0.18)';ctx.lineWidth=1;",
-    "ctx.strokeRect(x0+0.5,y0+0.5,bw,bh);",
-    "ctx.fillStyle='",
+    "ctx.fillRect(x0,y0,bw,bh);",
+    # Quieter than the legend above it; the panel's fill keeps it legible.
+    "ctx.globalAlpha=0.75;ctx.fillStyle='",
     font_color,
-    "';ctx.textAlign='center';",
+    "';ctx.textAlign=R?'right':'left';",
     "ctx.textBaseline='middle';",
     "ls.forEach(function(s,i){",
-    "ctx.fillText(s,x0+bw/2,y0+pad+lh/2+i*lh,bw-2*pad);});",
+    "ctx.fillText(s,R?x0+bw-8:x0+8,y0+pad+lh/2+i*lh,bw-16);});",
     "ctx.restore();"
   )
 }
@@ -3374,7 +3386,8 @@ mst_stats_caption <- function(counts, weights) {
   caption_fg = "#000000",
   caption_bg = "#ffffff",
   cluster_labels = "",
-  extent = NULL
+  extent = NULL,
+  caption_side = "left"
 ) {
   legend <- if (is.null(legend_spec)) {
     ""
@@ -3391,19 +3404,19 @@ mst_stats_caption <- function(counts, weights) {
       "if(ctx.measureText(s).width<=avail)return s;",
       "while(s.length>1&&ctx.measureText(s+'\\u2026').width>avail)",
       "{s=s.slice(0,-1);}return s+'\\u2026';};",
-      "ctx.font=L.font+'px sans-serif';",
-      "var wid=0;L.items.forEach(function(it){",
-      "wid=Math.max(wid,ctx.measureText(it.l).width);});",
-      "var gut=L.sym*2.2;",
-      "var colW=Math.min(wid+gut+8,(W*L.maxw)/L.ncol);",
+      "var font=function(it){return (it.k==='header'?'bold '+L.font:",
+      "it.k==='key'?L.font:L.font-1)+'px sans-serif';};",
+      # Each entry measured in its own font, and only a key's label stands
+      # behind a symbol: the widest note used to be given that room as well.
+      "var wid=0,gut=L.sym*2.2;L.items.forEach(function(it){ctx.font=font(it);",
+      "wid=Math.max(wid,ctx.measureText(it.l).width+(it.k==='key'?gut:0));});",
+      "var colW=Math.min(wid+8,(W*L.maxw)/L.ncol);",
       "var rows=Math.ceil(L.items.length/L.ncol);",
-      "var pw=colW*L.ncol+16,ph=rows*L.stepY+14;",
+      "var pw=colW*L.ncol+8,ph=rows*L.stepY+14;",
       "var x0=L.pos==='right'?W-pw-10:10,y0=10;",
       "ctx.globalAlpha=0.88;ctx.fillStyle=L.bg;",
       "ctx.fillRect(x0,y0,pw,ph);ctx.globalAlpha=1;",
-      "ctx.strokeStyle='rgba(0,0,0,0.18)';ctx.lineWidth=1;",
-      "ctx.strokeRect(x0+0.5,y0+0.5,pw,ph);",
-      "ctx.textBaseline='middle';",
+      "ctx.lineWidth=1;ctx.textBaseline='middle';",
       "L.items.forEach(function(it,i){",
       "var col=Math.floor(i/rows),row=i%rows;",
       "var cx=x0+8+col*colW,cy=y0+7+row*L.stepY+L.stepY/2;",
@@ -3420,13 +3433,11 @@ mst_stats_caption <- function(counts, weights) {
       "if(it.s==='outline'){ctx.lineWidth=2;ctx.strokeStyle=it.c;ctx.stroke();",
       "ctx.lineWidth=1;}else{ctx.fillStyle=it.c;ctx.fill();",
       "ctx.strokeStyle='rgba(0,0,0,0.45)';ctx.stroke();}",
-      "ctx.font=L.font+'px sans-serif';ctx.fillStyle=L.fg;",
+      "ctx.font=font(it);ctx.fillStyle=L.fg;",
       "ctx.textAlign='left';",
       "ctx.fillText(fit(it.l,colW-gut-6),cx+gut,cy);",
       "}else{",
-      "ctx.font=(it.k==='header'?'bold '+L.font+'px':(L.font-1)+'px')+",
-      "' sans-serif';",
-      "ctx.fillStyle=L.fg;ctx.textAlign='left';",
+      "ctx.font=font(it);ctx.fillStyle=L.fg;ctx.textAlign='left';",
       "ctx.fillText(fit(it.l,colW-4),cx,cy);}});",
       "ctx.restore();",
       # What the framing has to leave clear, in pixels, so the drawing and its
@@ -3438,7 +3449,7 @@ mst_stats_caption <- function(counts, weights) {
     "function(ctx){",
     cluster_labels,
     legend,
-    .caption_js(caption, caption_fg, caption_bg),
+    .caption_js(caption, caption_fg, caption_bg, caption_side),
     if (.has_extent(extent)) MST_FIT_JS,
     "if(!this.__ptFitted){this.__ptFitted=true;",
     .fit_view_js(extent),
@@ -4210,7 +4221,8 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
       opts$node_font_color %||% "#000000",
       halo,
       cluster_labels,
-      fr$extent
+      fr$extent,
+      opts$legend_ori %||% "left"
     )),
     resize = JS(MST_RESIZE_JS),
     showPopup = JS(MST_POPUP_JS)

@@ -865,6 +865,15 @@ $viz-tile-row-gap: 0.85rem;
     height: 100%;
 }
 
+// Dark mode: a transparent network is drawn in the dark ink of a figure, which
+// disappears on the dark stage, so a drawn one keeps the light stage's stripes
+// on white. Screen only: the exported image stays transparent.
+[data-bs-theme="dark"] .mst-canvas-wrap:has(canvas) {
+    background-color: #fff;
+    background-image: linear-gradient(45deg, #d1d9df69 25%, transparent 25%, transparent 50%, #d1d9df69 50%, #d1d9df69 75%, transparent 75%);
+    background-size: 5px 5px;
+}
+
 .mst-canvas-wrap .visNetwork,
 .mst-canvas-wrap .vis-network {
     width: 100% !important;
@@ -1752,6 +1761,11 @@ $map-control-bg: rgba(255, 255, 255, $map-control-opacity);
     transition: transform 0.3s ease;
 }
 
+// Dark mode: a transparent plot is dark ink on nothing (see .mst-canvas-wrap).
+[data-bs-theme="dark"] img.ad-plot-thumb {
+    background-color: #fff;
+}
+
 .ad-plot-thumb-wrap:hover .ad-plot-thumb {
     transform: scale(1.03);
 }
@@ -2559,8 +2573,46 @@ $session-new-tint: 20%;
     gap: 1rem;
 }
 
-#plot-setup .bslib-sidebar-layout>.collapse-toggle {
+#plot-setup .bslib-sidebar-layout:not(.sidebar-collapsed:not(.transitioning))>.collapse-toggle {
     top: unset;
+}
+
+// The button that reopens a collapsed sidebar floats over the main panel. Over
+// a plot that need not follow the theme: a bare theme-coloured chevron vanished
+// on a white plot in dark mode. It gets a surface of its own, as a tab on the
+// panel's edge narrow enough to stay clear of an MST legend drawn 18px in. The
+// same on every sidebar of the app.
+.bslib-sidebar-layout.sidebar-collapsed:not(.transitioning)>.collapse-toggle {
+    // Ends above the first column's label in Browse Entries' table header.
+    top: 0.125rem;
+    right: -16px;
+    width: 16px;
+    height: 2.25rem;
+    border: 1px solid var(--bs-border-color);
+    border-left: 0;
+    border-radius: 0 0.4rem 0.4rem 0;
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+
+    &:hover {
+        background-color: var(--bs-tertiary-bg);
+    }
+
+    // The narrow tab answers the pointer over a wider area than it covers.
+    &::before {
+        content: "";
+        position: absolute;
+        inset: -4px -12px;
+    }
+}
+
+.bslib-sidebar-layout.sidebar-right.sidebar-collapsed:not(.transitioning)>.collapse-toggle {
+    right: unset;
+    left: -16px;
+    border-left: 1px solid var(--bs-border-color);
+    border-right: 0;
+    border-radius: 0.4rem 0 0 0.4rem;
 }
 
 .session-new-legend {

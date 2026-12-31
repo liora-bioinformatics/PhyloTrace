@@ -47,14 +47,25 @@ TOP_ALLELES <- 6L
 
 fmt <- overview_ui$fmt
 
-# Why there are no classical calls to show, as one HTML sentence.
-empty_reason <- function(ov, species) {
+# Why there are no classical calls to show, as one HTML sentence. `stored` is
+# the scheme the database carries for typing (mlst_scheme_info()), or NULL.
+empty_reason <- function(ov, species, stored = NULL) {
   species <- if (is.null(species) || is.na(species)) {
     "this species"
   } else {
     sprintf("<em>%s</em>", htmlEscape(species))
   }
   skipped <- sum(ov$status$n[ov$status$status == "skipped"])
+  if (!is.null(stored) && is.null(ov$primary)) {
+    return(if (nrow(ov$isolates)) {
+      "No isolate has a classical MLST result yet. Retype them to assign Sequence Types."
+    } else {
+      paste(
+        "This database holds no isolates yet. Sequence Types are assigned when",
+        "isolates are added."
+      )
+    })
+  }
   if (identical(ov$state, "skipped")) {
     return(sprintf(
       paste(
@@ -95,7 +106,8 @@ ui <- function(id) {
           hint = paste(
             "The classical MLST scheme most isolates were called against (the",
             "primary scheme), as recorded with their calls. Latest Release is the",
-            "newest profile-table date among them."
+            "newest profile-table date among them. Before any isolate is called,",
+            "the scheme stored for typing."
           )
         ),
         overview_ui$fill_card(
@@ -268,15 +280,42 @@ scheme_rows <- function(ov, species) {
   )
 }
 
+# Key/value rows describing the scheme stored for typing, values as HTML, for a
+# database without classical calls; `status` says why there are none.
+stored_scheme_rows <- function(info, status) {
+  count <- function(x) if (is.null(x)) NA_character_ else fmt(as.integer(x))
+  text <- c(
+    "Scheme" = info$name %||% NA,
+    "URL" = info$url %||% NA,
+    "Repository" = info$source_label %||% "user-supplied",
+    "Species" = info$species %||% NA,
+    "Release" = info$version %||% NA,
+    "Loci" = sprintf("%d (%s)", length(info$loci), paste(info$loci, collapse = ", ")),
+    "Sequence Types" = count(info$profiles),
+    "Alleles" = count(info$alleles),
+    "Provider Citation" = info$citation %||% NA,
+    "Terms of Use" = info$terms_url %||% NA,
+    "Imported" = info$imported_at %||% NA
+  )
+  text <- text[!is.na(text)]
+  # Stored values are user-supplied text: escaped, web addresses linked.
+  c(setNames(overview_ui$scheme_value_html(unname(text)), names(text)), "Status" = status)
+}
+
 # Handles server logic for the scheme metadata and the typing summary.
-scheme_info_server <- function(input, output, overview, species, reason) {
+scheme_info_server <- function(input, output, overview, species, reason, stored_scheme) {
   output$scheme_table <- renderDT({
     render_info("output$scheme_table")
     ov <- overview()
-    if (!identical(ov$state, "ok") || is.null(ov$primary)) {
+    no_calls <- !identical(ov$state, "ok") || is.null(ov$primary)
+    if (no_calls && is.null(stored_scheme())) {
       return(overview_ui$message_table(reason()))
     }
-    rows <- scheme_rows(ov, species())
+    rows <- if (no_calls) {
+      stored_scheme_rows(stored_scheme(), reason())
+    } else {
+      scheme_rows(ov, species())
+    }
     overview_ui$key_value_table(names(rows), unname(rows))
   },
   # Client-side, like every other table in the app that renders HTML of its
@@ -512,6 +551,9 @@ loci_info_server <- function(
     function() display_cols(overview()$loci)
   )
 
+  # The empty hint is hidden by CSS, and Shiny does not render a hidden output:
+  # suspended, it would stay empty for good.
+  shiny$outputOptions(output, "allele_info", suspendWhenHidden = FALSE)
   shiny$outputOptions(output, "allele_sequence", suspendWhenHidden = FALSE)
 }
 
@@ -739,7 +781,7 @@ server <- function(
     shiny$observeEvent(db_path(), overview_ui$reset_table_overlays(session$ns, TABLE_IDS))
 
     # Why there are no classical calls to show, shared by every tab.
-    reason <- shiny$reactive(empty_reason(overview(), species()))
+    reason <- shiny$reactive(empty_reason(overview(), species(), stored_scheme()))
 
     # The classical MLST scheme the database carries for typing, NULL without.
     stored_scheme <- shiny$reactive({
@@ -875,7 +917,7 @@ server <- function(
       )
     })
 
-    scheme_info_server(input, output, overview, species, reason)
+    scheme_info_server(input, output, overview, species, reason, stored_scheme)
     loci_info_server(input, output, session, db_path, overview, reason, session_reset)
     distribution_server(input, output, overview, reason)
     diagnostics_server(input, output, overview)

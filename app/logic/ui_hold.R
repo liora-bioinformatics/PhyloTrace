@@ -104,3 +104,12 @@ hold_until <- function(
   hold_ui(key, max_ms, session)
   function() release_ui(key, session)
 }
+
+#' Hold the UI under `key` until the current flush is over: every observer and
+#' output it invalidated has run, or failed. For work done by reactives the
+#' handler only triggers. An output must not do the release itself: one that
+#' failed early the last time may not depend on what changed, and never re-runs.
+#' @export
+hold_until_flushed <- function(key, session = getDefaultReactiveDomain()) {
+  session$onFlushed(hold_until(key, session = session), once = TRUE)
+}

@@ -22,6 +22,7 @@ box::use(
   app / logic / field_labels[field_labels_for],
   app / logic / field_types[TYPE_LABELS],
   app / logic / functions[stat_tile],
+  app / logic / ui_hold[with_ui_hold],
   app / view / file_dialog,
 )
 
@@ -213,6 +214,13 @@ server <- function(
       TRUE
     }
 
+    # Loads a table and shows its assessment with the UI held (busy cursor, no
+    # clicks): reading a large table takes seconds in which the file dialog is
+    # already gone and the assessment not there yet.
+    open_table <- function(...) {
+      with_ui_hold(ns("read"), if (load_table(...)) show_assessment())
+    }
+
     # A picked file opens the assessment. Refused while the Values grid holds
     # unsaved edits: the import reloads the panel, which would discard them.
     shiny$observeEvent(picked(), {
@@ -226,9 +234,7 @@ server <- function(
         )
         return()
       }
-      if (load_table(path)) {
-        show_assessment()
-      }
+      open_table(path)
     })
 
     # -- Step 1: assessment --------------------------------------------------
@@ -435,18 +441,14 @@ server <- function(
     shiny$observeEvent(input$key, {
       a <- State$assessment
       shiny$req(a, identical(State$step, 1L), !identical(input$key, a$key))
-      if (load_table(State$path, State$read$sheet, input$key)) {
-        show_assessment()
-      }
+      open_table(State$path, State$read$sheet, input$key)
     })
 
     # Re-reads the workbook when another sheet is picked.
     shiny$observeEvent(input$sheet, {
       r <- State$read
       shiny$req(r, !identical(input$sheet, r$sheet))
-      if (load_table(State$path, input$sheet)) {
-        show_assessment()
-      }
+      open_table(State$path, input$sheet)
     })
 
     shiny$observeEvent(input$to_plan, {

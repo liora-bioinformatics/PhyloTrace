@@ -1970,3 +1970,21 @@ test_that("a container resize re-frames around the legend, not with vis.js's fit
   expect_true(grepl("this.fit({animation:false})", bare, fixed = TRUE))
   expect_false(grepl("this.fit=function", bare, fixed = TRUE))
 })
+
+test_that("only a key's label is given room for a symbol, and no box is stroked (PB-140)", {
+  note <- strrep("n", 30)
+  key <- impl$.legend_entry("key", "a", "#000000", section = 1L)
+  box <- function(kind) {
+    impl$.legend_box_px(list(key, impl$.legend_entry(kind, note)), c(1200, 700))[[1]]
+  }
+  symbol <- mst_plot$mst_legend_layout(list(key), c(1200, 700))$symbol_size
+  expect_equal(box("key") - box("note"), symbol * 2.2)
+
+  drawn <- function(...) {
+    opts <- base_opts(show_clusters = TRUE, cluster_threshold = 5, ...)
+    mst_plot$build_mst_visnetwork(demo_graph(), demo_meta(), opts)$x$events$afterDrawing
+  }
+  expect_false(grepl("strokeRect", drawn(), fixed = TRUE))
+  expect_true(grepl("var R=false", drawn(legend_ori = "left"), fixed = TRUE))
+  expect_true(grepl("var R=true", drawn(legend_ori = "right"), fixed = TRUE))
+})

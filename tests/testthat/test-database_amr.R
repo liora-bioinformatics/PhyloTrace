@@ -41,3 +41,15 @@ test_that("profile_detail explains the (none) profile instead of listing element
   expect_no_match(html, "overview-chip", fixed = TRUE)
   expect_identical(grepl("Elements (", html, fixed = TRUE), FALSE)
 })
+
+test_that("the planned screen is described before any isolate is screened (PB-137)", {
+  rows <- impl$planned_rows("Staphylococcus_aureus", "Staphylococcus aureus", "why")
+  expect_match(rows[["Organism"]], "Staphylococcus aureus (point mutations", fixed = TRUE)
+  expect_identical(rows[["Status"]], "why")
+  expect_match(impl$planned_rows(NA_character_, NULL, "")[["Organism"]], "acquired genes only")
+
+  none <- list(state = "none", isolates = data.frame(isolate = character(0)))
+  expect_match(impl$empty_reason(none), "holds no isolates yet", fixed = TRUE)
+  none$isolates <- data.frame(isolate = "A")
+  expect_match(impl$empty_reason(none), "retype the isolates", fixed = TRUE)
+})
