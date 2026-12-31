@@ -339,6 +339,11 @@ test_that("removing the isolate that linked a cluster takes its label off the re
     log$detail[log$event == "shrunk"],
     c("1 isolate left", "2 isolates, down from 4")
   )
+  # In the dialog the two are one row, not two: a reader counting clusters
+  # down a list must not see PT-0001 twice for one run.
+  expect_equal(nrow(watch[[1]]$events), 1L)
+  expect_equal(watch[[1]]$events$was, 4L)
+  expect_match(as.character(watch_modal(watch)), "down from 4", fixed = TRUE)
   now <- load_clusters(db)
   now <- setNames(now[[cluster_column(1)]], now$isolate)
   expect_identical(unname(now[c("C", "F")]), c(label, label))
@@ -351,6 +356,30 @@ test_that("removing every isolate leaves the watch standing", {
   remove_isolates(db, c("A", "B", "C", "D"))
   watch <- watch_clusters(db)
   expect_true(all(vapply(watch, function(w) is.na(w$error), logical(1))))
+})
+
+test_that("a cluster that merely shrank is reported too", {
+  # Removing an end of the chain leaves the rest joined, so no surviving
+  # isolate left the cluster and the diff has nothing to compare: A's member
+  # row went with A. The alert used to say nothing at all here, while
+  # reporting the same removal when it happened to empty a cluster outright.
+  db <- watch_db(c("A", "B", "C", "F"))
+  save_clusters(db, 1)
+  expect_equal(cluster_table(db, 1)$isolates, 4L)
+
+  remove_isolates(db, "A")
+  watch <- watch_clusters(db)
+
+  expect_length(watch, 1L)
+  expect_identical(watch[[1]]$events$event, "shrunk")
+  expect_equal(watch[[1]]$events$isolates, 3L)
+  expect_equal(watch[[1]]$events$was, 4L)
+  # No isolates to name - they are not in the database any more - so the
+  # figure is the whole of what the row can say.
+  expect_identical(watch[[1]]$events$members, "")
+  shown <- as.character(watch_modal(watch))
+  expect_match(shown, "down from 4", fixed = TRUE)
+  expect_false(grepl("no longer in use", shown, fixed = TRUE))
 })
 
 test_that("a cluster whose isolates all went is reported as retired", {

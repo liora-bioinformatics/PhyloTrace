@@ -587,7 +587,8 @@ cluster_scope <- function(
 #' @param overview,keys An already-loaded cgMLST overview and the isolates'
 #'   profile hashes, for a caller running several definitions in a row.
 #' @return The run row, invisibly, as a one-row data frame, carrying the
-#'   labels this run retired in its `"retired"` attribute.
+#'   labels this run retired in its `"retired"` attribute and the ones that
+#'   came out smaller - `label`, `now`, `was` - in its `"shrank"` one.
 #' @export
 save_clusters <- function(
   db_path,
@@ -653,6 +654,10 @@ save_clusters <- function(
   # whose every isolate has gone leaves no member row behind to find it by -
   # which is the whole reason `cluster_watch$assignment_diff()` cannot see it.
   attr(run, "retired") <- named$retired
+  # And which kept labels came out smaller, as `label`, `now` and `was`: the
+  # isolates that went are in neither assignment for the alert to diff, so
+  # this is the only way it can report a cluster that merely shrank.
+  attr(run, "shrank") <- named$shrank
   invisible(run)
 }
 
@@ -914,27 +919,34 @@ cluster_preview <- function(
 # happen at once both are true. No parentheses in the detail: the history
 # reader's whitelist drops anything it cannot vouch for, and they are not on
 # it.
-.shrink_events <- function(labels, sizes, issued, active) {
-  was <- setNames(suppressWarnings(as.integer(issued$isolates)), issued$label)
-  rows <- list()
-  for (i in seq_along(labels)) {
-    lab <- labels[[i]]
-    before <- if (lab %in% active) was[[lab]] else NA_integer_
-    if (is.na(before) || before <= sizes[[i]]) {
-      next
-    }
-    rows[[length(rows) + 1L]] <- c(
+.shrinkage <- function(labels, sizes, issued, active) {
+  had <- setNames(suppressWarnings(as.integer(issued$isolates)), issued$label)
+  known <- labels %in% active
+  was <- rep(NA_integer_, length(labels))
+  was[known] <- unname(had[labels[known]])
+  smaller <- !is.na(was) & was > sizes
+  data.frame(
+    label = labels[smaller],
+    now = as.integer(sizes[smaller]),
+    was = was[smaller],
+    stringsAsFactors = FALSE
+  )
+}
+
+# Those same reductions as history rows.
+.shrink_events <- function(shrank) {
+  .events_frame(lapply(seq_len(nrow(shrank)), function(i) {
+    c(
       "shrunk",
-      lab,
+      shrank$label[[i]],
       sprintf(
         "%d isolate%s, down from %d",
-        sizes[[i]],
-        if (sizes[[i]] == 1L) "" else "s",
-        before
+        shrank$now[[i]],
+        if (shrank$now[[i]] == 1L) "" else "s",
+        shrank$was[[i]]
       )
     )
-  }
-  .events_frame(rows)
+  }))
 }
 
 # The whole write, in one transaction: a half-saved assignment would hand the
@@ -1057,11 +1069,18 @@ cluster_preview <- function(
           .events_frame(lapply(orphans, function(l) c("retired", l, NA_character_)))
         )
       }
-      if (is.null(change)) {
-        named$events <- rbind(
-          named$events,
-          .shrink_events(named$labels, lengths(members), issued, active)
-        )
+      # Carried on the result as well as written to the history: the alert
+      # cannot work it out either, for exactly the same reason.
+      named$shrank <- if (is.null(change)) {
+        .shrinkage(named$labels, lengths(members), issued, active)
+      } else {
+        # A redefinition answers another question, so its labels are not the
+        # old ones grown or shrunk and a before-and-after would be comparing
+        # two different things. It has its own one-line summary.
+        .shrinkage(character(0), integer(0), issued, active)
+      }
+      if (nrow(named$shrank)) {
+        named$events <- rbind(named$events, .shrink_events(named$shrank))
       }
 
       dbExecute(

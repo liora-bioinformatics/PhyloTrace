@@ -30,8 +30,10 @@
 # definition's own parameters are re-used unchanged, and only a user changing
 # the gate or the policy can do that, which still asks first. It can still
 # retire a label, because a cluster whose isolates have all been removed has
-# stopped existing and leaving its name current would be the lie; every
-# retirement is named in the dialog.
+# stopped existing and leaving its name current would be the lie. Every
+# retirement is named in the dialog, and so is every cluster that merely came
+# out smaller - neither survives a diff of two assignments, because the
+# isolates that would show it are no longer in either.
 
 box::use(
   shiny,
@@ -127,6 +129,8 @@ WATCH_LABELS_PLURAL <- c(
 #'
 #' @param before,after Named character vectors, isolate -> label.
 #' @return Data frame of `event`, `label`, `isolates`, `joined` (count),
+#'   `was` (how many the cluster held at the last run, `NA` unless something
+#'   outside this comparison filled it in - see [watch_clusters()]),
 #'   `absorbed` (comma-separated labels, `""` when none; for a `split` the one
 #'   it came from) and `members` (comma-separated isolate names that joined, or
 #'   for `shrunk` that left, `""` when none), ordered by
@@ -147,6 +151,7 @@ assignment_diff <- function(before, after) {
         label = label,
         isolates = length(members),
         joined = 0L,
+        was = NA_integer_,
         absorbed = "",
         members = paste(sort(left), collapse = ", "),
         stringsAsFactors = FALSE
@@ -166,6 +171,7 @@ assignment_diff <- function(before, after) {
       label = label,
       isolates = length(members),
       joined = length(joined),
+      was = NA_integer_,
       absorbed = paste(sort(absorbed), collapse = ", "),
       members = paste(sort(joined), collapse = ", "),
       stringsAsFactors = FALSE
@@ -178,6 +184,7 @@ assignment_diff <- function(before, after) {
       label = label,
       isolates = 0L,
       joined = 0L,
+      was = NA_integer_,
       absorbed = "",
       members = "",
       stringsAsFactors = FALSE
@@ -197,6 +204,7 @@ assignment_diff <- function(before, after) {
     label = character(0),
     isolates = integer(0),
     joined = integer(0),
+    was = integer(0),
     absorbed = character(0),
     members = character(0),
     stringsAsFactors = FALSE
@@ -219,8 +227,10 @@ assignment_diff <- function(before, after) {
 #' @return List, one entry per saved definition that has something to report,
 #'   each with `threshold`, `column`, `min_completeness`, `na_policy`,
 #'   `policy_label`, `clusters` (count after the run), `events` (the frame
-#'   [assignment_diff()] returns) and `error` (`NA` unless the run failed).
-#'   Empty when nothing is saved or nothing changed.
+#'   [assignment_diff()] returns, with the labels the run itself reported
+#'   retired or shrunk folded in - neither is visible to a diff of two
+#'   assignments once the isolates are gone) and `error` (`NA` unless the run
+#'   failed). Empty when nothing is saved or nothing changed.
 #' @export
 watch_clusters <- function(db_path, dist_fn = compute_distance) {
   runs <- cluster_runs(db_path)
@@ -321,15 +331,53 @@ watch_clusters <- function(db_path, dist_fn = compute_distance) {
   )
   if (length(vanished)) {
     head$events <- rbind(head$events, .retired_rows(vanished))
-    head$events <- head$events[
-      order(match(head$events$event, WATCH_EVENTS), -head$events$joined, head$events$label), ,
-      drop = FALSE
-    ]
   }
+
+  # The same blindness one step short of it: a cluster that lost some of its
+  # isolates to a removal rather than all of them. Those isolates are in
+  # neither assignment either, so a cluster of three that is now two looked
+  # to the diff exactly like one that had always been two - and the alert
+  # stayed silent on a removal while reporting one that emptied a cluster
+  # completely. The run counted the reduction against the size it had stored;
+  # it fills in a row the diff already made, or adds one where it made none.
+  head$events <- .with_shrinkage(head$events, attr(saved, "shrank"))
+
   if (!nrow(head$events)) {
     return(NULL)
   }
+  head$events <- head$events[
+    order(match(head$events$event, WATCH_EVENTS), -head$events$joined, head$events$label), ,
+    drop = FALSE
+  ]
   head
+}
+
+# `shrank` is `save_clusters()`'s record of which kept labels came out smaller
+# (`label`, `now`, `was`). A label the diff already reports as shrunk - some
+# surviving isolate left it too - keeps that row and gains the figure, so one
+# cluster is never two rows of the same dialog.
+.with_shrinkage <- function(events, shrank) {
+  if (!is.data.frame(shrank) || !nrow(shrank)) {
+    return(events)
+  }
+  for (i in seq_len(nrow(shrank))) {
+    at <- which(events$event == "shrunk" & events$label == shrank$label[[i]])
+    if (length(at)) {
+      events$was[at] <- shrank$was[[i]]
+      next
+    }
+    events <- rbind(events, data.frame(
+      event = "shrunk",
+      label = shrank$label[[i]],
+      isolates = shrank$now[[i]],
+      joined = 0L,
+      was = shrank$was[[i]],
+      absorbed = "",
+      members = "",
+      stringsAsFactors = FALSE
+    ))
+  }
+  events
 }
 
 # The `retired` rows of an events frame, for labels the diff could not see.
@@ -339,6 +387,7 @@ watch_clusters <- function(db_path, dist_fn = compute_distance) {
     label = labels,
     isolates = 0L,
     joined = 0L,
+    was = NA_integer_,
     absorbed = "",
     members = "",
     stringsAsFactors = FALSE
@@ -411,6 +460,13 @@ MAX_NAMES <- 6L
     e <- shown[i, ]
     names_ <- .names_of(e$members)
     extra <- max(0L, length(names_) - MAX_NAMES)
+    # How big it was, when that is the only thing there is to say: the
+    # isolates a removal took are gone from the database, so there are no
+    # names to list for them. `isTRUE()` because a frame built before this
+    # column existed has no `was` at all.
+    was <- if (isTRUE(e$event == "shrunk") && isTRUE(!is.na(e$was))) {
+      sprintf("down from %d", e$was)
+    }
     detail <- if (nzchar(e$absorbed)) {
       shiny$span(
         if (e$event == "split") "from " else "absorbed ",
@@ -420,8 +476,11 @@ MAX_NAMES <- 6L
       shiny$span(
         if (e$event == "shrunk") "left: ",
         paste(head(names_, MAX_NAMES), collapse = ", "),
-        if (extra > 0L) shiny$tags$em(sprintf(" +%d more", extra))
+        if (extra > 0L) shiny$tags$em(sprintf(" +%d more", extra)),
+        if (!is.null(was)) sprintf(" \u00b7 %s", was)
       )
+    } else if (!is.null(was)) {
+      shiny$span(was)
     } else {
       shiny$tags$em("no longer in use")
     }
