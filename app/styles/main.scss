@@ -1108,6 +1108,8 @@ $viz-tile-row-gap: 0.85rem;
     gap: .4rem;
     margin-top: .6rem;
     margin-bottom: 1rem;
+    // Or the browser scrolls after a card that is being reordered.
+    overflow-anchor: none;
 }
 
 .tree-layer-card {
@@ -1137,13 +1139,23 @@ $viz-tile-row-gap: 0.85rem;
 }
 
 .tree-layer_grip:hover,
-.tree-layer_grip:focus-visible {
+.tree-layer_grip:focus {
     opacity: 1;
     background-color: var(--bs-secondary-bg);
 }
 
+// Also after a mouse click, which `:focus-visible` leaves out: this is the card
+// the arrow keys move.
+.tree-layer_grip:focus {
+    outline: 2px solid var(--bs-primary);
+}
+
+.tree-layer-card:has(> .tree-layer_grip:focus),
 .tree-layer-card.is-dragging {
     border-color: var(--bs-primary);
+}
+
+.tree-layer-card.is-dragging {
     box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
 }
 
