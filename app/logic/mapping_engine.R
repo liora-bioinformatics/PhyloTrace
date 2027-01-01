@@ -30,6 +30,7 @@ box::use(
 )
 box::use(
   app / logic / date_bins[
+    bin_date_values,
     binned_levels,
     DATE_TYPES,
     is_binned,
@@ -327,6 +328,10 @@ AESTHETIC_POOL <- MAPPING_MEDIA$tree$pool
 AESTHETIC_LABELS <- MAPPING_MEDIA$tree$labels
 
 #' Aesthetics that carry a colour scale, and so must not repeat a palette.
+#'
+#' The one exception is two variables with the same set of values (three drugs
+#' all read as Resistant / Susceptible): those share a palette and a legend by
+#' default, see `layer_share_peers()`.
 #'
 #' Read off every medium rather than listed by hand: a medium added without its
 #' channel here draws layers with no palette at all, which is what the AMR
@@ -629,8 +634,149 @@ assign_mapping_layer <- function(
     # date is near-unique per isolate, so it only becomes a usable grouping
     # once the user coarsens it.
     granularity = if (is_binned(granularity)) as.character(granularity),
+    # Whether this layer shares its colours with the others that have the same
+    # set of values. On for a new layer, and the edit dialog's way to opt out.
+    share = TRUE,
     auto = auto
   )
+}
+
+# What two layers must have in common to share a scale: the set of values they
+# colour, blanks aside. NA for a layer that cannot share one — a shape carries
+# no colour, and a continuum has no set of values to match.
+.share_key <- function(layer, values) {
+  if (
+    !isTRUE(layer$aesthetic %in% COLOR_AESTHETICS) ||
+      isTRUE(layer$continuous) ||
+      is.null(values)
+  ) {
+    return(NA_character_)
+  }
+  if (identical(layer$transform, "as_date")) {
+    values <- bin_date_values(values, layer$granularity)
+  }
+  if (is.numeric(values) || inherits(values, "Date")) {
+    return(NA_character_)
+  }
+  v <- trimws(as.character(values))
+  v <- sort(unique(v[!is.na(v) & nzchar(v)]))
+  if (length(v)) paste(v, collapse = "\x1f") else NA_character_
+}
+
+.share_keys <- function(layers, values) {
+  vapply(layers, function(l) .share_key(l, values[[l$field]]), character(1))
+}
+
+#' The other layers one layer could share its colours with.
+#'
+#' @param layers List of layer records.
+#' @param id Id of the layer asked about.
+#' @param values Metadata frame.
+#' @return List: `all`, positions of every layer with the same set of values,
+#'   and `shared`, those it is drawn in one scale with now.
+#' @export
+layer_share_peers <- function(layers, id, values) {
+  i <- match(id, vapply(layers, function(l) l$id, character(1)))
+  keys <- .share_keys(layers, values)
+  if (is.na(i) || is.na(keys[[i]])) {
+    return(list(all = integer(0), shared = integer(0)))
+  }
+  all <- setdiff(which(keys == keys[[i]]), i)
+  shared <- Filter(
+    function(p) {
+      isTRUE(layers[[i]]$share) &&
+        isTRUE(layers[[p]]$share) &&
+        identical(layers[[p]]$palette, layers[[i]]$palette)
+    },
+    all
+  )
+  list(all = all, shared = as.integer(shared))
+}
+
+#' Carry one edited layer's sharing choice and palette over to its group.
+#'
+#' A palette picked for a layer that shares is picked for the whole group. A
+#' layer joining a group without a palette picked takes the group's, and one
+#' leaving it without a palette picked is given a free one, since two separate
+#' scales in the same colours is what the palette rule exists to prevent.
+#'
+#' @param before,layers List of layer records before and after the edit.
+#' @param id Id of the edited layer.
+#' @param share The dialog's switch, or NULL when it offered none.
+#' @param values Metadata frame.
+#' @return The layers, updated.
+#' @export
+settle_layer_sharing <- function(before, layers, id, share, values) {
+  i <- match(id, vapply(layers, function(l) l$id, character(1)))
+  if (is.na(i)) {
+    return(layers)
+  }
+  was <- layer_share_peers(before, id, values)$shared
+  picked <- !identical(before[[i]]$palette, layers[[i]]$palette)
+  peers <- layer_share_peers(layers, id, values)$all
+  joining <- isTRUE(share) && !length(was)
+  # Written only where the switch was moved: a layer whose only peer opted out
+  # shows it off without having opted out itself.
+  if (!is.null(share) && isTRUE(share) != (length(was) > 0L)) {
+    layers[[i]]$share <- isTRUE(share)
+  }
+  if (joining) {
+    # Those already in one scale together are the group being joined; where
+    # there is none, every match starts one.
+    for (p in peers) {
+      layers[[p]]$share <- TRUE
+    }
+  }
+  group <- if (isTRUE(layers[[i]]$share)) {
+    Filter(function(p) isTRUE(layers[[p]]$share), peers)
+  }
+  if (length(group)) {
+    from <- if (joining && !picked) group[[1]] else i
+    palette <- layers[[from]]$palette
+    for (p in c(i, group)) {
+      if (!identical(layers[[p]]$palette, palette)) {
+        layers[[p]]$palette <- palette
+        # Chosen for this layer too, so it must outlast the group: left
+        # automatic, it would be re-picked once the edited layer went.
+        layers[[p]]$auto <- FALSE
+      }
+    }
+  } else if (length(was) && !picked && !is.null(layers[[i]]$palette)) {
+    taken <- vapply(layers[-i], function(l) l$palette %||% "", character(1))
+    layers[[i]]$palette <- next_palette(layers[[i]]$family, taken)
+  }
+  layers
+}
+
+#' Name the scale each group of sharing layers is drawn in.
+#'
+#' The renderers draw one legend for the layers that carry the same
+#' `legend_key`. A layer with a scale of its own gets none.
+#'
+#' @param layers List of layer records.
+#' @param values Metadata frame.
+#' @return The layers, `legend_key` set on those that share.
+#' @export
+with_legend_keys <- function(layers, values) {
+  if (length(layers) < 2L || is.null(values)) {
+    return(layers)
+  }
+  keys <- .share_keys(layers, values)
+  share <- !is.na(keys) &
+    vapply(layers, function(l) isTRUE(l$share), logical(1))
+  # The palette is part of the key: layers that match but were coloured apart
+  # cannot be read off one legend.
+  keys <- paste(
+    keys,
+    vapply(layers, function(l) l$palette %||% "", character(1)),
+    sep = "\x1e"
+  )
+  for (i in which(share)) {
+    if (sum(share & keys == keys[[i]]) > 1L) {
+      layers[[i]]$legend_key <- paste0("G", match(keys[[i]], keys))
+    }
+  }
+  layers
 }
 
 #' Set a date layer's granularity, re-deriving everything binning changes.
@@ -726,6 +872,21 @@ rebalance_layers <- function(layers, profiles, medium = "tree", values = NULL,
     # back to the engine is what lets it be re-picked when that channel returns,
     # rather than frozen wherever it was moved to.
     fresh <- .layer(prof, aesthetic, settled, l$id, granularity = l$granularity)
+    fresh$share <- l$share %||% fresh$share
+    if (isTRUE(fresh$share)) {
+      key <- .share_key(fresh, values[[l$field]])
+      same <- Filter(
+        function(s) {
+          isTRUE(s$share) &&
+            !is.na(key) &&
+            identical(.share_key(s, values[[s$field]]), key)
+        },
+        settled
+      )
+      if (length(same)) {
+        fresh$palette <- same[[1]]$palette
+      }
+    }
     out[[i]] <- fresh
     taken <- c(taken, aesthetic)
     settled <- c(settled, list(fresh))

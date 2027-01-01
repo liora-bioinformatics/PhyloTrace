@@ -374,6 +374,29 @@ legend_title <- function(name, hidden, total = NULL) {
   paste0(name %||% "", "\n", total - hidden, " of ", total, " shown")
 }
 
+#' The title of one guide that keys several variables.
+#'
+#' Wrapped between the names, never inside one.
+#'
+#' @param titles Character vector of the variables' titles.
+#' @param width Integer. Characters a line runs to before it wraps.
+#' @return Character.
+#' @export
+shared_title <- function(titles, width = 22L) {
+  held <- gsub(" ", "\u00a0", unique(titles), fixed = TRUE)
+  lines <- strwrap(paste(held, collapse = ", "), width)
+  gsub("\u00a0", " ", paste(lines, collapse = "\n"), fixed = TRUE)
+}
+
+#' Lines guide titles take past the one each guide is budgeted for.
+#'
+#' @param titles Character vector.
+#' @return Integer, summed over the titles.
+#' @export
+extra_title_lines <- function(titles) {
+  sum(pmax(lengths(strsplit(as.character(titles), "\n", fixed = TRUE)) - 1L, 0L))
+}
+
 #' The type size a legend column is set at, and its plan at that size.
 #'
 #' Shrink before trimming. A key is a label like any other: it is dropped only

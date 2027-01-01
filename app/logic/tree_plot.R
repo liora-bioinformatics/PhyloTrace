@@ -19,13 +19,14 @@ box::use(
   ggtreeExtra[geom_fruit],
   ggnewscale[new_scale_color, new_scale_fill],
   ggplotify[as.ggplot],
-  cowplot[ggdraw],
+  cowplot[draw_grob, ggdraw],
   ggplot2[
     aes,
     geom_text,
     geom_tile,
     geom_rect,
     geom_segment,
+    ggplotGrob,
     ggsave,
     guide_colourbar,
     guide_legend,
@@ -52,6 +53,7 @@ box::use(
   RColorBrewer[brewer.pal, brewer.pal.info],
   viridisLite[viridis],
   grDevices[colorRampPalette],
+  grid[grobTree, nullGrob, viewport],
   rlang[`%||%`],
 )
 
@@ -682,7 +684,9 @@ tree_axis_layer <- function(opts, max_x, y0) {
       ),
       inherit.aes = FALSE,
       size = AXIS_LABEL_SIZE * .type_of(opts),
-      vjust = 1,
+      angle = if (tree_turned(opts)) 90 else 0,
+      hjust = if (tree_turned(opts)) 1 else 0.5,
+      vjust = if (tree_turned(opts)) 0.5 else 1,
       color = opts$line_color
     )
   )
@@ -1758,21 +1762,89 @@ TEXT_SCALE_DEFAULT <- viz_fit$TEXT_SCALE_DEFAULT
 #' shape. So this is not "an inward tree has no legend" — it is the same rule
 #' the builder draws by, said once where the canvas is measured.
 #'
+#' Layers that share one colour scale count once, as the one guide they draw.
+#'
 #' @param opts List. Resolved tree options.
 #' @return List with `layers` and `heatmaps`, each possibly empty.
 #' @export
 tree_guide_inputs <- function(opts) {
   list(
-    layers = Filter(
+    layers = .merge_shared_guides(Filter(
       function(l) tree_aesthetic_drawn(opts, l$aesthetic %||% NA_character_),
       opts$layers %||% list()
-    ),
+    )),
     heatmaps = if (tree_annotations_drawn(opts)) {
       opts$heatmaps %||% list()
     } else {
       list()
     }
   )
+}
+
+# One record per guide: the layers carrying the same `legend_key` become the
+# first of them, titled with all their names and listing their columns in
+# `guide_fields`.
+.merge_shared_guides <- function(layers) {
+  keys <- vapply(layers, function(l) l$legend_key %||% NA_character_, character(1))
+  for (k in unique(keys[!is.na(keys) & duplicated(keys)])) {
+    group <- layers[which(keys == k)]
+    i <- which(keys == k)[[1]]
+    layers[[i]]$guide_fields <- vapply(group, function(l) l$field, character(1))
+    layers[[i]]$title <- viz_legend$shared_title(
+      vapply(group, function(l) l$title %||% l$field, character(1)),
+      LEGEND_LABEL_WRAP
+    )
+  }
+  layers[is.na(keys) | !duplicated(keys)]
+}
+
+# The values one guide keys: its column, or those of every layer it stands for.
+# Pooled because one of them may have gaps the others do not, and "Not recorded"
+# then needs its key.
+.guide_values <- function(guide, md) {
+  fields <- intersect(guide$guide_fields, names(md))
+  if (length(fields) < 2L) {
+    return(md[[guide$field %||% ""]])
+  }
+  vals <- lapply(fields, function(f) mapped_values(md[[f]]))
+  lv <- unique(unlist(lapply(vals, levels)))
+  factor(
+    unlist(lapply(vals, as.character)),
+    levels = c(setdiff(lv, MISSING_LABEL), intersect(lv, MISSING_LABEL))
+  )
+}
+
+# The colour scale one mapping layer is drawn in. Layers sharing a scale are
+# all coloured from the same pooled levels, and only one draws the guide: the
+# first that holds every level, since ggplot2 leaves out the key of a level the
+# layer drawing the guide does not have.
+.layer_scale <- function(layer, md, aesthetic, opts, plan, max_rows) {
+  guide <- Find(
+    function(g) layer$field %in% g$guide_fields,
+    tree_guide_inputs(opts)$layers
+  ) %||%
+    layer
+  id <- legend_guide_id("layer", guide)
+  values <- .guide_values(guide, md)
+  drawn_by <- Find(
+    function(f) all(levels(values) %in% levels(mapped_values(md[[f]]))),
+    guide$guide_fields
+  ) %||%
+    guide$field
+  out <- tree_scale(
+    values,
+    layer$palette,
+    aesthetic,
+    name = guide$title,
+    max_rows = max_rows,
+    max_keys = .plan_keys(plan, id),
+    order = .plan_order(plan, id),
+    ncol = .plan_ncol(plan, id)
+  )
+  if (!identical(layer$field, drawn_by)) {
+    out$guide <- "none"
+  }
+  out
 }
 
 #' Legend type size, at the reader's text scale and inside the plot's height.
@@ -1880,6 +1952,75 @@ tree_legend_height_in <- function(opts, height_in = NULL, md = NULL) {
 # than the drawing inside it.
 COORD_POLAR_FRAC <- 0.8
 
+#' Whether a linear tree is drawn turned by 90 degrees: root at the top, tips
+#' along the bottom, annotations as rows under them.
+#'
+#' Only the finished drawing is turned (`.turn_tree()`). Everything before that
+#' is solved for the tree lying on its side, so "width" goes on meaning the
+#' depth of the tree and its annotations, and "height" the run of its tips.
+#' A disc has no side to lie on, so a radial layout ignores the setting.
+#'
+#' @param opts List. Resolved tree options.
+#' @return TRUE or FALSE.
+#' @export
+tree_turned <- function(opts) {
+  isTRUE(opts$turned) && !.is_circular(opts)
+}
+
+#' Height of a turned tree's page, in inches.
+#'
+#' The depth of the panel, or the guide box beside it where that stands taller,
+#' under the ceiling the width of an unturned page has.
+#'
+#' @param opts List. Resolved tree options.
+#' @param md Data frame or NULL. Tip metadata.
+#' @param panel_in Numeric. The panel's depth, from `tree_panel_width_in()`.
+#' @return Numeric inches.
+#' @export
+tree_turned_height_in <- function(opts, md, panel_in) {
+  cap <- (opts$width_in %||% 5.5) * TREE_CANVAS_MAX_FACTOR
+  depth <- min(panel_in, cap)
+  max(depth, min(tree_legend_height_in(opts, depth, md), cap))
+}
+
+# The finished plot turned a quarter clockwise, its guide box left upright
+# beside it. `depth_in` and `run_in` are the panel's width and height as built.
+.turn_tree <- function(p, depth_in, run_in) {
+  g <- ggplotGrob(p)
+  # A device cannot clip to a turned panel, and warns when asked to. Nothing is
+  # lost: the x limits already drop whatever lies outside the panel.
+  g$layout$clip <- "off"
+  for (i in grep("^panel", g$layout$name)) {
+    if (!is.null(g$grobs[[i]]$vp)) {
+      g$grobs[[i]]$vp$clip <- FALSE
+    }
+  }
+  box <- nullGrob()
+  i <- grep("guide-box-right", g$layout$name, fixed = TRUE)
+  if (length(i)) {
+    box <- g$grobs[[i]]
+    g$grobs[[i]] <- nullGrob()
+    # The box's column and the spacing before it go with it.
+    at <- g$layout$l[[i]]
+    g$widths[c(at - 1L, at)] <- unit(0, "pt")
+  }
+  inches <- function(x) unit(x, "in")
+  grobTree(
+    grobTree(g, vp = viewport(
+      x = inches(run_in / 2),
+      y = unit(1, "npc") - inches(depth_in / 2),
+      width = inches(depth_in),
+      height = inches(run_in),
+      angle = -90
+    )),
+    grobTree(box, vp = viewport(
+      x = inches(run_in),
+      width = unit(1, "npc") - inches(run_in),
+      just = "left"
+    ))
+  )
+}
+
 # Whether this plot draws a guide box beside the tree at all.
 #
 # The margin and the image width are solved from it in two places — the builder
@@ -1931,6 +2072,11 @@ tree_canvas_height_in <- function(opts, md = NULL) {
     extra <- 0
   }
   want <- base * aspect + extra
+  # Turned, the guide box stands against the tree's depth, not its tips
+  # (`tree_turned_height_in()`).
+  if (tree_turned(opts)) {
+    return(want)
+  }
   max(want, min(tree_legend_height_in(opts, want, md), base * TREE_CANVAS_MAX_FACTOR))
 }
 
@@ -2458,9 +2604,21 @@ tree_column_gain <- function(opts, md = NULL) {
     opts$column_gain <- gain_at(t)
     tree_panel_width_in(opts, md, base) + legend_in
   }
+  # Turned, that width is the page's height, and the guide box is not in it.
+  turned <- tree_turned(opts)
+  if (turned) {
+    legend_in <- 0
+  }
   limit <- min(
     base * TREE_CANVAS_MAX_FACTOR,
-    max(width_at(1), height_in / viz_fit$STAGE_ASPECT)
+    max(
+      width_at(1),
+      if (turned) {
+        height_in * viz_fit$STAGE_ASPECT
+      } else {
+        height_in / viz_fit$STAGE_ASPECT
+      }
+    )
   )
   gain_at(viz_fit$largest_fitting(k, function(t) width_at(t) <= limit, floor = 1))
 }
@@ -2939,7 +3097,7 @@ LEGEND_FOLD_MAX <- 3L
       !is.na(field) &&
       field %in% names(md)
   ) {
-    v <- mapped_values(md[[field]])
+    v <- mapped_values(.guide_values(layer, md))
     if (is.factor(v)) {
       return(max(length(levels(v)), 1L))
     }
@@ -3008,16 +3166,30 @@ tree_legend_plan <- function(
     }
   }
   names(demand) <- ids
-  room <- tree_legend_room(legend_size, height_in, scale)
+  # A shared guide's title runs to several lines. They are taken off the room
+  # the keys are planned in, and counted in the finished plan's rows.
+  extra <- viz_legend$extra_title_lines(
+    vapply(
+      Filter(function(l) length(l$guide_fields), ls),
+      function(l) l$title,
+      character(1)
+    )
+  )
+  with_titles <- function(p) {
+    p$rows <- p$rows + extra
+    p$room <- p$room + extra
+    p
+  }
+  room <- tree_legend_room(legend_size, height_in, scale) - extra
   plan <- viz_legend$legend_plan(demand, room)
   if (
     !isTRUE(is.finite(fold_in) && fold_in > 0) ||
       (all(plan$keys >= plan$cap) && plan$rows <= plan$room)
   ) {
-    return(plan)
+    return(with_titles(plan))
   }
   col_in <- .guide_col_in(ls, drawn, md, legend_size, scale, plan$cap)
-  .fold_plan(plan, col_in, fold_in, scale) %||% plan
+  with_titles(.fold_plan(plan, col_in, fold_in, scale) %||% plan)
 }
 
 # The plan that lists every guide whole by folding its keys, or NULL where no
@@ -3299,6 +3471,12 @@ tree_legend_width_in <- function(
     k <- (keys %||% integer(0))[id]
     if (length(k) != 1L || is.na(k)) n else as.integer(k)
   }
+  # Inches a guide's title runs to. Measured as it is set: a title is not
+  # wrapped like a key is, and is a shade larger.
+  title_in <- function(title) {
+    lines <- unlist(strsplit(title %||% "", "\n", fixed = TRUE))
+    max(nchar(lines), 0L) * TIP_CHAR_EM * size * LEGEND_TITLE_RATIO / 72
+  }
   # One key column set with the longest of `labels`.
   col_in <- function(labels) {
     chars <- suppressWarnings(max(
@@ -3313,9 +3491,12 @@ tree_legend_width_in <- function(
   out <- numeric(0)
   for (l in layers %||% list()) {
     id <- legend_guide_id("layer", l)
-    vals <- if (is.null(md)) character(0) else md[[l$field %||% ""]]
+    vals <- if (is.null(md)) character(0) else .guide_values(l, md)
     labs <- unique(as.character(vals))
-    out[[id]] <- col_in(c(head(labs, n_keys(id, length(labs))), l$title %||% ""))
+    out[[id]] <- max(
+      col_in(head(labs, n_keys(id, length(labs)))),
+      title_in(l$title)
+    )
   }
   for (i in seq_along(heatmaps)) {
     h <- heatmaps[[i]]
@@ -3359,6 +3540,11 @@ tree_legend_fold_in <- function(opts, md = NULL) {
   base <- suppressWarnings(as.numeric(opts$width_in %||% 5.5))
   if (length(base) != 1L || !isTRUE(is.finite(base) && base > 0)) {
     base <- 5.5
+  }
+  # A turned tree's guide box stands past its last tip, where the annotations
+  # take no room from it.
+  if (tree_turned(opts)) {
+    return(LEGEND_MAX_FRAC * base)
   }
   opts$column_gain <- NULL
   opts$panel_squeeze <- NULL
@@ -3568,7 +3754,8 @@ tree_panel_squeeze <- function(opts, panel_in, legend_in = 0) {
   if (length(leg) != 1L || !is.finite(leg) || leg < 0) {
     leg <- 0
   }
-  room <- base * TREE_CANVAS_MAX_FACTOR - leg
+  # Turned, the guide box is beside the tips and costs the panel nothing.
+  room <- base * TREE_CANVAS_MAX_FACTOR - if (tree_turned(opts)) 0 else leg
   # A disc costs less width than its panel: the image is sized to the drawing
   # rather than to the square it is drawn in, so an inch of panel buys
   # `COORD_POLAR_FRAC` of an inch of image, plus the half-ring the guides need
@@ -4177,8 +4364,13 @@ AXIS_FRAC_MAX <- 0.2
   if (!isTRUE(opts$axis_show) && !isTRUE(opts$treescale_show)) {
     return(0)
   }
-  AXIS_LABEL_SIZE * .type_of(opts)
+  # Turned, the numbers are set upright and reach out by their length instead.
+  lines <- if (tree_turned(opts)) AXIS_TURNED_CHARS * TIP_CHAR_EM else 1
+  AXIS_LABEL_SIZE * .type_of(opts) * lines
 }
+
+# Characters the axis numbers of a turned tree are given room for.
+AXIS_TURNED_CHARS <- 5
 
 # That depth as the bottom expansion the y scale needs, alongside whatever the
 # class band is already asking for. Pitch-corrected the same way the header and
@@ -4851,7 +5043,8 @@ tree_header_drawn <- function(size, scale = 1) {
 }
 
 # Which drug classes a clustered panel's guide lists — nothing for a panel that
-# is not clustered, or whose columns carry no class. The legend solves are
+# is not clustered, whose columns carry no class, or whose columns are all of
+# one class: a strip in a single colour tells no column from another. The legend solves are
 # sized from this, so it is the one place that decides whether the strip earns
 # a guide.
 .class_guide_levels <- function(panel) {
@@ -4861,9 +5054,10 @@ tree_header_drawn <- function(size, scale = 1) {
   if (!isTRUE(panel$cluster) || isFALSE(panel$show_class_strip)) {
     return(character(0))
   }
-  cls <- panel$classes %||% character(0)
-  cls <- cls[!is.na(cls) & nzchar(trimws(cls))]
-  sort(unique(as.character(cls)))
+  cls <- as.character(panel$classes %||% character(0))
+  classed <- !is.na(cls) & nzchar(trimws(cls))
+  out <- sort(unique(cls[classed]))
+  if (length(out) == 1L && all(classed)) character(0) else out
 }
 
 # Where a clustered panel's annotations sit under the matrix, and how deep the
@@ -6149,16 +6343,24 @@ tree_cladelab_layers <- function(opts, tree_data, at) {
     # outward from the rim.
     ang <- if (circular) mean(range(tips$angle)) else 0
     flip <- circular && ang > 90 && ang < 270
+    text <- .clade_caption_text(opts, cl$label)
+    # On a turned tree a caption is set upright under its bar where the bar is
+    # long enough to keep it off its neighbours.
+    upright <- tree_turned(opts) && isTRUE(
+      nchar(text) * TIP_CHAR_EM * .clade_label_size(opts) <=
+        diff(range(ys)) * (opts$row_mm %||% 0)
+    )
     data.frame(
-      label = .clade_caption_text(opts, cl$label),
+      label = text,
       color = cl$color,
       x = at$x,
       text_x = at$text_x,
       lo = min(ys) - CLADE_BAR_EXTEND,
       hi = max(ys) + CLADE_BAR_EXTEND,
       mid = mean(range(ys)),
-      angle = if (flip) ang - 180 else ang,
-      hjust = if (flip) 1 else 0,
+      angle = if (upright) 90 else if (flip) ang - 180 else ang,
+      hjust = if (upright) 0.5 else if (flip) 1 else 0,
+      vjust = if (upright) 1 else 0.5,
       stringsAsFactors = FALSE
     )
   })
@@ -6183,11 +6385,11 @@ tree_cladelab_layers <- function(opts, tree_data, at) {
         y = mid,
         label = label,
         angle = angle,
-        hjust = hjust
+        hjust = hjust,
+        vjust = vjust
       ),
       colour = opts$line_color,
       size = .clade_label_size(opts),
-      vjust = 0.5,
       inherit.aes = FALSE,
       show.legend = FALSE
     )
@@ -6287,9 +6489,9 @@ tree_tile_layers <- function(
   frac <- .tile_span(opts) * squeeze
   gap <- TILE_GAP * squeeze
 
-  # `pwidth` is documented as a fraction of the tree width, but for a
-  # single-column tile strip geom_fruit says so itself — "the `pwidth` will be
-  # as `width`" — and uses it as the tile's width in *data units*. On a cgMLST
+  # `pwidth` is documented as a fraction of the tree width, but a single-column
+  # tile strip is drawn at it in *data units*. It is passed as `width` too:
+  # without one geom_fruit falls back to `pwidth` and warns on every strip. On a cgMLST
   # tree whose span runs into the hundreds, a pwidth of 0.45 is a hairline,
   # which is exactly how the strip came out. Scaling by the span is what makes
   # the requested fraction the fraction actually drawn.
@@ -6309,22 +6511,14 @@ tree_tile_layers <- function(
           mapping = aes(fill = .data[[tile$field]]),
           alpha = 1,
           pwidth = pwidth,
+          width = pwidth,
           offset = if (i == 1L) {
             label_frac + ANNOTATION_LEAD + gap + frac / 2
           } else {
             gap + frac
           }
         ),
-        tree_scale(
-          md[[tile$field]],
-          tile$palette,
-          "fill",
-          name = tile$title,
-          max_rows = legend_max_rows,
-          max_keys = .plan_keys(legend_plan, legend_guide_id("layer", tile)),
-          order = .plan_order(legend_plan, legend_guide_id("layer", tile)),
-          ncol = .plan_ncol(legend_plan, legend_guide_id("layer", tile))
-        )
+        .layer_scale(tile, md, "fill", opts, legend_plan, legend_max_rows)
       )
     )
   }
@@ -6427,10 +6621,13 @@ tree_tile_layers <- function(
   "linewidth",
   "label\\.size",
   "Removed \\d+ rows containing missing values",
-  "one unique value with `geom = geom_tile`",
   .scale_present_chatter,
   sep = "|"
 )
+
+# A condition's message on one line: cli wraps its messages to the console's
+# width, and a pattern must not miss one for where the line happened to break.
+.one_line <- function(cond) gsub("\\s+", " ", conditionMessage(cond))
 
 #' Build Tree Graphic (Warning Muffled Wrapper)
 #'
@@ -6443,12 +6640,12 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   withCallingHandlers(
     .build_tree_ggtree(tree, metadata, opts),
     warning = function(w) {
-      if (grepl(.muffled_tree_warnings, conditionMessage(w))) {
+      if (grepl(.muffled_tree_warnings, .one_line(w))) {
         invokeRestart("muffleWarning")
       }
     },
     message = function(m) {
-      if (grepl(.muffled_tree_messages, conditionMessage(m))) {
+      if (grepl(.muffled_tree_messages, .one_line(m))) {
         invokeRestart("muffleMessage")
       }
     }
@@ -6601,7 +6798,11 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   # guide box is, and how wide the guide box is depends on how tall it may run.
   # One pass settles it — the height only decides how many columns the keys
   # wrap into, and a column either fits or it does not.
-  image_height_in <- tree_image_height_in(opts, plot_height_in)
+  image_height_in <- if (tree_turned(opts)) {
+    tree_turned_height_in(opts, md, panel_in)
+  } else {
+    tree_image_height_in(opts, plot_height_in)
+  }
   # How tall any one guide may run before its keys wrap into another column.
   #
   # `tree_guide_inputs()` rather than `opts` throughout, so the box is budgeted
@@ -6639,7 +6840,10 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     )
   )
   # The disc as it will really be drawn, now that the squeeze is known.
-  image_height_in <- tree_image_height_in(opts, plot_height_in)
+  circular <- .is_circular(opts)
+  if (circular) {
+    image_height_in <- tree_image_height_in(opts, plot_height_in)
+  }
   # One solve for the whole guide box: what each guide may list, and where it
   # stacks. Read back by id as each scale is built, so a guide's key budget and
   # its place in the box are decided together rather than each scale guessing.
@@ -6653,7 +6857,6 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     fold_in
   )
 
-  circular <- opts$layout %in% .circular_layouts
   label_reserve <- 0
   # ggtree's own name for the inward-facing radial layout is "inward_circular".
   # This used to translate it to plain "circular", which silently drew the
@@ -6908,16 +7111,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     list(tree_tiplab_layer(opts, md, lab_l, tiplab_offset)),
     if (!is.null(lab_l)) {
       list(
-        tree_scale(
-          md[[lab_l$field]],
-          lab_l$palette,
-          "color",
-          name = lab_l$title,
-          max_rows = legend_max_rows,
-          max_keys = .plan_keys(legend_plan, legend_guide_id("layer", lab_l)),
-          order = .plan_order(legend_plan, legend_guide_id("layer", lab_l)),
-          ncol = .plan_ncol(legend_plan, legend_guide_id("layer", lab_l))
-        ),
+        .layer_scale(lab_l, md, "color", opts, legend_plan, legend_max_rows),
         new_scale_color()
       )
     },
@@ -6926,16 +7120,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     list(tree_tippoint_layer(opts, pt_l, shp_l)),
     if (!is.null(pt_l)) {
       list(
-        tree_scale(
-          md[[pt_l$field]],
-          pt_l$palette,
-          "color",
-          name = pt_l$title,
-          max_rows = legend_max_rows,
-          max_keys = .plan_keys(legend_plan, legend_guide_id("layer", pt_l)),
-          order = .plan_order(legend_plan, legend_guide_id("layer", pt_l)),
-          ncol = .plan_ncol(legend_plan, legend_guide_id("layer", pt_l))
-        ),
+        .layer_scale(pt_l, md, "color", opts, legend_plan, legend_max_rows),
         new_scale_color()
       )
     },
@@ -7562,8 +7747,13 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     )
   }
 
-  out <- as.ggplot(p, scale = opts$zoom, hjust = opts$h, vjust = opts$v)
-  ggdraw(out) +
+  out <- if (tree_turned(opts)) {
+    ggdraw() +
+      draw_grob(.turn_tree(p, panel_in * opts$panel_squeeze, plot_height_in))
+  } else {
+    ggdraw(as.ggplot(p, scale = opts$zoom, hjust = opts$h, vjust = opts$v))
+  }
+  out +
     theme(plot.background = element_rect(fill = opts$bg, color = opts$bg))
 }
 

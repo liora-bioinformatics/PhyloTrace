@@ -63,12 +63,15 @@ box::use(
       eligible_aesthetics,
       granularity_profile,
       is_date_profile,
+      layer_share_peers,
       mapping_capacity,
       MAX_LAYERS,
       normalize_layer_records,
       rebalance_layers,
       set_layer_granularity,
-      TIP_MAPPING_MAX
+      settle_layer_sharing,
+      TIP_MAPPING_MAX,
+      with_legend_keys
     ],
   app / logic / functions[render_info],
   app / logic / tree_plot,
@@ -110,7 +113,13 @@ box::use(
       text_size_slider,
       zoom_viewport,
     ],
-  app / logic / viz_layers[layer_cards, layer_defaults, normalize_layers],
+  app / logic / viz_layers[
+    layer_cards,
+    layer_defaults,
+    normalize_layers,
+    reorder_layers,
+    share_switch
+  ],
 )
 
 # --- Variable mapping layers -------------------------------------------------
@@ -626,6 +635,7 @@ TREE_CONTROLS <- control_families(
     "nj_show_branch_label",
     "nj_nodelabel_show",
     "nj_rootedge_show",
+    "nj_turned",
     # The heatmap block's shared controls. Real sidebar inputs since the style
     # modal was split up, so they reset and restore like any other control
     # rather than riding along inside the panel records.
@@ -700,6 +710,7 @@ TREE_CONTROL_DEFAULTS <- c(
     nj_show_branch_label = FALSE,
     nj_nodelabel_show = FALSE,
     nj_rootedge_show = FALSE,
+    nj_turned = FALSE,
     nj_heatmap_gene_names = HEATMAP_STYLE_DEFAULTS$show_gene_names,
     nj_heatmap_class_names = HEATMAP_STYLE_DEFAULTS$show_class_names,
     nj_heatmap_element = HEATMAP_STYLE_DEFAULTS$show_element_type,
@@ -922,6 +933,11 @@ tree_controls <- function(ns, options_ui = NULL) {
               showDropboxAsPopup = TRUE,
               popupDropboxBreakpoint = "10000px",
               width = "100%"
+            ),
+            # Linear layouts only: a disc turned by 90 degrees is the same disc.
+            shiny$div(
+              id = ns("nj_turned_wrap"),
+              input_switch(ns("nj_turned"), "Turn tree by 90\u00b0", FALSE)
             ),
             # How far a radial tree opens between its last tip and its first.
             # Generate solves it from what the ring headers need
@@ -1691,15 +1707,17 @@ server <- function(
       )
     })
 
-    # ...and the aspect ratio to the linear ones. A radial panel is square
+    # ...and the aspect ratio and the turn to the linear ones. A radial panel is square
     # whatever the slider says (`tree_image_height_in()`), so the control was
     # offering a change it could not make.
     shiny$observe({
-      shinyjs::toggleClass(
-        id = "nj_aspect_wrap",
-        class = "d-none",
-        condition = fitted$nj_layout %in% c("circular", "inward")
-      )
+      for (id in c("nj_aspect_wrap", "nj_turned_wrap")) {
+        shinyjs::toggleClass(
+          id = id,
+          class = "d-none",
+          condition = fitted$nj_layout %in% c("circular", "inward")
+        )
+      }
     })
 
     # Each branch mode's note, in the "Branch lengths" tooltip, and the
@@ -2000,7 +2018,7 @@ server <- function(
         # their "only read this while its switch is on" guarding: a layer exists
         # only because the user added it, so there is no picker sitting on a
         # stale value for the plot to mistake for a change.
-        layers = nj_layers(),
+        layers = with_legend_keys(nj_layers(), viz_metadata()),
         # Branch labels. Allelic distance is the only thing they ever carry, so
         # there is no source to resolve — the picker that used to choose one was
         # removed along with the rest of this section's controls. Which branches
@@ -2040,6 +2058,8 @@ server <- function(
         },
         # Elements toggles.
         rootedge_show = input$nj_rootedge_show,
+        # Root at the top rather than on the left (linear layouts only).
+        turned = isTRUE(input$nj_turned),
         # Panel width, for the tip-label reserve (see .tiplab_frac).
         width_in = plot_width_in(),
         # Dimensions / legend.
@@ -2133,6 +2153,14 @@ server <- function(
         tree_plot$tree_canvas_height_in(opts, md)
       }
 
+      # Turned, the tips run along the page's width and the guide box stands
+      # against the tree's depth.
+      turned <- tree_plot$tree_turned(opts)
+      run_in <- height_in
+      if (turned) {
+        height_in <- tree_plot$tree_turned_height_in(opts, md, panel_in)
+      }
+
       # At the size the guides will really be set at, not the size the constant
       # declares: the reader's text scale moves them, and a box budgeted at one
       # size and drawn at another takes the difference out of the tip labels.
@@ -2169,10 +2197,16 @@ server <- function(
       }
       # The tree's own width is the panel for a linear layout and the disc for
       # a radial one, which is the height the image was just sized to.
-      canvas_in <- min(
-        tree_plot$tree_image_width_in(opts, panel_in, legend_in),
-        TREE_PANEL_IN * CANVAS_MAX_FACTOR
-      )
+      # A turned tree's is its run of tips, which the reader's aspect ratio sets
+      # and no ceiling holds, as for the height of an unturned one.
+      canvas_in <- if (turned) {
+        run_in + legend_in
+      } else {
+        min(
+          tree_plot$tree_image_width_in(opts, panel_in, legend_in),
+          TREE_PANEL_IN * CANVAS_MAX_FACTOR
+        )
+      }
 
       list(
         panel_in = TREE_PANEL_IN,
@@ -2441,6 +2475,12 @@ server <- function(
       )
     })
 
+    # Dragged into a new order. Only the order moves: rebalancing here would
+    # hand the automatic layers new channels and colours for it.
+    shiny$observeEvent(input$nj_layer_order, {
+      nj_layers(reorder_layers(nj_layers(), input$nj_layer_order))
+    })
+
     output$nj_layers_ui <- shiny$renderUI({
       layer_cards(
         ns,
@@ -2448,7 +2488,8 @@ server <- function(
         "tree",
         "nj_layer_edit",
         "nj_layer_delete",
-        legend_max = tree_plot$LEGEND_FULL_MAX
+        legend_max = tree_plot$LEGEND_FULL_MAX,
+        order_id = "nj_layer_order"
       )
     })
 
@@ -2570,6 +2611,7 @@ server <- function(
             selected = l$palette
           )
         },
+        share_switch(ns, "nj_layer_share", layers, l$id, viz_metadata()),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
           shiny$actionButton(ns("nj_layer_apply"), "Apply")
@@ -2599,6 +2641,17 @@ server <- function(
         l$auto <- FALSE
         l
       })
+      layers <- settle_layer_sharing(
+        nj_layers(),
+        layers,
+        id,
+        # Read only where this dialog offered it: the input outlives the dialog
+        # that last drew it.
+        if (length(layer_share_peers(nj_layers(), id, viz_metadata())$all)) {
+          input$nj_layer_share
+        },
+        viz_metadata()
+      )
       # A pinned layer may now hold an aesthetic an automatic one had, so the
       # automatic ones move out of its way.
       nj_layers(
@@ -3592,6 +3645,7 @@ server <- function(
         # pick today — restoring an Analysis must reproduce it, not improve it.
         layer$aesthetic <- aesthetic
         layer$palette <- if (aesthetic %in% COLOR_AESTHETICS) palette else NULL
+        layer$share <- FALSE
         layer$auto <- FALSE
         out[[length(out) + 1L]] <<- layer
       }

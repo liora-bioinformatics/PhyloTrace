@@ -148,3 +148,13 @@ test_that("an engine with a tall column may let a long guide run down it", {
   expect_identical(unname(narrow$ncol[["class:Resistance"]]), 2L)
   expect_identical(unname(tall$ncol[["class:Resistance"]]), 1L)
 })
+
+test_that("a shared title names each variable once and breaks between names", {
+  expect_identical(viz_legend$shared_title(c("A", "B", "A")), "A, B")
+  expect_identical(
+    viz_legend$shared_title(c("Ast Cefepime", "Ast Imipenem")),
+    "Ast Cefepime,\nAst Imipenem"
+  )
+  expect_identical(viz_legend$extra_title_lines(c("A", "B\nC\nD")), 2L)
+  expect_identical(viz_legend$extra_title_lines(character(0)), 0L)
+})

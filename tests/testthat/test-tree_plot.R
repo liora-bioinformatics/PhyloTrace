@@ -2823,8 +2823,8 @@ test_that("a heatmap's two guides stack together, after the mapped variables", {
   panels <- list(
     list(id = "H1", level = "gene", cols = c("g1", "g2"), cluster = TRUE,
          element = "AMR", classes = c("Beta-lactam", "Quinolone")),
-    list(id = "H2", level = "gene", cols = "g3", cluster = TRUE,
-         element = "STRESS", classes = "Metal")
+    list(id = "H2", level = "gene", cols = c("g3", "g4"), cluster = TRUE,
+         element = "STRESS", classes = c("Metal", "Biocide"))
   )
   plan <- tree_plot$tree_legend_plan(layers, panels, 10, 12)
   expect_identical(plan$ids, c(
@@ -4815,4 +4815,134 @@ test_that("a fitted page buys its larger header band, a hand-set one caps it", {
     tree_plot$tree_fitted_aspect(1, fx$opts, 40),
     tree_plot$tree_fitted_aspect(1, modifyList(fx$opts, list(text_scale = 1)), 40)
   )
+})
+
+test_that("a clustered panel of one drug class draws no class strip", {
+  levels_of <- function(classes, ...) {
+    impl$.class_guide_levels(list(cluster = TRUE, classes = classes, ...))
+  }
+  # One class tells no column from another, so neither strip nor legend (PB-149).
+  expect_identical(levels_of(rep("Beta-lactam", 5)), character(0))
+  expect_identical(levels_of(c("B", "A", "B")), c("A", "B"))
+  # A column without a class is a difference the strip does show.
+  expect_identical(levels_of(c("Beta-lactam", NA)), "Beta-lactam")
+})
+
+test_that("tile strips raise no warning, however narrow the console", {
+  # cli wraps its warnings to the console width, and the line break got the
+  # geom_tile width warning past the muffler on every redraw.
+  f <- .annot_fixture()
+  opts <- .annot_opts()
+  opts$layers <- list(.tile_layer("L1", "ward", "Set1"))
+  for (width in c(40, 60, 200)) {
+    withr::with_options(
+      list(cli.width = width, width = width),
+      expect_no_warning(tree_plot$build_tree_ggtree(f$tree, f$meta, opts))
+    )
+  }
+})
+
+test_that("strips with one legend key share their colours and one guide", {
+  f <- .annot_fixture(18)
+  f$meta$a <- rep(c("R", "S", "I"), length.out = 18)
+  f$meta$b <- rep(c("S", "I", "R", "R", ""), length.out = 18)
+  opts <- .annot_opts()
+  opts$layers <- lapply(c("a", "b"), function(x) {
+    c(.tile_layer(x, x, "Set1"), legend_key = "G1")
+  })
+  guides <- tree_plot$tree_guide_inputs(opts)$layers
+  expect_length(guides, 1L)
+  expect_identical(guides[[1]]$title, "a, b")
+  # The gaps are in the second strip only, and still get their key.
+  expect_identical(
+    levels(impl$.guide_values(guides[[1]], f$meta)),
+    c("I", "R", "S", impl$MISSING_LABEL)
+  )
+
+  p <- .built_tree(f$tree, f$meta, opts)
+  b <- suppressWarnings(suppressMessages(ggplot2::ggplot_build(p)))
+  tiles <- which(vapply(
+    p$layers, function(l) grepl("Tile", class(l$geom)[1]), logical(1)
+  ))
+  colour_of <- function(i, field, value) {
+    d <- b$data[[tiles[[i]]]]
+    fill <- d[[grep("^fill", names(d))[[1]]]]
+    iso <- p$data$label[match(d$y, p$data$y)]
+    unique(fill[f$meta[[field]][match(iso, f$meta$isolate)] == value])
+  }
+  for (v in c("R", "S", "I")) {
+    expect_length(colour_of(1, "a", v), 1L)
+    expect_identical(colour_of(1, "a", v), colour_of(2, "b", v))
+  }
+
+  # The legend as drawn: one guide, with a key for the gaps.
+  # (Found by class: cowplot and ggplot2 name the boxes differently.)
+  texts <- function(g) {
+    c(
+      if (inherits(g, "text")) as.character(g$label),
+      unlist(lapply(c(unclass(g)$children, unclass(g)$grobs), texts))
+    )
+  }
+  gt <- suppressWarnings(suppressMessages(ggplot2::ggplotGrob(p)))
+  said <- texts(gt$grobs[[grep("guide-box-right", gt$layout$name)[[1]]]])
+  expect_identical(sum(said == "R"), 1L)
+  expect_identical(sum(said == impl$MISSING_LABEL), 1L)
+  expect_true("a, b" %in% said)
+
+  # Without the key they stay two guides.
+  opts$layers <- lapply(opts$layers, function(l) { l$legend_key <- NULL; l })
+  expect_length(tree_plot$tree_guide_inputs(opts)$layers, 2L)
+})
+
+.turned_opts <- function(f, ...) {
+  opts <- .annot_opts()
+  opts$aspect <- 2
+  opts$turned <- TRUE
+  opts$layers <- list(.tile_layer("L1", "ward", "Set1"))
+  opts$axis_show <- TRUE
+  utils::modifyList(opts, list(...))
+}
+
+test_that("a turned tree is drawn on a page as wide as its run of tips", {
+  f <- .annot_fixture()
+  opts <- .turned_opts(f)
+  panel <- tree_plot$tree_panel_width_in(opts, f$meta, 5.5)
+  # The tips still get the run the aspect ratio asks for; the page is as tall
+  # as the tree and its annotations are deep.
+  expect_equal(tree_plot$tree_canvas_height_in(opts, f$meta), 11)
+  expect_equal(tree_plot$tree_turned_height_in(opts, f$meta, panel), panel)
+
+  # A disc is the same disc turned.
+  opts$layout <- "circular"
+  expect_false(tree_plot$tree_turned(opts))
+})
+
+test_that("a turned tree keeps its guide box upright and draws in silence", {
+  f <- .annot_fixture()
+  opts <- .turned_opts(f)
+  grDevices::pdf(NULL, width = 13, height = 8)
+  on.exit(grDevices::dev.off())
+  expect_no_warning(print(tree_plot$build_tree_ggtree(f$tree, f$meta, opts)))
+
+  # Built lying on its side, which is what is handed to the turn.
+  opts$turned <- FALSE
+  turned <- impl$.turn_tree(.built_tree(f$tree, f$meta, opts), 7, 11)
+  angles <- vapply(turned$children, function(g) g$vp$angle, numeric(1))
+  expect_equal(unname(angles), c(-90, 0))
+  has_ward <- function(g) {
+    (inherits(g, "text") && any(g$label == "ward")) ||
+      any(vapply(c(unclass(g)$children, unclass(g)$grobs), has_ward, logical(1)))
+  }
+  # The legend's title is in the upright half.
+  expect_true(has_ward(turned$children[[2]]))
+})
+
+test_that("a long legend title is given the width it is set at", {
+  layer <- .tile_layer("L1", "ward", "Set1")
+  md <- .annot_fixture()$meta
+  width <- function(title) {
+    layer$title <- title
+    tree_plot$tree_legend_width_in(list(layer), md, 9, 5.5)
+  }
+  expect_gt(width("Ast Piperacillin Tazobactam,"), width("Ast Piperacillin"))
 })

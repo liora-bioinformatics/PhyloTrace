@@ -76,6 +76,7 @@ set_tree_inputs <- function(session) {
     nj_nodelabel_show = FALSE,
     nj_heatmap_show = FALSE,
     nj_rootedge_show = FALSE,
+    nj_turned = FALSE,
     nj_aspect_ratio = 0.6
   )
 }
@@ -2110,6 +2111,96 @@ test_that("a reopened tree keeps its saved layout on its redraw", {
       generate(2L)
       settle(session)
       expect_false(isTRUE(all.equal(isolate(fitted$nj_tiplab_size), 9.5)))
+    }
+  )
+})
+
+test_that("the edit dialog shares a palette, leaves the group and rejoins it", {
+  meta <- data.frame(
+    isolate = sprintf("ISO-%02d", 1:80),
+    drug_a = rep(c("R", "S"), 40),
+    drug_b = rep(c("S", "S", "R", "R"), 20),
+    stringsAsFactors = FALSE
+  )
+
+  testServer(
+    visualization_tree$server,
+    args = list(
+      viz_metadata = reactive(meta),
+      field_profiles = reactive(field_profiles(meta)),
+      plot_type = reactiveVal("Tree")
+    ),
+    {
+      pal <- function() vapply(nj_layers(), function(l) l$palette, "")
+      edit <- function(...) {
+        # The button sends an event every time; a mock input only on a change.
+        session$setInputs(nj_layer_edit = NULL)
+        session$setInputs(nj_layer_edit = nj_layers()[[2]]$id)
+        session$setInputs(nj_layer_aesthetic = nj_layers()[[2]]$aesthetic, ...)
+        session$setInputs(nj_layer_apply = stats::runif(1))
+        session$flushReact()
+      }
+      set_tree_inputs(session)
+      session$setInputs(nj_layer_add_confirm = c("drug_a", "drug_b"))
+      session$flushReact()
+      expect_length(unique(pal()), 1L)
+
+      # Dragged into a new order: same layers, same colours.
+      was <- nj_layers()
+      session$setInputs(nj_layer_order = list(was[[2]]$id, was[[1]]$id))
+      session$flushReact()
+      expect_identical(nj_layers(), rev(was))
+      session$setInputs(nj_layer_order = list(was[[1]]$id, was[[2]]$id))
+      session$flushReact()
+
+      edit(nj_layer_palette = "Accent", nj_layer_share = TRUE)
+      expect_identical(unname(pal()), c("Accent", "Accent"))
+
+      edit(nj_layer_palette = "Accent", nj_layer_share = FALSE)
+      expect_identical(pal()[[1]], "Accent")
+      expect_false(pal()[[2]] == "Accent")
+      own <- pal()[[2]]
+
+      edit(nj_layer_palette = own, nj_layer_share = TRUE)
+      expect_identical(unname(pal()), c("Accent", "Accent"))
+      keys <- vapply(tree_opts()$layers, function(l) l$legend_key, "")
+      expect_length(unique(keys), 1L)
+    }
+  )
+})
+
+test_that("turning the tree swaps the page's sides, and only for a linear one", {
+  meta <- data.frame(
+    isolate = sprintf("ISO-%02d", 1:80),
+    drug = rep(c("R", "S"), 40),
+    stringsAsFactors = FALSE
+  )
+  testServer(
+    visualization_tree$server,
+    args = list(
+      viz_metadata = reactive(meta),
+      field_profiles = reactive(field_profiles(meta)),
+      plot_type = reactiveVal("Tree")
+    ),
+    {
+      set_tree_inputs(session)
+      session$setInputs(nj_layout = "rectangular", nj_aspect_ratio = 3)
+      session$flushReact()
+      flat <- plot_canvas()
+      session$setInputs(nj_turned = TRUE)
+      session$flushReact()
+      turned <- plot_canvas()
+      expect_true(tree_opts()$turned)
+      expect_equal(turned$canvas_in, flat$height_in)
+      expect_equal(turned$height_in, flat$canvas_in)
+      expect_true(snapshot()$nj_turned)
+
+      session$setInputs(nj_layout = "circular")
+      session$flushReact()
+      disc <- plot_canvas()
+      session$setInputs(nj_turned = FALSE)
+      session$flushReact()
+      expect_equal(plot_canvas(), disc)
     }
   )
 })

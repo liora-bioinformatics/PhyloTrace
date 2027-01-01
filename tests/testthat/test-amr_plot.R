@@ -2182,3 +2182,37 @@ test_that("folded key columns are spaced for the export device's wider type", {
   expect_gt(impl$.key_gap_in(long, 18), impl$AMR_LEGEND_COL_GAP_MM / 25.4 + 0.1)
   expect_equal(impl$.key_gap_in(character(0), 9), impl$AMR_LEGEND_COL_GAP_MM / 25.4)
 })
+
+test_that("strips sharing a scale are keyed once, in the same colours", {
+  mat <- amr_plot$amr_presence_matrix(hits_fixture(), ISOLATES)
+  a <- c(strip_fixture("Cefepime"), legend_key = "G1")
+  b <- c(strip_fixture("Imipenem"), legend_key = "G1")
+  # A gap in one strip must not shift its colours off the other's.
+  b$values[[1]] <- NA
+  strips <- function(layers) {
+    Filter(
+      function(g) identical(g$kind, "strip"),
+      amr_plot$amr_legend_guides(mat, list(anno_layers = layers))
+    )
+  }
+  shared <- strips(list(a, b))
+  expect_length(shared, 1L)
+  expect_identical(shared[[1]]$title, "Cefepime, Imipenem")
+  expect_identical(names(shared[[1]]$cols), c("DE", "FR", "IT", "NA"))
+  specs <- environment(amr_plot$build_amr_heatmap)$.strip_specs(list(a, b), mat)
+  expect_identical(specs[[1]]$col, specs[[2]]$col)
+
+  a$legend_key <- NULL
+  b$legend_key <- NULL
+  expect_length(strips(list(a, b)), 2L)
+})
+
+test_that("a screen of one drug class draws no class strip", {
+  hits <- hits_fixture()
+  one <- amr_plot$amr_presence_matrix(
+    hits[hits$gene_symbol == "blaTEM", , drop = FALSE], ISOLATES
+  )
+  ht <- amr_plot$build_amr_heatmap(one, list(column_grouping = "cluster"))
+  expect_null(ht@top_annotation)
+  expect_length(.legend_titles(ht, "Resistance"), 0L)
+})

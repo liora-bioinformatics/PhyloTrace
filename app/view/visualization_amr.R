@@ -75,10 +75,13 @@ box::use(
       assign_mapping_layer,
       granularity_profile,
       is_date_profile,
+      layer_share_peers,
       mapping_capacity,
       max_layers,
       rebalance_layers,
-      set_layer_granularity
+      set_layer_granularity,
+      settle_layer_sharing,
+      with_legend_keys
     ],
   app / logic / logging[or_log],
   app / logic / viz_export[canvas_export, canvas_image, render_canvas_png],
@@ -119,7 +122,9 @@ box::use(
       layer_cards,
       layer_defaults,
       layer_id_source,
-      normalize_layers
+      normalize_layers,
+      reorder_layers,
+      share_switch
     ],
 )
 
@@ -1351,6 +1356,12 @@ server <- function(
       amr_layers(rebalance_layers(keep, profiles(), MEDIUM, viz_metadata()))
     })
 
+    # Dragged into a new order. Only the order moves: rebalancing here would
+    # hand the automatic strips new colours for it.
+    shiny$observeEvent(input$amr_layer_order, {
+      amr_layers(reorder_layers(amr_layers(), input$amr_layer_order))
+    })
+
     output$amr_layers_ui <- shiny$renderUI({
       render_info("visualization_amr amr_layers_ui")
       layer_cards(
@@ -1359,7 +1370,8 @@ server <- function(
         MEDIUM,
         "amr_layer_edit",
         "amr_layer_delete",
-        empty_text = "No variables mapped."
+        empty_text = "No variables mapped.",
+        order_id = "amr_layer_order"
       )
     })
 
@@ -1414,6 +1426,7 @@ server <- function(
           categories = cats,
           selected = l$palette
         ),
+        share_switch(ns, "amr_layer_share", amr_layers(), l$id, viz_metadata()),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
           shiny$actionButton(ns("amr_layer_apply"), "Apply")
@@ -1439,6 +1452,17 @@ server <- function(
         l$auto <- FALSE
         l
       })
+      layers <- settle_layer_sharing(
+        amr_layers(),
+        layers,
+        id,
+        # Read only where this dialog offered it: the input outlives the dialog
+        # that last drew it.
+        if (length(layer_share_peers(amr_layers(), id, viz_metadata())$all)) {
+          input$amr_layer_share
+        },
+        viz_metadata()
+      )
       amr_layers(rebalance_layers(layers, profiles(), MEDIUM, viz_metadata()))
       editing(NULL)
       shiny$removeModal()
@@ -1454,7 +1478,7 @@ server <- function(
       if (is.null(meta) || !length(layers)) {
         return(list())
       }
-      out <- lapply(layers, function(l) {
+      out <- lapply(with_legend_keys(layers, meta), function(l) {
         if (!l$field %in% names(meta)) {
           return(NULL)
         }
@@ -1467,6 +1491,7 @@ server <- function(
           label = l$title,
           palette = l$palette,
           continuous = isTRUE(l$continuous),
+          legend_key = l$legend_key,
           values = setNames(vals, meta$isolate)
         )
       })

@@ -4,6 +4,7 @@ box::use(
     expect_equal,
     expect_false,
     expect_identical,
+    expect_length,
     expect_match,
     expect_null,
     expect_s3_class,
@@ -1503,6 +1504,60 @@ test_that("the rendered status follows the screen and the unscreened isolate", {
       session$setInputs(amr_mode = "prevalence")
       session$flushReact()
       expect_match(output$amr_status_ui$html, "3 genes<", fixed = TRUE)
+    }
+  )
+})
+
+test_that("the edit dialog shares a palette, leaves the group and rejoins it", {
+  path <- amr_db()
+  meta <- meta_fixture()
+  meta$drug_a <- rep(c("R", "S"), length.out = nrow(meta))
+  meta$drug_b <- rep(c("S", "S", "R", "R"), length.out = nrow(meta))
+
+  testServer(
+    visualization_amr$server,
+    args = list(
+      db_path = reactive(path),
+      viz_metadata = reactive(meta),
+      field_profiles = reactive(field_profile$field_profiles(meta)),
+      generate = reactiveVal(0L),
+      plot_type = reactiveVal("AMR")
+    ),
+    {
+      pal <- function() vapply(amr_layers(), function(l) l$palette, "")
+      edit <- function(...) {
+        # The button sends an event every time; a mock input only on a change.
+        session$setInputs(amr_layer_edit = NULL)
+        session$setInputs(amr_layer_edit = amr_layers()[[2]]$id)
+        session$setInputs(...)
+        session$setInputs(amr_layer_apply = stats::runif(1))
+        session$flushReact()
+      }
+      set_default_inputs(session)
+      session$setInputs(amr_layer_add_confirm = c("drug_a", "drug_b"))
+      session$flushReact()
+      expect_length(unique(pal()), 1L)
+
+      # Dragged into a new order: same layers, same colours.
+      was <- amr_layers()
+      session$setInputs(amr_layer_order = list(was[[2]]$id, was[[1]]$id))
+      session$flushReact()
+      expect_identical(amr_layers(), rev(was))
+      session$setInputs(amr_layer_order = list(was[[1]]$id, was[[2]]$id))
+      session$flushReact()
+
+      edit(amr_layer_palette = "Accent", amr_layer_share = TRUE)
+      expect_identical(unname(pal()), c("Accent", "Accent"))
+
+      edit(amr_layer_palette = "Accent", amr_layer_share = FALSE)
+      expect_identical(pal()[[1]], "Accent")
+      expect_false(pal()[[2]] == "Accent")
+      own <- pal()[[2]]
+
+      edit(amr_layer_palette = own, amr_layer_share = TRUE)
+      expect_identical(unname(pal()), c("Accent", "Accent"))
+      keys <- vapply(anno_layers(), function(l) l$legend_key, "")
+      expect_length(unique(keys), 1L)
     }
   )
 })

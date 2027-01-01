@@ -186,3 +186,16 @@ test_that("default_save_name names the one mapped variable, else just the type",
     "Tree"
   )
 })
+
+test_that("reorder_layers moves layers and never loses one", {
+  ls <- lapply(c("L1", "L2", "L3"), function(id) list(id = id))
+  ids <- function(x) vapply(x, function(l) l$id, "")
+  expect_identical(
+    ids(viz_layers$reorder_layers(ls, list("L3", "L1", "L2"))), c("L3", "L1", "L2")
+  )
+  # An unknown id is ignored, a repeated one counts once, a missing one trails.
+  expect_identical(
+    ids(viz_layers$reorder_layers(ls, c("L2", "L9", "L2"))), c("L2", "L1", "L3")
+  )
+  expect_identical(viz_layers$reorder_layers(list(), "L1"), list())
+})

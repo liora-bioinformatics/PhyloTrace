@@ -1121,6 +1121,38 @@ $viz-tile-row-gap: 0.85rem;
     background-color: var(--bs-tertiary-bg);
 }
 
+// The dotted grip a mapping card is dragged by (app/js/layer-drag.js).
+.tree-layer_grip {
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--bs-border-radius);
+    background: none;
+    color: var(--bs-secondary-color);
+    opacity: 0.6;
+    cursor: grab;
+    touch-action: none;
+}
+
+.tree-layer_grip:hover,
+.tree-layer_grip:focus-visible {
+    opacity: 1;
+    background-color: var(--bs-secondary-bg);
+}
+
+.tree-layer-card.is-dragging {
+    border-color: var(--bs-primary);
+    box-shadow: 0 4px 12px rgb(0 0 0 / 20%);
+}
+
+body.layer-dragging,
+body.layer-dragging * {
+    cursor: grabbing;
+    user-select: none;
+}
+
 // A clade highlight's colour, on its card. The wash on the figure is the only
 // thing that says which card drew which clade, so the card has to carry it.
 .tree-layer_swatch {

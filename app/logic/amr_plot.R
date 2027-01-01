@@ -1817,7 +1817,11 @@ amr_auto_layout <- function(
     class_titles_drawn <- has_blocks &&
       identical(column_grouping, "class") &&
       titles_legible
-    strip_drawn <- has_blocks && !class_titles_drawn
+    # A screen whose panels hold one class each lists no class guide and draws
+    # no strip (see amr_legend_guides()).
+    has_class_guide <- is.null(legend_guides) ||
+      any(vapply(legend_guides, function(g) identical(g$kind, "class"), logical(1)))
+    strip_drawn <- has_blocks && !class_titles_drawn && has_class_guide
     element_row_drawn <- !isFALSE(show_element_names) && elements_legible
     col_names_drawn <- !isFALSE(show_col_names) && cols_legible
 
@@ -2008,9 +2012,13 @@ amr_auto_layout <- function(
     # shrink to the floor while the width beside the body stands empty. Planned
     # with the fewest columns that hold every key and still fit that width; a
     # single column where none does, which then shrinks and trims as before.
+    # A guide shared by several strips is titled with all their names.
+    title_lines <- viz_legend$extra_title_lines(
+      unlist(lapply(guides, function(g) g$title))
+    )
     legend_plan_at <- function(pt) {
       row_in <- .legend_row_in(pt) * AMR_LEGEND_HEIGHT_SAFETY
-      per_col <- max(floor(legend_h / row_in), 1)
+      per_col <- max(floor(legend_h / row_in) - title_lines, 1)
       plan_with <- function(cols) {
         # A guide folds into a second key column only where its share of the
         # height cannot hold it: a second column is width the matrix needs.
@@ -2272,7 +2280,7 @@ amr_auto_layout <- function(
 # row still exists in the matrix, and a gap in the strip beside a present row is
 # read as a rendering fault. That category is listed last whatever it sorts as,
 # so the one value carrying no information does not head the legend.
-.strip_spec <- function(layer, mat) {
+.strip_spec <- function(layer, mat, pool = NULL) {
   vals <- layer$values[rownames(mat)]
   label <- layer$label %||% layer$field
   if (isTRUE(layer$continuous)) {
@@ -2295,14 +2303,34 @@ amr_auto_layout <- function(
       }
     }
   }
-  chr <- as.character(vals)
-  chr[is.na(chr) | !nzchar(chr)] <- AMR_MISSING_LABEL
-  cats <- amr_strip_levels(chr)
+  chr <- .strip_values(layer, mat)
+  cats <- amr_strip_levels(pool %||% chr)
   list(
     label = label,
     values = chr,
     col = amr_palette(cats, amr_fit_scale(layer$palette, length(cats)))
   )
+}
+
+# A strip's values as it draws them, one per row, the empty ones labelled.
+.strip_values <- function(layer, mat) {
+  chr <- as.character(layer$values[rownames(mat)])
+  chr[is.na(chr) | !nzchar(chr)] <- AMR_MISSING_LABEL
+  chr
+}
+
+# Every strip's spec. Strips that share a scale (`legend_key`, see
+# mapping_engine$with_legend_keys()) are coloured from their values pooled, so a
+# gap in one of them does not shift its colours away from the others'.
+.strip_specs <- function(layers, mat) {
+  keys <- vapply(layers, function(l) l$legend_key %||% NA_character_, character(1))
+  lapply(seq_along(layers), function(i) {
+    group <- which(keys == keys[[i]])
+    pool <- if (length(group) > 1L) {
+      unlist(lapply(layers[group], .strip_values, mat = mat))
+    }
+    c(.strip_spec(layers[[i]], mat, pool), list(key = keys[[i]], pool = pool))
+  })
 }
 
 # One keyed legend, at the geometry the fit solved for (see .legend_gp).
@@ -2368,7 +2396,7 @@ amr_auto_layout <- function(
   if (!length(layers)) {
     return(list(anno = NULL))
   }
-  specs <- lapply(layers, .strip_spec, mat = mat)
+  specs <- .strip_specs(layers, mat)
   # Two mappings of the same variable would collide on the name ComplexHeatmap
   # keys the strip by, and the second would silently replace the first.
   labels <- make.unique(vapply(specs, function(x) x$label, character(1)))
@@ -2959,10 +2987,10 @@ amr_confidence_palette <- function(absent, partial, strong, present) {
     # repeating that would be redundant; clustered, or split so finely that no
     # legible title fits, there is nothing left to title and the strip (with
     # its key in amr_legend_guides()) carries the same information instead. Never both at
-    # once, and never neither.
+    # once, and neither only where the panel's genes are all of one class.
     top_annotation = if (class_titles_needed) {
       .class_dend_reserve(reserve_height, reserve_name)
-    } else if (.class_strip_drawn(opts) && ncol(mat) > 0) {
+    } else if (.class_strip_drawn(opts) && length(unique(meta$group)) > 1L) {
       .class_annotation(meta$group, class_cols, legend_gp, .panel_label(meta))
     },
     left_annotation = if (first) anno,
@@ -3040,8 +3068,8 @@ amr_confidence_palette <- function(absent, partial, strong, present) {
 #' element-type panels carry different palettes (the Colors tab's per-panel
 #' choice, and the "scale" default), each panel keys its own tiers under its
 #' own title; where they all resolve to one palette there is one "Gene call"
-#' key for the lot. A panel whose only class is the panel's own name draws no
-#' class guide - it would only repeat the panel label.
+#' key for the lot. A panel whose genes are all of one class draws no class
+#' guide - there is nothing for it to tell apart.
 #'
 #' @param mat A presence matrix from `amr_presence_matrix()`.
 #' @param opts Display options: the confidence colours (`element_colors` and
@@ -3097,7 +3125,9 @@ amr_legend_guides <- function(mat, opts = list()) {
     lapply(seq_along(types), function(i) {
       groups <- as.character(meta$group[meta$element_type == types[[i]]])
       cats <- intersect(names(class_cols), unique(groups))
-      if (!identical(cats, labels[[i]])) {
+      # One class over the whole panel tells no gene from another (and draws no
+      # strip either, see .gene_panel).
+      if (length(cats) > 1L) {
         keyed("class", labels[[i]], class_cols[cats], groups)
       }
     })
@@ -3107,7 +3137,7 @@ amr_legend_guides <- function(mat, opts = list()) {
     function(l) length(l$values) && nzchar(l$label %||% l$field %||% ""),
     opts$anno_layers %||% list()
   )
-  specs <- lapply(layers, .strip_spec, mat = mat)
+  specs <- .strip_specs(layers, mat)
   # The same names .row_annotation keys the strips by.
   titles <- make.unique(vapply(specs, function(x) x$label, character(1)))
   strip <- lapply(seq_along(specs), function(i) {
@@ -3121,7 +3151,20 @@ amr_legend_guides <- function(mat, opts = list()) {
         n = AMR_RAMP_ROWS
       ))
     }
-    keyed("strip", titles[[i]], spec$col, spec$values)
+    # Strips sharing a scale are keyed once, by the first, under all their names.
+    group <- if (is.null(spec$pool)) {
+      i
+    } else {
+      which(vapply(specs, function(x) identical(x$key, spec$key), logical(1)))
+    }
+    if (i == group[[1]]) {
+      keyed(
+        "strip",
+        if (length(group) > 1L) viz_legend$shared_title(titles[group]) else titles[[i]],
+        spec$col,
+        spec$pool %||% spec$values
+      )
+    }
   })
 
   Filter(Negate(is.null), c(fill, class, strip))

@@ -8,13 +8,18 @@
 # rather than three near-copies that drift apart.
 
 box::use(
+  bslib[input_switch],
   rlang[`%||%`],
-  shiny[div],
+  shiny[div, icon, tags],
 )
 box::use(
   app / logic / date_bins[granularity_label],
   app / logic / field_labels[field_labels_for],
-  app / logic / mapping_engine[aesthetic_labels, normalize_layer_records],
+  app / logic / mapping_engine[
+    aesthetic_labels,
+    layer_share_peers,
+    normalize_layer_records
+  ],
   app / logic / viz_helpers[layer_action_btn],
 )
 
@@ -35,6 +40,9 @@ LAYER_DEFAULTS <- list(
   continuous = FALSE,
   transform = NULL,
   granularity = NULL,
+  # Off for a record that does not say: it was saved before layers could share
+  # a scale, and has to reopen in the colours it was saved in.
+  share = FALSE,
   auto = TRUE
 )
 
@@ -127,6 +135,8 @@ normalize_layers <- function(x, defaults, medium) {
 #' @param empty_text Character. Shown when nothing is mapped yet.
 #' @param legend_max Integer or NULL. Most keys a guide will draw before it
 #'   starts counting the remainder.
+#' @param order_id Character or NULL. Input the dragged order is written to, as
+#'   the layer ids. NULL draws the cards without a grip.
 #' @return A Shiny tag.
 #' @export
 layer_cards <- function(
@@ -136,17 +146,33 @@ layer_cards <- function(
   edit_id,
   delete_id,
   empty_text = "No mappings yet.",
-  legend_max = NULL
+  legend_max = NULL,
+  order_id = NULL
 ) {
   if (!length(layers)) {
     return(div(class = "text-muted fst-italic mb-2 tree-layer-empty", empty_text))
   }
   labels <- aesthetic_labels(medium)
+  # One card has nowhere to go.
+  grip <- if (!is.null(order_id) && length(layers) > 1L) {
+    function(l) {
+      tags$button(
+        type = "button",
+        class = "tree-layer_grip",
+        title = "Drag to reorder, or use the arrow keys",
+        `aria-label` = paste("Reorder", l$title),
+        icon("grip-vertical")
+      )
+    }
+  }
   div(
     class = "tree-layer-list",
+    `data-order-input` = if (!is.null(order_id)) ns(order_id),
     lapply(layers, function(l) {
       div(
         class = "tree-layer-card",
+        `data-layer-id` = l$id,
+        if (!is.null(grip)) grip(l),
         div(
           class = "tree-layer_body",
           div(class = "tree-layer_title", title = l$title, l$title),
@@ -156,6 +182,31 @@ layer_cards <- function(
         layer_action_btn(ns, delete_id, l$id, "xmark", "Remove mapping")
       )
     })
+  )
+}
+
+#' The edit dialog's switch for sharing one layer's colours.
+#'
+#' Offered only where another mapped variable has the same set of values.
+#'
+#' @param ns Function. Module namespace function (`session$ns`).
+#' @param id Character. Input id.
+#' @param layers List of layer records.
+#' @param layer_id Id of the layer being edited.
+#' @param values Metadata frame.
+#' @return A Shiny tag, or NULL.
+#' @export
+share_switch <- function(ns, id, layers, layer_id, values) {
+  peers <- layer_share_peers(layers, layer_id, values)
+  if (!length(peers$all)) {
+    return(NULL)
+  }
+  named <- if (length(peers$shared)) peers$shared else peers$all
+  names <- vapply(layers[named], function(l) l$title, character(1))
+  input_switch(
+    ns(id),
+    paste("Same colours as", paste(names, collapse = ", ")),
+    length(peers$shared) > 0L
   )
 }
 
@@ -180,6 +231,22 @@ layer_has_field <- function(layers, field) {
 #' @export
 drop_layer <- function(layers, id) {
   Filter(function(l) !identical(l$id, id), layers)
+}
+
+#' Put the layers in the order their cards were dragged into.
+#'
+#' Only the order changes. Ids the list does not hold are ignored, and a layer
+#' the browser did not name (added since the cards were drawn) goes last.
+#'
+#' @param layers List of layer records.
+#' @param ids Layer ids, in the order wanted.
+#' @return The layers, reordered.
+#' @export
+reorder_layers <- function(layers, ids) {
+  have <- vapply(layers, function(l) l$id, character(1))
+  at <- match(unique(as.character(unlist(ids))), have)
+  at <- at[!is.na(at)]
+  layers[c(at, setdiff(seq_along(layers), at))]
 }
 
 #' Fetch one layer by id.

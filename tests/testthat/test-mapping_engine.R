@@ -694,3 +694,97 @@ test_that("channels switched off lower the ceiling", {
   expect_length(res$skipped, 2)
   expect_false(any(vapply(res$layers, function(l) l$aesthetic, "") == "tiplab_color"))
 })
+
+# --- Sharing one colour scale ------------------------------------------------
+
+ast_md <- function(n = 24) {
+  data.frame(
+    isolate = sprintf("i%02d", seq_len(n)),
+    a = rep(c("R", "S", "I"), length.out = n),
+    b = rep(c("S", "I", "R", "R", ""), length.out = n),
+    c = rep(c("I", "R", "S", "S"), length.out = n),
+    other = rep(c("x", "y", "z"), length.out = n),
+    stringsAsFactors = FALSE
+  )
+}
+
+ast_layers <- function(md, fields = c("a", "b", "other", "c")) {
+  i <- 0L
+  mapping_engine$apply_mapping_selection(
+    list(), fields, field_profile$field_profiles(md), "amr", md,
+    new_id = function() {
+      i <<- i + 1L
+      paste0("L", i)
+    }
+  )$layers
+}
+
+palettes <- function(layers) vapply(layers, function(l) l$palette, character(1))
+keyed <- function(layers, md) {
+  vapply(
+    mapping_engine$with_legend_keys(layers, md),
+    function(l) !is.null(l$legend_key), logical(1)
+  )
+}
+
+test_that("variables with the same values share a palette, others do not", {
+  md <- ast_md()
+  p <- palettes(ast_layers(md))
+  expect_identical(p[c(2, 4)], p[c(1, 1)])
+  expect_false(p[[3]] == p[[1]])
+  expect_identical(keyed(ast_layers(md), md), c(TRUE, TRUE, FALSE, TRUE))
+
+  # A subset is not a match.
+  md$b[md$b == "I"] <- "S"
+  expect_identical(keyed(ast_layers(md), md), c(TRUE, FALSE, FALSE, TRUE))
+})
+
+test_that("a palette picked for a sharing layer reaches its whole group", {
+  md <- ast_md()
+  before <- ast_layers(md)
+  after <- before
+  after[[2]]$palette <- "Accent"
+  after[[2]]$auto <- FALSE
+  out <- mapping_engine$settle_layer_sharing(before, after, "L2", TRUE, md)
+  out <- mapping_engine$rebalance_layers(
+    out, field_profile$field_profiles(md), "amr", md
+  )
+  expect_identical(palettes(out)[c(1, 2, 4)], rep("Accent", 3))
+  expect_false(palettes(out)[[3]] == "Accent")
+})
+
+test_that("a layer can leave the shared scale and come back", {
+  md <- ast_md()
+  prof <- field_profile$field_profiles(md)
+  before <- ast_layers(md)
+  edit <- function(layers, share) {
+    after <- layers
+    after[[2]]$auto <- FALSE
+    out <- mapping_engine$settle_layer_sharing(layers, after, "L2", share, md)
+    mapping_engine$rebalance_layers(out, prof, "amr", md)
+  }
+  left <- edit(before, FALSE)
+  expect_identical(keyed(left, md), c(TRUE, FALSE, FALSE, TRUE))
+  expect_false(palettes(left)[[2]] %in% palettes(left)[-2])
+
+  back <- edit(left, TRUE)
+  expect_identical(keyed(back, md), c(TRUE, TRUE, FALSE, TRUE))
+  expect_identical(palettes(back)[[2]], palettes(back)[[1]])
+})
+
+test_that("layers saved before sharing existed keep their own colours", {
+  md <- ast_md()
+  old <- lapply(ast_layers(md, c("a", "b", "c")), function(l) {
+    l$share <- FALSE
+    l$auto <- FALSE
+    l
+  })
+  old[[2]]$palette <- "Dark2"
+  old[[3]]$palette <- "Set2"
+  prof <- field_profile$field_profiles(md)
+  expect_identical(mapping_engine$rebalance_layers(old, prof, "amr", md), old)
+  expect_false(any(keyed(old, md)))
+  # One switch brings the whole set together.
+  on <- mapping_engine$settle_layer_sharing(old, old, "L2", TRUE, md)
+  expect_true(all(keyed(on, md)))
+})
