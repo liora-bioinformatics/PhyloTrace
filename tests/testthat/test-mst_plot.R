@@ -1988,3 +1988,17 @@ test_that("only a key's label is given room for a symbol, and no box is stroked 
   expect_true(grepl("var R=false", drawn(legend_ori = "left"), fixed = TRUE))
   expect_true(grepl("var R=true", drawn(legend_ori = "right"), fixed = TRUE))
 })
+
+test_that("a mapping's nodes take its picked colours and palette direction", {
+  channel <- attr(mst_plot, "namespace")$.layer_channel
+  md <- data.frame(isolate = c("a", "b"), v = c("R", ""), n = c(1, 9))
+  got <- channel(
+    list(field = "v", palette = "Set1", colors = list(R = "#D7191C")),
+    c("a", "b"), md, "#000000"
+  )
+  expect_identical(unname(got$node_color), c("#D7191C", "#9E9E9E"))
+  ramp <- function(...) {
+    channel(list(field = "n", palette = "viridis", ...), c("a", "b"), md, "#000000")$node_color
+  }
+  expect_identical(ramp(reverse = TRUE), rev(ramp()))
+})

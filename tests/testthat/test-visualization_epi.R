@@ -1636,3 +1636,27 @@ test_that("a reopened curve keeps its aspect ratio and date window", {
     }
   )
 })
+
+test_that("a colour picked for one value is kept on the mapping", {
+  testServer(
+    visualization_epi$server,
+    args = list(
+      viz_metadata = reactive(meta_fixture()),
+      generate = reactiveVal(0L),
+      plot_type = reactiveVal("Epi")
+    ),
+    {
+      set_default_inputs(session)
+      session$setInputs(epi_layer_add = "organism")
+      session$setInputs(epi_layer_edit = epi_layers()[[1]]$id)
+      session$setInputs(
+        epi_layer_palette = "Set1",
+        epi_layer_color_mode = "each",
+        epi_layer_color_1 = "#D7191C"
+      )
+      session$setInputs(epi_layer_apply = 1)
+      expect_identical(epi_layers()[[1]]$colors, list("E. coli" = "#D7191C"))
+      expect_identical(plot_opts()$col_layer, epi_layers()[[1]])
+    }
+  )
+})

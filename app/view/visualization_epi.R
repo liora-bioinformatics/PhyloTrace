@@ -106,7 +106,6 @@ box::use(
       print_target_ids,
       print_target_panel,
       reset_button_row,
-      scale_select,
       suitable_scale_categories,
       text_size_slider,
       update_field_select,
@@ -119,10 +118,12 @@ box::use(
       drop_layer,
       find_layer,
       layer_cards,
+      layer_color_controls,
       layer_defaults,
       layer_has_field,
       layer_id_source,
       normalize_layers,
+      read_layer_colors,
     ],
 )
 
@@ -1193,7 +1194,7 @@ server <- function(
       # is left to decide is the palette and, for a date, its grouping.
       shiny$showModal(shiny$modalDialog(
         title = paste("Mapping:", l$title),
-        size = "s",
+        size = "m",
         easyClose = TRUE,
         if (is_date_profile(prof)) {
           granularity_select(
@@ -1204,11 +1205,20 @@ server <- function(
             values = values
           )
         },
-        scale_select(
+        layer_color_controls(
           ns,
-          "epi_layer_palette",
+          "epi_layer",
+          l,
+          epi_layers(),
+          viz_metadata(),
           categories = cats,
-          selected = l$palette
+          drawn = {
+            lv <- as.character(shown)
+            lv[is.na(lv) | !nzchar(trimws(lv))] <- epi_plot$EPI_UNKNOWN_LABEL
+            lv <- epi_plot$epi_strata_levels(lv)
+            epi_plot$epi_palette(lv, epi_plot$epi_fit_scale(l$palette, length(lv)))
+          },
+          reserved = epi_plot$EPI_UNKNOWN_LABEL
         ),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
@@ -1224,7 +1234,7 @@ server <- function(
         if (!identical(l$id, id)) {
           return(l)
         }
-        l$palette <- input$epi_layer_palette %||% l$palette
+        l <- read_layer_colors(input, "epi_layer", l, viz_metadata())
         l <- set_layer_granularity(
           l,
           input$epi_layer_granularity,
@@ -2134,6 +2144,7 @@ server <- function(
       list(
         mode = mode_for(),
         col_scale = epi_col_scale(),
+        col_layer = mapped_layer(),
         single_color = input$epi_single_color %||% SINGLE_COLOR_DEFAULT,
         cumulative_color = input$epi_cumulative_color %||%
           CUMULATIVE_COLOR_DEFAULT,

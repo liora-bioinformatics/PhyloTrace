@@ -52,6 +52,7 @@ box::use(
 
 box::use(
   app / logic / date_bins[bin_date_values],
+  app / logic / mapping_engine[styled_colors],
   app /
     logic /
     tree_plot[
@@ -2520,14 +2521,18 @@ mst_node_values <- function(ids, metadata, field, layer = NULL) {
 #' Colours for a continuous variable's node values.
 #' @param values Numeric per node.
 #' @param palette Palette name.
+#' @param reverse Whether the palette runs backwards.
 #' @return Character vector of hex colours, grey where the value is missing.
 #' @export
-mst_gradient_colors <- function(values, palette) {
+mst_gradient_colors <- function(values, palette, reverse = FALSE) {
   finite <- values[is.finite(values)]
   if (!length(finite)) {
     return(rep(MISSING_COLOR, length(values)))
   }
   stops <- unname(tree_level_colors(as.character(seq_len(64)), palette))
+  if (isTRUE(reverse)) {
+    stops <- rev(stops)
+  }
   rng <- range(finite)
   span <- diff(rng)
   idx <- if (span <= 0) {
@@ -3824,11 +3829,11 @@ clear_layout_cache <- function() {
       format(breaks, digits = 3, trim = TRUE)
     }
     colors <- if (length(breaks)) {
-      setNames(mst_gradient_colors(breaks, layer$palette), keys)
+      setNames(mst_gradient_colors(breaks, layer$palette, layer$reverse), keys)
     } else {
       character(0)
     }
-    per_node <- mst_gradient_colors(vals$value, layer$palette)
+    per_node <- mst_gradient_colors(vals$value, layer$palette, layer$reverse)
     return(list(
       keys = keys,
       counts = NULL,
@@ -3840,15 +3845,17 @@ clear_layout_cache <- function() {
     ))
   }
 
-  colors <- tree_level_colors(vals$levels, layer$palette)
+  clusters <- identical(layer$field, MST_CLUSTER_FIELD)
+  colors <- styled_colors(
+    tree_level_colors(vals$levels, layer$palette),
+    layer,
+    c(MISSING_LABEL, if (clusters) MST_UNCLUSTERED)
+  )
   # "Unclustered" is grey for the same reason a missing value is: it is the
   # level a reader scans for, and a palette colour makes it look like one more
   # cluster among the rest. Keyed on the field, not the word, so a real column
   # that happens to hold "Unclustered" keeps its own colour.
-  if (
-    identical(layer$field, MST_CLUSTER_FIELD) &&
-      MST_UNCLUSTERED %in% names(colors)
-  ) {
+  if (clusters && MST_UNCLUSTERED %in% names(colors)) {
     colors[[MST_UNCLUSTERED]] <- MISSING_COLOR
   }
   list(

@@ -1131,3 +1131,21 @@ test_that("the print target draws the MST for the page, and gives the screen bac
     expect_equal(mst_opts()$print$width_in * 25.4, 85)
   })
 })
+
+test_that("a colour picked for one value is kept on the mapping", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  testServer(visualization_mst$server, args = args_for(db, reactiveVal(0L)), {
+    set_mst_inputs(session)
+    first <- sort(unique(viz_metadata()$host))[[1]]
+    session$setInputs(mst_layer_add = "host")
+    session$setInputs(mst_layer_edit = mst_layers()[[1]]$id)
+    session$setInputs(
+      mst_layer_palette = "Set1",
+      mst_layer_color_mode = "each",
+      mst_layer_color_1 = "#D7191C"
+    )
+    session$setInputs(mst_layer_apply = 1)
+    expect_identical(mst_layers()[[1]]$colors, stats::setNames(list("#D7191C"), first))
+  })
+})

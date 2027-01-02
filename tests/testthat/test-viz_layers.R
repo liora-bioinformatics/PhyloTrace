@@ -105,6 +105,107 @@ test_that("the card's summary line names channel, count, grouping and palette", 
   )
 })
 
+test_that("the summary line says when a palette is reversed or replaced", {
+  line <- function(...) {
+    impl$.layer_meta(a_layer(...), c(annotation = "Annotation strip"))
+  }
+  expect_match(line(reverse = TRUE), "Set1 · reversed$")
+  expect_match(line(colors = list(a = "#112233")), "· picked colours$")
+})
+
+# --- Picking a colour for each value -----------------------------------------
+
+three <- data.frame(country = c("b", "a", "", "c", NA), stringsAsFactors = FALSE)
+PAL <- c(a = "#111111FF", b = "#222222FF", c = "#333333FF", none = "#9E9E9E")
+
+controls <- function(layer, md, drawn = PAL, layers = list(layer)) {
+  as.character(viz_layers$layer_color_controls(
+    ns, "x", layer, layers, md, "Qualitative", drawn, "none"
+  ))
+}
+
+test_that("each value gets a swatch in the colour it has, missing ones none", {
+  html <- controls(a_layer(colors = list(b = "#ABCDEF")), three)
+  expect_match(html, 'id="mod-x_color_3"', fixed = TRUE)
+  expect_true(!grepl("x_color_4", html, fixed = TRUE))
+  expect_match(html, '"default":"#111111"', fixed = TRUE)
+  expect_match(html, '"default":"#ABCDEF"', fixed = TRUE)
+  expect_true(!grepl("#9E9E9E", html, fixed = TRUE))
+})
+
+test_that("past the cap the dialog says why, and a continuum needs no reason", {
+  many <- data.frame(country = letters[1:10])
+  html <- controls(a_layer(), many, stop("not needed"))
+  expect_match(html, "up to 9 values. This variable has 10.", fixed = TRUE)
+  expect_true(!grepl("x_color_", html, fixed = TRUE))
+  html <- controls(a_layer(continuous = TRUE), many, stop("not needed"))
+  expect_match(html, "mod-x_reverse", fixed = TRUE)
+  expect_true(!grepl("up to", html, fixed = TRUE))
+})
+
+test_that("the dialog names every variable a pick recolours", {
+  md <- data.frame(country = c("a", "b"), host = c("b", "a"))
+  one <- a_layer(share = TRUE)
+  two <- a_layer(id = "L2", field = "host", title = "Host", share = TRUE)
+  html <- controls(one, md, PAL[1:2], list(one, two))
+  expect_match(html, "Recolours Country, Host.", fixed = TRUE)
+})
+
+test_that("only what the dialog offered is read back", {
+  input <- list(
+    x_palette = "Dark2", x_reverse = TRUE, x_color_mode = "each",
+    x_color_1 = "#AA0000", x_color_2 = "#00AA00", x_color_9 = "#0000AA"
+  )
+  read <- function(input, layer, md = three) {
+    viz_layers$read_layer_colors(input, "x", layer, md)
+  }
+  l <- read(input, a_layer(colors = list(c = "#0A0A0A")))
+  expect_identical(l$palette, "Dark2")
+  expect_true(l$reverse)
+  # The third swatch never reported, so its value keeps what it had.
+  expect_identical(l$colors, list(a = "#AA0000", b = "#00AA00", c = "#0A0A0A"))
+
+  input$x_color_mode <- "scale"
+  expect_null(read(input, l)$colors)
+  # Swatches left over from another variable's dialog.
+  input$x_color_mode <- "each"
+  expect_null(read(input, a_layer(), data.frame(country = letters[1:10]))$colors)
+  expect_null(read(input, a_layer(continuous = TRUE))$colors)
+})
+
+test_that("picked colours survive being saved with a plot, and only colours do", {
+  keys <- list("R" = "#D7191C", "not tested / n.a." = "#2C7BB6")
+  sets <- list(
+    list(a_layer(colors = keys)),
+    list(a_layer(colors = list(R = "#D7191C"))),
+    list(
+      a_layer(reverse = TRUE),
+      a_layer(id = "L2", colors = keys),
+      a_layer(id = "L3", colors = list(x = "#112233"))
+    )
+  )
+  for (layers in sets) {
+    json <- jsonlite::toJSON(
+      list(.layers = layers), auto_unbox = TRUE, null = "null", na = "null"
+    )
+    back <- viz_layers$normalize_layers(
+      jsonlite::parse_json(json, simplifyVector = TRUE)$.layers,
+      viz_layers$layer_defaults("amr"),
+      "amr"
+    )
+    for (i in seq_along(layers)) {
+      expect_identical(back[[i]]$colors, layers[[i]]$colors)
+      expect_identical(isTRUE(back[[i]]$reverse), isTRUE(layers[[i]]$reverse))
+    }
+  }
+  bad <- viz_layers$normalize_layers(
+    list(a_layer(colors = list(a = "red;background:url(//a)", b = "#112233"))),
+    viz_layers$layer_defaults("amr"),
+    "amr"
+  )
+  expect_identical(bad[[1]]$colors, list(b = "#112233"))
+})
+
 test_that("layer_cards puts the layer id in each button's value", {
   html <- paste(
     as.character(

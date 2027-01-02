@@ -50,7 +50,7 @@ box::use(
   app / logic / epi_plot[epi_fit_scale, epi_palette, epi_scale_choices],
   app / logic / field_labels[amr_class_label],
   app / logic / logging[or_log],
-  app / logic / mapping_engine[crowded_tips],
+  app / logic / mapping_engine[crowded_tips, styled_colors],
   app / logic / viz_fit,
   app / logic / viz_legend,
 )
@@ -2487,6 +2487,9 @@ amr_auto_layout <- function(
           as.character(seq_along(stops)),
           amr_fit_scale(layer$palette, length(stops))
         ))
+        if (isTRUE(layer$reverse)) {
+          cols <- rev(cols)
+        }
         return(list(
           label = label,
           values = num,
@@ -2500,7 +2503,11 @@ amr_auto_layout <- function(
   list(
     label = label,
     values = chr,
-    col = amr_palette(cats, amr_fit_scale(layer$palette, length(cats)))
+    col = styled_colors(
+      amr_palette(cats, amr_fit_scale(layer$palette, length(cats))),
+      layer,
+      AMR_MISSING_LABEL
+    )
   )
 }
 

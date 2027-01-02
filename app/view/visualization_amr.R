@@ -131,9 +131,11 @@ box::use(
       drop_layer,
       find_layer,
       layer_cards,
+      layer_color_controls,
       layer_defaults,
       layer_id_source,
       normalize_layers,
+      read_layer_colors,
       reorder_layers,
       share_switch
     ],
@@ -1444,7 +1446,7 @@ server <- function(
 
       shiny$showModal(shiny$modalDialog(
         title = paste("Mapping:", l$title),
-        size = "s",
+        size = "m",
         easyClose = TRUE,
         if (is_date_profile(prof)) {
           granularity_select(
@@ -1454,11 +1456,20 @@ server <- function(
             values = values
           )
         },
-        scale_select(
+        layer_color_controls(
           ns,
-          "amr_layer_palette",
+          "amr_layer",
+          l,
+          amr_layers(),
+          viz_metadata(),
           categories = cats,
-          selected = l$palette
+          drawn = {
+            lv <- as.character(shown)
+            lv[is.na(lv) | !nzchar(lv)] <- amr_plot$AMR_MISSING_LABEL
+            lv <- amr_plot$amr_strip_levels(lv)
+            amr_plot$amr_palette(lv, amr_plot$amr_fit_scale(l$palette, length(lv)))
+          },
+          reserved = amr_plot$AMR_MISSING_LABEL
         ),
         share_switch(ns, "amr_layer_share", amr_layers(), l$id, viz_metadata()),
         footer = shiny$tagList(
@@ -1475,7 +1486,7 @@ server <- function(
         if (!identical(l$id, id)) {
           return(l)
         }
-        l$palette <- input$amr_layer_palette %||% l$palette
+        l <- read_layer_colors(input, "amr_layer", l, viz_metadata())
         l <- set_layer_granularity(
           l,
           input$amr_layer_granularity,
@@ -1524,6 +1535,8 @@ server <- function(
           field = l$field,
           label = l$title,
           palette = l$palette,
+          reverse = l$reverse,
+          colors = l$colors,
           continuous = isTRUE(l$continuous),
           legend_key = l$legend_key,
           values = setNames(vals, meta$isolate)

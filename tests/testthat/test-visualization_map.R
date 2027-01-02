@@ -1817,3 +1817,46 @@ test_that("the log legend's round counts stay inside the range, ends included", 
   # 10 is too close under 11 to print beside it.
   expect_identical(impl$log_legend_breaks(c(3, 11)), c(3, 5, 11))
 })
+
+test_that("a map scale takes picked colours exactly, and runs backwards", {
+  vals <- c("b", "a", NA, "c")
+  base <- impl$layer_palette(list(palette = "Set1"), vals)
+  pick <- impl$layer_palette(
+    list(palette = "Set1", colors = list(a = "#123456", c = "#FEDCBA")), vals
+  )
+  expect_identical(
+    pick$pal(c("a", "b", "c", NA)),
+    c("#123456", base$pal("b"), "#FEDCBA", impl$NA_COLOR)
+  )
+  one <- impl$layer_palette(list(palette = "Set1", colors = list(a = "#123456")), "a")
+  expect_identical(one$pal("a"), "#123456")
+  back <- impl$layer_palette(list(palette = "Set1", reverse = TRUE), vals)
+  expect_identical(back$pal(c("a", "b", "c")), base$pal(c("c", "b", "a")))
+  num <- function(...) {
+    impl$layer_palette(list(palette = "viridis", continuous = TRUE, ...), 1:5)$pal(c(1, 5))
+  }
+  expect_identical(num(reverse = TRUE), rev(num()))
+})
+
+test_that("a colour picked for one value is kept on the mapping", {
+  meta <- data.frame(
+    isolate = paste0("ISO-", 1:4),
+    specimen = c("blood", "urine", "blood", ""),
+    stringsAsFactors = FALSE
+  )
+  testServer(
+    visualization_map$server,
+    args = list(viz_metadata = reactive(meta)),
+    {
+      session$setInputs(map_layer_add = "specimen")
+      session$setInputs(map_layer_edit = map_layers()[[1]]$id)
+      session$setInputs(
+        map_layer_palette = "Set1",
+        map_layer_color_mode = "each",
+        map_layer_color_1 = "#D7191C"
+      )
+      session$setInputs(map_layer_apply = 1)
+      expect_identical(map_layers()[[1]]$colors, list(blood = "#D7191C"))
+    }
+  )
+})

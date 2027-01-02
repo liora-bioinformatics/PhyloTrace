@@ -55,6 +55,7 @@ box::use(
       floor_date_bin,
       parse_dates
     ],
+  app / logic / mapping_engine[styled_colors],
   app / logic / viz_fit,
   app / logic / viz_helpers[HEX_COLOR_RE, color_scales],
 )
@@ -1741,7 +1742,8 @@ count_breaks <- function(maxv, n = 6L) {
 #'
 #' @param binned Binned epi data frame.
 #' @param opts Named list containing plot configuration flags (mode, square,
-#'   interval, col_scale, reveal bounds, show_cumulative, show_moving_avg,
+#'   interval, col_scale, col_layer (the mapping layer, for its picked colours
+#'   and palette direction), reveal bounds, show_cumulative, show_moving_avg,
 #'   layout, etc.).
 #' @return Configured `ggplot` object.
 #' @export
@@ -1770,7 +1772,11 @@ build_epi_ggplot <- function(binned, opts = list()) {
   pal <- if (identical(cats, EPI_ALL_LABEL) && !is.null(opts$single_color)) {
     setNames(opts$single_color, cats)
   } else {
-    epi_palette(cats, epi_fit_scale(opts$col_scale, length(cats)))
+    styled_colors(
+      epi_palette(cats, epi_fit_scale(opts$col_scale, length(cats))),
+      opts$col_layer,
+      EPI_UNKNOWN_LABEL
+    )
   }
   show_legend <- isTRUE(lay$show_legend)
 

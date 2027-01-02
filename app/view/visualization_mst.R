@@ -106,6 +106,7 @@ box::use(
     ],
   app / logic / logging[or_log],
   app / logic / phylo[distance_summary, mst_from_distance],
+  app / logic / tree_plot[MISSING_LABEL, mapped_values, tree_level_colors],
   app / logic / viz_export[FIGURE_PX, THUMB_PX],
   app / logic / viz_fit[print_status],
   app /
@@ -134,7 +135,13 @@ box::use(
       update_field_select,
       viz_color,
     ],
-  app / logic / viz_layers[layer_cards, layer_defaults, normalize_layers],
+  app / logic / viz_layers[
+    layer_cards,
+    layer_color_controls,
+    layer_defaults,
+    normalize_layers,
+    read_layer_colors
+  ],
 )
 
 # --- Variable mapping layers -------------------------------------------------
@@ -1520,7 +1527,7 @@ server <- function(
       # is left to decide is the palette and, for a date, its grouping.
       shiny$showModal(shiny$modalDialog(
         title = paste("Mapping:", l$title),
-        size = "s",
+        size = "m",
         easyClose = TRUE,
         if (is_date_profile(prof)) {
           granularity_select(
@@ -1530,11 +1537,15 @@ server <- function(
             values = values
           )
         },
-        scale_select(
+        layer_color_controls(
           ns,
-          "mst_layer_palette",
+          "mst_layer",
+          l,
+          layers,
+          viz_metadata(),
           categories = cats,
-          selected = l$palette
+          drawn = tree_level_colors(levels(mapped_values(shown)), l$palette),
+          reserved = MISSING_LABEL
         ),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
@@ -1550,7 +1561,7 @@ server <- function(
         if (!identical(l$id, id)) {
           return(l)
         }
-        l$palette <- input$mst_layer_palette %||% l$palette
+        l <- read_layer_colors(input, "mst_layer", l, viz_metadata())
         l <- set_layer_granularity(
           l,
           input$mst_layer_granularity,
