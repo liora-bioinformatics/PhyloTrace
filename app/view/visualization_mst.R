@@ -98,9 +98,12 @@ box::use(
       MST_FIT_DEFAULTS,
       MST_LENGTH_MODES,
       MST_MAX_EDGE_MULT,
+      MST_PAGE_ASPECT,
+      MST_PAGE_ASPECT_RANGE,
       build_mst_visnetwork,
       mst_fit_drawing,
       mst_frames,
+      mst_page,
       mst_print_issues,
       save_mst_html,
     ],
@@ -197,11 +200,13 @@ CUSTOM_DEFINITION <- "__this_plot__"
 THRESHOLD_PLACEHOLDER <- 10L
 
 # Everything the render reads through a mirror: the fitted controls above, the
-# label source, and the cluster threshold the scheme resolves. See `fitted`.
+# label source, the cluster threshold the scheme resolves and the printed page's
+# shape. See `fitted`.
 MIRRORED_IDS <- c(
   names(FITTED_DEFAULTS),
   "mst_node_label",
-  "mst_cluster_threshold"
+  "mst_cluster_threshold",
+  "mst_aspect_ratio"
 )
 
 # The fitted controls an Auto-fit leaves alone once the reader has set them: what
@@ -260,7 +265,8 @@ MST_CONTROLS <- control_families(
     "mst_edge_length_scale",
     "mst_cap_mult",
     "mst_edge_font_size",
-    "mst_rotation"
+    "mst_rotation",
+    "mst_aspect_ratio"
   ),
   numerics = c(
     "mst_cluster_threshold",
@@ -297,6 +303,7 @@ MST_CONTROL_DEFAULTS <- c(
     mst_legend_layers = TRUE,
     mst_legend_ori = "left",
     mst_show_scale_caption = TRUE,
+    mst_aspect_ratio = MST_PAGE_ASPECT,
     mst_text_color = "#000000",
     mst_color_node = "#C3C3C3",
     mst_color_edge = "#000000",
@@ -628,7 +635,21 @@ mst_controls <- function(ns, options_ui = NULL) {
               TRUE
             )
           ),
-          print_target_panel(ns, "mst_")
+          # On screen the network fills its panel; a page has a shape of its own.
+          print_target_panel(
+            ns,
+            "mst_",
+            shiny$sliderInput(
+              ns("mst_aspect_ratio"),
+              "Aspect ratio",
+              min = MST_PAGE_ASPECT_RANGE[[1]],
+              max = MST_PAGE_ASPECT_RANGE[[2]],
+              value = MST_PAGE_ASPECT,
+              step = 0.05,
+              ticks = FALSE
+            ),
+            shiny$uiOutput(ns("mst_page_ui"), class = "small text-muted mb-2")
+          )
         )
       )
     ),
@@ -717,7 +738,8 @@ ui <- function(id, options_ui = NULL) {
     card(
       full_screen = TRUE,
       class = "plot-card",
-      card_body(shiny$uiOutput(ns("plot_area")))
+      # Reports its size (see canvas_px() in the server).
+      card_body(shiny$uiOutput(ns("plot_area"), class = "shiny-report-size"))
     )
   )
 }
@@ -765,7 +787,8 @@ server <- function(
         FITTED_DEFAULTS,
         list(
           mst_node_label = "isolate",
-          mst_cluster_threshold = THRESHOLD_PLACEHOLDER
+          mst_cluster_threshold = THRESHOLD_PLACEHOLDER,
+          mst_aspect_ratio = MST_PAGE_ASPECT
         )
       )
     )
@@ -799,6 +822,19 @@ server <- function(
     print_mirror$on_change(function(target) {
       refit_layout(mst_obj())
       reframe_view()
+    })
+
+    # The printed page's width and shape, or NULL for the screen.
+    page <- shiny$reactive(mst_page(print_mirror$target(), fitted$mst_aspect_ratio))
+
+    output$mst_page_ui <- shiny$renderUI({
+      p <- shiny$req(page())
+      sprintf(
+        "Prints at %.0f \u00d7 %.0f mm%s",
+        p$width_in * 25.4,
+        p$width_in * p$aspect * 25.4,
+        if (p$capped) ", the tallest a page allows." else "."
+      )
     })
 
     # Whether a plot has been generated for this engine. Retained across
@@ -1741,16 +1777,25 @@ server <- function(
     # `live` is for a print target alone, where the canvas is the page: a point
     # on paper is so many of its pixels, and that changes with its width. The
     # settle barrier below answers each new size with one redraw.
+    #
+    # The size is the stage's, not the network's own: the page of a print target
+    # is worked out from it as the stylesheet does (.mst-stage.is-page), where
+    # the network's report would trail every change of shape.
     canvas_px <- function(live = FALSE) {
       (if (live) identity else shiny$isolate)({
-        w <- session$clientData[[paste0("output_", ns("mst_plot"), "_width")]]
-        h <- session$clientData[[paste0("output_", ns("mst_plot"), "_height")]]
+        w <- session$clientData[[paste0("output_", ns("plot_area"), "_width")]]
+        h <- session$clientData[[paste0("output_", ns("plot_area"), "_height")]]
         # Before the first layout pass: a typical panel shape.
         c(
           if (is.null(w) || w < 200) 1200 else w,
           if (is.null(h) || h < 200) 675 else h
         )
       })
+    }
+    page_px <- function(p) {
+      stage <- canvas_px(live = TRUE)
+      w <- min(stage[[1]], stage[[2]] / p$aspect)
+      c(w, w * p$aspect)
     }
 
     # Resolved control values as the controls hold them now. The fit reads these;
@@ -1807,7 +1852,7 @@ server <- function(
         legend_layers = input$mst_legend_layers,
         legend_ori = input$mst_legend_ori,
         show_caption = input$mst_show_scale_caption,
-        canvas_px = canvas_px(live = !is.null(print_mirror$target())),
+        canvas_px = if (is.null(page())) canvas_px() else page_px(page()),
         # The printed page, or NULL for the screen.
         print = print_mirror$target()
       )
@@ -1982,6 +2027,9 @@ server <- function(
     # whether it has anything to do.
     drawn <- shiny$reactiveVal(NULL)
 
+    # The shell the network on the canvas was built from.
+    shell_drawn <- NULL
+
     # The shell as last *published*, republished only when it differs from what
     # it held before.
     #
@@ -2018,6 +2066,7 @@ server <- function(
       p <- shiny$isolate(plot_inputs())
       fr <- shiny$isolate(frames())
       shiny$isolate(drawn(fr))
+      shell_drawn <<- shiny$isolate(shell_built())
       build_mst_visnetwork(p$graph, p$metadata, p$opts, fr)
     })
 
@@ -2030,6 +2079,12 @@ server <- function(
       previous <- shiny$isolate(drawn())
       # Nothing on screen yet: the render above will draw it.
       if (is.null(previous) || identical(previous, fr)) {
+        return()
+      }
+      # A new shell is about to replace this network. Pushing into it first
+      # would move the nodes off the cluster regions, which are baked in, and
+      # show that until the new one is drawn.
+      if (!identical(shell_drawn, shiny$isolate(shell_built()))) {
         return()
       }
       shiny$isolate(drawn(fr))
@@ -2073,12 +2128,16 @@ server <- function(
       # "Rendering plot_area" / "Rendering mst_plot" pairs in the log, and it
       # re-created the whole widget each time round.
       #
-      # There is no aspect-ratio control either: the canvas fills the stage, so
-      # the legend and the caption stay at the panel's edges whichever sidebars
-      # are open. Nothing reactive is left in here, so this renders once per
-      # Generate.
+      # On screen the canvas fills the stage, so the legend and the caption stay
+      # at the panel's edges whichever sidebars are open. On a print target it is
+      # the largest page of the target's shape that the stage holds: the file is
+      # the picture on screen, so the shape is set here and not at the export.
+      # Nothing reactive is left in here, so this renders once per Generate; the
+      # observer below reshapes the stage in place.
+      p <- shiny$isolate(page())
       shiny$div(
-        class = "viz-plot-stage mst-stage",
+        class = paste("viz-plot-stage mst-stage", if (!is.null(p)) "is-page"),
+        style = sprintf("--mst-aspect: %s;", p$aspect %||% 1),
         id = ns("plot_stage"),
         # What app/js/plot-reveal.js waits on before it ends the loading
         # overlay and the UI hold Generate put up.
@@ -2092,6 +2151,20 @@ server <- function(
           visNetworkOutput(ns("mst_plot"), height = "100%", width = "100%")
         )
       )
+    })
+
+    shiny$observe({
+      p <- page()
+      shinyjs::runjs(sprintf(
+        paste0(
+          "(function(){var s=document.getElementById('%s');if(!s)return;",
+          "s.classList.toggle('is-page',%s);",
+          "s.style.setProperty('--mst-aspect','%s');})();"
+        ),
+        ns("plot_stage"),
+        if (is.null(p)) "false" else "true",
+        p$aspect %||% 1
+      ))
     })
 
     # Hide the prompt overlay once a plot has been generated.
@@ -2113,6 +2186,13 @@ server <- function(
         input$mst_background_color
       }
     })
+
+    # Height of a capture `width` pixels wide: the page's, or NULL for whatever
+    # shape the network has on screen.
+    capture_height <- function(width) {
+      p <- shiny$isolate(page())
+      if (!is.null(p)) round(width * p$aspect)
+    }
 
     # ---- Export contract ----------------------------------------------------
     # A browser-drawn engine: the tab's sidebar asks for a raster and the client
@@ -2147,12 +2227,15 @@ server <- function(
             mode = "visnetwork",
             inputId = session$ns("export_capture"),
             targetPx = opts$target_px,
+            targetHeightPx = capture_height(opts$target_px),
             format = format,
             background = export_bg()
           )
         )
       },
       capture_data = shiny$reactive(input$export_capture),
+      # The size the file has on paper, or NULL.
+      page = page,
       # What the picture on screen could not hold of its print target. The file is
       # that picture, so it is the page whatever its pixel width.
       note = function(...) {
@@ -2287,6 +2370,7 @@ server <- function(
           selector = paste0("#", ns("mst_plot")),
           mode = "visnetwork",
           targetPx = FIGURE_PX,
+          targetHeightPx = capture_height(FIGURE_PX),
           thumbPx = THUMB_PX,
           background = export_bg(),
           inputId = session$ns("thumb_data")

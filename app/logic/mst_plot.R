@@ -1151,6 +1151,13 @@ mst_auto_layout <- function(
 #' @export
 MST_PRINT_IN <- 7
 
+#' Height over width of the page a print target opens on, and the range offered.
+#' @export
+MST_PAGE_ASPECT <- 0.6
+
+#' @export
+MST_PAGE_ASPECT_RANGE <- c(0.3, 2.5)
+
 # Room, in canvas pixels, kept between the drawing and the canvas edge, and the
 # band the two-line caption takes at the foot (two 16px lines, 4px padding top
 # and bottom, 6px off the edge — see .caption_js).
@@ -4038,22 +4045,30 @@ mst_print_issues <- function(fr, opts) {
     # A node needs as much fill between its outlines as they are wide.
     if (2 * min(fr$nodes$size) / fr$page$unit < 2 * print$line_pt) {
       sprintf("the smallest nodes are too small for lines of %g pt", print$line_pt)
-    },
-    # The canvas fills its panel, so its shape is the window's.
-    if (mst_page_height_in(opts) > print$height_in + 1e-6) {
-      "the plot panel is too tall for the page, so widen the window or lower the width"
     }
   )
 }
 
-#' Height the canvas prints at on its print target's width.
+#' The printed page an MST is drawn on.
 #'
-#' @param opts Resolved control values, with `print` and `canvas_px`.
-#' @return Numeric inches.
+#' Changing the shape only re-frames the network, leaving background on the
+#' longer side; laying it out again for the new shape is what Auto-fit does.
+#'
+#' @param print List from `viz_fit$print_target()`, or NULL.
+#' @param aspect Numeric. Height over width the reader asked for.
+#' @return NULL without a target, else list(width_in, aspect, capped), the
+#'   aspect held to the tallest a figure may stand on the page.
 #' @export
-mst_page_height_in <- function(opts) {
-  canvas <- .canvas_size(opts$canvas_px)
-  opts$print$width_in * canvas[[2]] / canvas[[1]]
+mst_page <- function(print, aspect) {
+  if (is.null(print)) {
+    return(NULL)
+  }
+  tallest <- print$height_in / print$width_in
+  list(
+    width_in = print$width_in,
+    aspect = min(aspect, tallest),
+    capped = aspect > tallest
+  )
 }
 
 # The frames at the sizes `opts` holds, whatever the page they are for.

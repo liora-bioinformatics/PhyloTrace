@@ -367,14 +367,27 @@ export_save_button <- function(ns, prefix, reason = NULL) {
 #' @param width_cm Numeric. Requested width in centimetres (ggplot only).
 #' @param quality Numeric. DPI (ggplot) or target pixel width (widget).
 #' @param aspect Numeric. Height-to-width ratio of the plot.
+#' @param page List with `width_in` and `aspect`, for a widget drawn for a
+#'   printed page; NULL for one with no physical size.
 #' @return A single-line character description.
 #' @export
-export_hint <- function(kind, format, width_cm, quality, aspect = 0.62) {
+export_hint <- function(kind, format, width_cm, quality, aspect = 0.62, page = NULL) {
   if (identical(format, "html")) {
     return("Interactive HTML file.")
   }
   if (identical(kind, "widget")) {
     px <- round(as.numeric(quality))
+    if (!is.null(page)) {
+      return(sprintf(
+        "%.0f \u00d7 %.0f mm \u00b7 %d \u00d7 %d px \u00b7 %.0f dpi \u00b7 %s",
+        page$width_in * 25.4,
+        page$width_in * page$aspect * 25.4,
+        as.integer(px),
+        as.integer(round(px * page$aspect)),
+        px / page$width_in,
+        raster_compression(format)
+      ))
+    }
     return(sprintf(
       "%s px wide \u00b7 %s",
       prettyNum(px, big.mark = ","),
@@ -547,6 +560,30 @@ save_plot_export <- function(
     c(raw[seq_len(ihdr_end)], chunk, raw[(ihdr_end + 1L):length(raw)]),
     file
   )
+}
+
+# The same for a JPEG the browser encoded. Its JFIF header opens the file and
+# already has the fields: a unit byte (1 = per inch), then two big-endian
+# uint16 densities.
+.write_jpeg_dpi <- function(file, dpi) {
+  raw <- readBin(file, "raw", file.info(file)$size)
+  if (length(raw) < 18L || !identical(raw[7:10], charToRaw("JFIF"))) {
+    return(invisible(NULL))
+  }
+  density <- .u32_be(round(dpi))[3:4]
+  raw[14:18] <- c(as.raw(1L), density, density)
+  writeBin(raw, file)
+}
+
+#' Record the resolution a browser capture prints at, so it opens at its size.
+#'
+#' @param file Character. A PNG or JPEG.
+#' @param format Character. `"png"` or `"jpeg"`.
+#' @param dpi Numeric. Pixels per inch.
+#' @export
+write_image_dpi <- function(file, format, dpi) {
+  switch(format, png = .write_png_dpi(file, dpi), jpeg = .write_jpeg_dpi(file, dpi))
+  invisible(file)
 }
 
 .be_u32 <- function(b4) {

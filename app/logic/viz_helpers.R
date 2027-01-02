@@ -1177,10 +1177,11 @@ mirror_print_target <- function(input, prefix) {
 #'
 #' @param ns Function. Module namespace function (`session$ns`).
 #' @param prefix Character. The engine's input prefix.
+#' @param ... Controls of the engine's own, shown under the width.
 #' @return An `accordion_panel()`. Its status line is the engine's
 #'   `output$<prefix>print_ui`, from `print_status_line()`.
 #' @export
-print_target_panel <- function(ns, prefix) {
+print_target_panel <- function(ns, prefix, ...) {
   ids <- print_target_ids(prefix)
   number <- function(field, label, step) {
     shiny$numericInput(
@@ -1203,6 +1204,7 @@ print_target_panel <- function(ns, prefix) {
       sprintf("input['%s']", ids[["on"]]),
       ns = ns,
       number("width_mm", "Width (mm)", 5),
+      ...,
       number("line_pt", "Minimum line width (pt)", 0.1),
       number("text_pt", "Minimum text size (pt)", 0.5),
       shiny$uiOutput(ns(paste0(prefix, "print_ui")))

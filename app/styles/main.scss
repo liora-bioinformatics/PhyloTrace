@@ -865,6 +865,21 @@ $viz-tile-row-gap: 0.85rem;
     height: 100%;
 }
 
+// On a print target the canvas is the page: the largest box of its shape
+// (--mst-aspect, height over width) the stage holds, outlined so the reader
+// sees where the page ends. An outline takes no room, so the shape stays exact.
+.mst-stage.is-page {
+    container-type: size;
+
+    .mst-canvas-wrap {
+        flex: none;
+        width: min(100cqw, 100cqh / var(--mst-aspect));
+        height: min(100cqh, 100cqw * var(--mst-aspect));
+        outline: 1px dashed var(--bs-border-color);
+        outline-offset: -1px;
+    }
+}
+
 // Dark mode: a transparent network is drawn in the dark ink of a figure, which
 // disappears on the dark stage, so a drawn one keeps the light stage's stripes
 // on white. Screen only: the exported image stays transparent.

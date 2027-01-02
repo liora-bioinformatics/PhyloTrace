@@ -535,13 +535,16 @@ test_that("an MST leaves off the labels a page has no room for, and says so", {
     "no room for the node labels at 7 pt",
     all = FALSE
   )
-  # A panel taller than the page cannot be printed on it at that width.
-  tall <- mst_case(8, page, canvas_px = c(600, 1200))
-  expect_match(
-    mst_plot$mst_print_issues(tall$frames, tall$opts),
-    "too tall for the page",
-    all = FALSE
-  )
+})
+
+test_that("an MST's page takes the shape asked for, up to the page's own height", {
+  expect_null(mst_plot$mst_page(NULL, 0.6))
+  asked <- mst_plot$mst_page(page, 0.6)
+  expect_equal(asked$aspect, 0.6)
+  expect_false(asked$capped)
+  tall <- mst_plot$mst_page(page, 2.5)
+  expect_equal(tall$width_in * tall$aspect, page$height_in)
+  expect_true(tall$capped)
 })
 
 test_that("an MST says when its legend leaves the tree no room", {
