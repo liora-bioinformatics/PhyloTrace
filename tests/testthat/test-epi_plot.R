@@ -180,7 +180,7 @@ test_that("epi_default_interval never exceeds the bar budget", {
   )) {
     dates <- as.Date(date_span(span[1], span[2]))
     interval <- epi_plot$epi_default_interval(format(dates))
-    width <- c(day = 1, week = 7, month = 30.4, year = 365.25)[[interval]]
+    width <- c(day = 1, week = 7, month = 30.4, quarter = 91.3, year = 365.25)[[interval]]
     bars <- ceiling(as.numeric(diff(range(dates))) / width) + 1
 
     expect_true(bars <= epi_plot$EPI_MAX_BARS)
@@ -212,6 +212,42 @@ test_that("epi_default_interval honours a custom budget", {
   # 365 daily bars fit a generous budget but not a tight one.
   expect_identical(epi_plot$epi_default_interval(year, max_bars = 400L), "day")
   expect_identical(epi_plot$epi_default_interval(year, max_bars = 20L), "month")
+})
+
+test_that("quarters are offered, fitted and drawn", {
+  expect_identical(unname(epi_plot$epi_intervals("2026-01-14")), unname(epi_plot$EPI_INTERVALS))
+  expect_identical(names(epi_plot$epi_intervals("2026-01")), c("Month", "Quarter", "Year"))
+  expect_identical(names(epi_plot$epi_intervals("2026")), "Year")
+  # Twenty years of months is over the bar budget; of quarters it is not.
+  expect_identical(epi_plot$epi_default_interval(date_span("2005-01-01", "2024-12-31")), "quarter")
+
+  expect_identical(
+    epi_plot$bin_end_date(as.Date(c("2024-01-01", "2024-10-01")), "quarter"),
+    as.Date(c("2024-03-31", "2024-12-31"))
+  )
+
+  meta <- data.frame(sample_collection_date = c("2024-01-20", "2024-03-02", "2024-11-05"))
+  binned <- epi_plot$build_epi_data(meta, interval = "quarter")
+  expect_identical(binned$date_bin, as.Date(c("2024-01-01", "2024-10-01")))
+  expect_identical(binned$count, c(2L, 1L))
+  # The two empty quarters count as zero in the average.
+  avg <- epi_plot$epi_moving_average(binned, window = 1, interval = "quarter")
+  expect_equal(avg$avg, c(2, 0, 0, 1))
+  expect_identical(epi_plot$epi_moving_avg_label(4, "quarter"), "4-quarter moving average")
+})
+
+test_that("the count axes name isolates, not cases", {
+  meta <- data.frame(sample_collection_date = date_span("2020-01-01", "2023-12-31"))
+  binned <- epi_plot$build_epi_data(meta, interval = "quarter")
+  p <- epi_plot$build_epi_ggplot(
+    binned,
+    list(mode = "stacked", show_cumulative = TRUE, interval = "quarter")
+  )
+  expect_identical(p$labels$y, "Isolates")
+  expect_identical(p$scales$get_scales("y")$secondary.axis$name, "Cumulative isolates")
+  expect_s3_class(ggplot2::ggplotGrob(p), "gtable")
+  cum <- epi_plot$build_epi_ggplot(binned, list(mode = "cumulative", interval = "quarter"))
+  expect_identical(cum$labels$y, "Cumulative isolates")
 })
 
 # --- epi_scale_choices -------------------------------------------------------

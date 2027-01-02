@@ -45,6 +45,21 @@ test_that("floor_date_bin rounds down to each interval's start", {
   )
 })
 
+test_that("floor_date_bin floors to calendar quarters", {
+  d <- as.Date(c("2026-01-01", "2026-03-31", "2026-04-01", "2026-09-30", "2026-12-31", NA))
+  expect_identical(
+    date_bins$floor_date_bin(d, "quarter"),
+    as.Date(c("2026-01-01", "2026-01-01", "2026-04-01", "2026-07-01", "2026-10-01", NA))
+  )
+  # A year-month has a quarter; a bare year does not.
+  expect_identical(
+    date_bins$floor_date_bin(c("2026-05", "2026"), "quarter"),
+    as.Date(c("2026-04-01", NA))
+  )
+  expect_identical(date_bins$floor_date_bin(c(NA, "junk"), "quarter"), as.Date(c(NA, NA)))
+  expect_length(date_bins$floor_date_bin(character(), "quarter"), 0L)
+})
+
 test_that("floor_date_bin weeks start on the ISO Monday", {
   # Wednesday and the Sunday of the same ISO week collapse onto one Monday;
   # the next day (Monday) must start a new bin rather than join it.

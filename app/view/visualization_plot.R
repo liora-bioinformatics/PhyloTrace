@@ -360,12 +360,12 @@ plot_types <- names(.ENGINES)
   Epi = list(
     title = "Epidemiological Curve",
     icon = "chart-column",
-    tagline = "Case counts binned over collection date",
+    tagline = "Isolate counts binned over collection date",
     image = "static/images/tiles/tile_epi.png",
     about = paste(
       "Collection dates binned into equal calendar intervals and drawn as one",
       "bar per interval. Each bar spans exactly one interval, so an interval",
-      "with no cases appears as a gap rather than a missing bar."
+      "with no isolates appears as a gap rather than a missing bar."
     ),
     badges = list(
       c("calendar-day", "Calendar bins"),
@@ -378,7 +378,7 @@ plot_types <- names(.ENGINES)
         "Stacked bars, optionally split by a metadata, custom, MLST or AMR",
         "variable"
       ),
-      "Square-blocks mode — one cell per case (a unit chart), suited to small series",
+      "Square-blocks mode — one cell per isolate (a unit chart), suited to small series",
       paste(
         "Cumulative mode — a running total, one line per group, labelled at",
         "its end point"
@@ -396,14 +396,14 @@ plot_types <- names(.ENGINES)
     reading = c(
       "Bar width" = paste(
         "One full binning interval; a gap between bars represents an interval",
-        "with no cases, not absent data."
+        "with no isolates, not absent data."
       ),
       "Centred vs trailing average" = paste(
         "A centred window has no phase lag, so its peak aligns with the bars';",
         "a trailing window is the mean of the N intervals ending at each point."
       ),
       "Cumulative curve" = paste(
-        "The total number of cases to date; its slope indicates the current",
+        "The total number of isolates to date; its slope indicates the current",
         "rate and a plateau indicates no further growth."
       ),
       "Stacked segment" = paste(
