@@ -387,6 +387,16 @@ HEATMAP_STYLE_DEFAULTS <- list(
   )
 }
 
+# A node and how many isolates it holds, where `sizes` (named by node) knows.
+.node_text <- function(node, sizes) {
+  n <- sizes[as.character(node)]
+  if (length(n) && !is.na(n)) {
+    sprintf("Node %s (%d isolates)", node, n)
+  } else {
+    sprintf("Node %s", node)
+  }
+}
+
 # The sidebar's list of clade highlights — one card per node the reader has
 # highlighted. The same card as a mapping layer and a heatmap panel, for the
 # same reason: it is a list of removable things configured in a sidebar. What it
@@ -395,7 +405,7 @@ HEATMAP_STYLE_DEFAULTS <- list(
 #
 # One button rather than two. A highlight is configured along a single axis —
 # what it is called and what colour it is — so both live in one dialog.
-.clade_layer_cards <- function(ns, clades) {
+.clade_layer_cards <- function(ns, clades, sizes = NULL) {
   if (!length(clades)) {
     return(shiny$div(
       class = "text-muted fst-italic mb-2 tree-layer-empty",
@@ -406,6 +416,7 @@ HEATMAP_STYLE_DEFAULTS <- list(
     class = "tree-layer-list",
     lapply(clades, function(cl) {
       captioned <- nzchar(cl$label %||% "")
+      node <- .node_text(cl$node, sizes)
       shiny$div(
         class = "tree-layer-card",
         shiny$div(
@@ -418,11 +429,11 @@ HEATMAP_STYLE_DEFAULTS <- list(
           shiny$div(
             class = "tree-layer_title",
             title = if (captioned) cl$label else NULL,
-            if (captioned) cl$label else sprintf("Node %s", cl$node)
+            if (captioned) cl$label else node
           ),
           shiny$div(
             class = "tree-layer_meta",
-            if (captioned) sprintf("Node %s", cl$node) else "No caption"
+            if (captioned) node else "No caption"
           )
         ),
         layer_action_btn(ns, "nj_clade_edit", cl$id, "pen", "Edit highlight"),
@@ -3310,10 +3321,7 @@ server <- function(
       # view leaves off the numbers that have no room.
       sizes <- node_sizes()[free]
       if (length(sizes)) {
-        free <- setNames(
-          free,
-          sprintf("Node %s (%d isolates)", free, sizes)
-        )
+        free <- setNames(free, vapply(free, .node_text, character(1), sizes))
       }
       updateVirtualSelect(
         inputId = "nj_parentnode",
@@ -3371,7 +3379,7 @@ server <- function(
     })
 
     output$nj_clade_layers_ui <- shiny$renderUI({
-      .clade_layer_cards(ns, nj_clades())
+      .clade_layer_cards(ns, nj_clades(), node_sizes())
     })
 
     # Which highlight the open dialog belongs to.

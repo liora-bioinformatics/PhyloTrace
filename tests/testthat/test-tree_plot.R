@@ -4807,21 +4807,25 @@ test_that("four nested captions are whole on the page and clear of each other", 
   }
 })
 
-# The node numbers as they come out on a page: their boxes, in mm.
+# The node numbers as they come out on a page: where they stand, in mm.
 .node_boxes <- function(nodes, width = 7, height = 9, turned = FALSE) {
   grDevices::pdf(NULL, width = width, height = height)
   on.exit(grDevices::dev.off())
   grid::grid.newpage()
   g <- impl$.node_label_grob(
-    nodes, impl$NODE_LABEL_SIZE, impl$NODE_LABEL_MIN, "black", "white", turned
+    nodes, impl$NODE_LABEL_SIZE, impl$NODE_LABEL_MIN, "black", turned
   )
-  box <- g$children[[2]]
+  point <- g$children[[1]]
+  text <- g$children[[2]]
+  size <- text$gp$fontsize / viz_fit$PT_PER_MM
+  w <- viz_fit$string_em(text$label) * size
+  h <- rep(0.72 * size, length(w))
   list(
-    x = as.numeric(box$x), y = as.numeric(box$y),
-    w = as.numeric(box$width), h = as.numeric(box$height),
-    label = g$children[[3]]$label,
-    points = length(g$children[[1]]$x),
-    size = g$children[[3]]$gp$fontsize / viz_fit$PT_PER_MM
+    x = as.numeric(text$x), y = as.numeric(text$y),
+    w = if (turned) h else w, h = if (turned) w else h,
+    label = text$label,
+    px = as.numeric(point$x), py = as.numeric(point$y),
+    size = size
   )
 }
 
@@ -4840,12 +4844,19 @@ test_that("no two node numbers overlap, and the largest clades keep theirs", {
     expect_identical(b$label[[1]], "251")
     expect_equal(b$size, impl$NODE_LABEL_MIN)
     # A node without a number still shows where it is.
-    expect_identical(b$points, 250L)
+    expect_length(b$px, 250L)
+    # No number stands on a node, and the nearest node is the one it names.
+    for (i in seq_along(b$label)) {
+      dx <- abs(b$px - b$x[[i]])
+      dy <- abs(b$py - b$y[[i]])
+      expect_false(any(dx < b$w[[i]] / 2 & dy < b$h[[i]] / 2))
+      expect_identical(nodes$label[[which.min(dx^2 + dy^2)]], b$label[[i]])
+    }
   }
   roomy <- .node_boxes(data.frame(x = c(0, 0.5), y = c(0, 0.5), label = c("9", "10")))
   expect_length(roomy$label, 2L)
   expect_equal(roomy$size, impl$NODE_LABEL_SIZE)
-  # A number at the edge of the panel is moved inside it.
+  # A number at the edge of the panel stands on the side with room.
   expect_gte(min(roomy$x - roomy$w / 2), 0)
 })
 

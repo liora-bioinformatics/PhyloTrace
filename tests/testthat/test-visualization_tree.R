@@ -1979,6 +1979,19 @@ test_that("a captioned tree tells the plot where its clades are", {
   )
 })
 
+test_that("a highlight's card says how many isolates its node holds", {
+  card <- function(label, sizes) {
+    clade <- list(id = "C1", node = "6", label = label, color = "#FF8888")
+    as.character(impl$.clade_layer_cards(identity, list(clade), sizes))
+  }
+  for (label in c("", "AmpC")) {
+    expect_match(card(label, c(`6` = 2L)), "Node 6 (2 isolates)", fixed = TRUE)
+    # No tree yet, or a node it does not have.
+    expect_match(card(label, NULL), "Node 6<", fixed = TRUE)
+    expect_match(card(label, c(`5` = 4L)), "Node 6<", fixed = TRUE)
+  }
+})
+
 test_that("the node picker says how many isolates a node holds", {
   testServer(
     visualization_tree$server,

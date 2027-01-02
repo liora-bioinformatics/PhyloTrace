@@ -65,7 +65,6 @@ box::use(
     grobTree,
     nullGrob,
     pointsGrob,
-    rectGrob,
     textGrob,
     viewport
   ],
@@ -7553,28 +7552,42 @@ tree_node_sizes <- function(tree, metadata, opts) {
   setNames(as.integer(node.depth(tree)[nodes]), nodes)
 }
 
-# Which of a set of boxes, centred at `x`, `y`, can be drawn without touching
-# one before it.
-.boxes_apart <- function(x, y, w, h) {
-  kept <- integer(0)
+# Where each number goes: the centre of its box beside its node, NA for a number
+# with no room. Takes the first corner of the node that is free, in the order
+# given, so what comes first in `x`, `y` is placed first.
+#
+# The node a number belongs to has to be the one nearest to it. That also keeps
+# the box off every other node.
+.place_beside <- function(x, y, w, h, gap, panel) {
+  at <- cbind(x = rep(NA_real_, length(x)), y = NA_real_)
   for (i in seq_along(x)) {
-    if (!any(
-      abs(x[kept] - x[[i]]) < (w[kept] + w[[i]]) / 2 &
-        abs(y[kept] - y[[i]]) < h
-    )) {
-      kept <- c(kept, i)
+    off <- c(w[[i]] / 2 + gap, h[[i]] / 2 + gap)
+    for (corner in list(c(-1, 1), c(-1, -1), c(1, 1), c(1, -1))) {
+      to <- c(x[[i]], y[[i]]) + corner * off
+      if (
+        all(to >= c(w[[i]], h[[i]]) / 2, to <= panel - c(w[[i]], h[[i]]) / 2) &&
+          !any((x[-i] - to[[1]])^2 + (y[-i] - to[[2]])^2 <= sum(off^2)) &&
+          !any(
+            abs(at[, 1] - to[[1]]) < (w + w[[i]]) / 2 &
+              abs(at[, 2] - to[[2]]) < (h + h[[i]]) / 2,
+            na.rm = TRUE
+          )
+      ) {
+        at[i, ] <- to
+        break
+      }
     }
   }
-  seq_along(x) %in% kept
+  at
 }
 
 # The node numbers as they are drawn, in the viewport they are drawn in: only
 # there is the distance between two nodes known, whatever the layout.
 #
-# A number stands on its own node, on a plate that keeps it legible over the
-# branches and highlights, and a node whose number has no room keeps a point.
-# `nodes` comes largest clade first, so those are the last to lose theirs.
-.node_label_grob <- function(nodes, size, min_size, ink, bg, turned) {
+# Every node has a point and its number stands beside it, with nothing behind
+# it, so the branching stays in view. `nodes` comes largest clade first, so
+# those are the last to lose their number.
+.node_label_grob <- function(nodes, size, min_size, ink, turned) {
   x <- convertX(unit(nodes$x, "npc"), "mm", valueOnly = TRUE)
   y <- convertY(unit(nodes$y, "npc"), "mm", valueOnly = TRUE)
   panel <- c(
@@ -7583,21 +7596,15 @@ tree_node_sizes <- function(tree, metadata, opts) {
   )
   ems <- viz_fit$string_em(nodes$label)
   for (s in seq(size, min(size, min_size), length.out = 8L)) {
-    w <- (ems + 0.4) * s
-    h <- rep(1.1 * s, length(w))
+    w <- (ems + 0.1) * s
+    h <- rep(0.8 * s, length(w))
     # A turned panel lies on its side, so its text is set the other way.
-    if (turned) {
-      side <- w
-      w <- h
-      h <- side
-    }
-    at_x <- pmax(pmin(x, panel[[1]] - w / 2), w / 2)
-    at_y <- pmax(pmin(y, panel[[2]] - h / 2), h / 2)
-    shown <- if (turned) {
-      .boxes_apart(at_y, at_x, h, w[[1]])
+    at <- if (turned) {
+      .place_beside(x, y, h, w, 0.25 * s, panel)
     } else {
-      .boxes_apart(at_x, at_y, w, h[[1]])
+      .place_beside(x, y, w, h, 0.25 * s, panel)
     }
+    shown <- !is.na(at[, 1])
     if (all(shown)) {
       break
     }
@@ -7611,17 +7618,10 @@ tree_node_sizes <- function(tree, metadata, opts) {
       size = mm(0.45 * s),
       gp = gpar(col = ink)
     ),
-    rectGrob(
-      mm(at_x[shown]),
-      mm(at_y[shown]),
-      mm(w[shown]),
-      mm(h[shown]),
-      gp = gpar(fill = bg, col = NA)
-    ),
     textGrob(
       nodes$label[shown],
-      mm(at_x[shown]),
-      mm(at_y[shown]),
+      mm(at[shown, 1]),
+      mm(at[shown, 2]),
       rot = if (turned) 90 else 0,
       gp = gpar(col = ink, fontsize = s * viz_fit$PT_PER_MM)
     )
@@ -7644,7 +7644,6 @@ tree_node_layer <- function(opts, tree, tree_data) {
   nodes <- as.data.frame(tree_data)[!tree_data$isTip, c("x", "y", "node")]
   nodes$label <- as.character(nodes$node)
   nodes <- nodes[order(-node.depth(tree)[nodes$node], nodes$node), ]
-  bg <- opts$bg %||% "#ffffff"
   layer(
     geom = geom_node_number,
     stat = "identity",
@@ -7657,7 +7656,6 @@ tree_node_layer <- function(opts, tree, tree_data) {
       size = .furniture_size(opts, NODE_LABEL_SIZE),
       min_size = .furniture_size(opts, NODE_LABEL_MIN),
       ink = opts$line_color,
-      bg = if (col2rgb(bg, alpha = TRUE)[[4]] == 0) "#ffffff" else bg,
       turned = tree_turned(opts)
     ))
   )
