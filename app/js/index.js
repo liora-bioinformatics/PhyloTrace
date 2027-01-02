@@ -61,6 +61,15 @@ document.addEventListener("input", function (event) {
   }
 });
 
+// The colour picker opens outside the dialog it belongs to, and Bootstrap hands
+// the focus back to the dialog from anywhere outside it: a hex code could not be
+// typed. Caught on the window, ahead of Bootstrap's listener on the document.
+window.addEventListener("focusin", function (event) {
+  if (event.target.closest && event.target.closest(".pcr-app")) {
+    event.stopPropagation();
+  }
+}, true);
+
 // Fades out and cleans up the initial splash loading screen upon initial Shiny idle.
 $(document).one("shiny:idle", function () {
   setTimeout(function () {
