@@ -22,6 +22,7 @@ box::use(
   cowplot[draw_grob, ggdraw],
   ggplot2[
     aes,
+    fortify,
     geom_text,
     geom_tile,
     geom_rect,
@@ -2281,6 +2282,12 @@ tree_image_height_in <- function(opts, panel_in) {
   if (!.is_circular(opts)) {
     return(panel_in)
   }
+  .disc_in(opts, panel_in) - sum(.clade_trim_in(opts, panel_in)[c("top", "bottom")])
+}
+
+# Side of the square a radial drawing fits in, margin included, before the sides
+# no caption reaches are trimmed.
+.disc_in <- function(opts, panel_in) {
   .drawn_panel_in(opts, panel_in) * COORD_POLAR_FRAC +
     PLOT_MARGIN_IN * .scale_of(opts)
 }
@@ -2310,6 +2317,9 @@ tree_image_height_in <- function(opts, panel_in) {
 #' so the panel's own right-hand ring stands between the drawing and the first
 #' key whatever the margin does.
 #'
+#' Less what a clade caption reserved on the sides it does not reach
+#' (`.clade_trim_in()`), with or without guides.
+#'
 #' @param opts List. Resolved tree options.
 #' @param panel_in Numeric. The panel's side, in inches.
 #' @param legend_in Numeric. Width the guide box was reserved, in inches.
@@ -2319,7 +2329,8 @@ tree_image_width_in <- function(opts, panel_in, legend_in = 0) {
   if (!.is_circular(opts)) {
     return(panel_in + legend_in)
   }
-  disc <- tree_image_height_in(opts, panel_in)
+  disc <- .disc_in(opts, panel_in) -
+    sum(.clade_trim_in(opts, panel_in)[c("left", "right")])
   if (!.has_guides(opts)) {
     return(disc)
   }
@@ -2339,7 +2350,9 @@ tree_image_width_in <- function(opts, panel_in, legend_in = 0) {
 #' The right edge is the exception, and only when there are guides: a negative
 #' margin there does not crop the ring, it pushes the guide box that many
 #' inches past the edge of the paper. So that side keeps its ordinary margin
-#' and the ring under the box stays, which `tree_image_width_in()` counts.
+#' and the ring under the box stays, which `tree_image_width_in()` counts. What
+#' a caption leaves blank there is taken out of the space before the box
+#' instead (`legend.box.spacing` in the builder).
 #'
 #' @param opts List. Resolved tree options.
 #' @param panel_in Numeric. The panel's side, in inches.
@@ -2352,7 +2365,11 @@ tree_plot_margin_in <- function(opts, panel_in) {
   }
   crop <- edge -
     (1 - COORD_POLAR_FRAC) / 2 * .drawn_panel_in(opts, panel_in)
-  c(crop, if (.has_guides(opts)) edge else crop, crop, crop)
+  out <- crop - .clade_trim_in(opts, panel_in)
+  if (.has_guides(opts)) {
+    out[["right"]] <- edge
+  }
+  unname(out)
 }
 
 # Branch-label type size, at the reader's text scale. Which branches can hold
@@ -4041,7 +4058,15 @@ tree_panel_squeeze <- function(opts, panel_in, legend_in = 0) {
   if (!isTRUE(is.finite(panel_in) && panel_in > 0) || !isTRUE(room > 0)) {
     return(1)
   }
-  .clamp(room / panel_in, 0.2, 1)
+  k <- .clamp(room / panel_in, 0.2, 1)
+  if (k < 1 && .is_circular(opts)) {
+    # The sides no caption reaches are trimmed off the image, which leaves the
+    # disc that much more. Measured on the smaller panel, where least is trimmed.
+    opts$panel_squeeze <- k
+    trim <- .clade_trim_in(opts, panel_in)[c("left", "right")]
+    k <- .clamp((room + sum(trim) / per_in) / panel_in, 0.2, 1)
+  }
+  k
 }
 
 # The panel a radial figure is really drawn on, which is not the one the
@@ -7086,6 +7111,102 @@ CLADE_PALETTE <- c(
   (.clade_gaps_mm(opts) + text_mm) / 25.4
 }
 
+#' The tip rows each captioned highlight of a circular tree spans.
+#'
+#' A caption is set outward from its own clade, so which sides of the disc it
+#' reaches depends on where the tree puts that clade. The canvas is sized
+#' without the tree, so the rows are found once and carried on the options as
+#' `opts$clade_rows`, for the canvas and the builder alike. Without them the
+#' caption column is kept all the way round.
+#'
+#' @param opts List. Tree options.
+#' @param tree phylo Object, as passed to the builder, or NULL.
+#' @param metadata Data frame or NULL. As passed to the builder.
+#' @return list(n_tip, rows), `rows` holding `label`, `lo` and `hi`. NULL where
+#'   nothing is captioned outside a disc.
+#' @export
+tree_clade_rows <- function(opts, tree, metadata) {
+  caps <- if (.is_circular(opts)) .clade_captions(opts)
+  if (!length(caps) || is.null(tree)) {
+    return(NULL)
+  }
+  td <- as.data.frame(fortify(.rooted_tree(tree, metadata, opts)))
+  caps <- Filter(function(cl) cl$node %in% td$node, caps)
+  if (!length(caps)) {
+    return(NULL)
+  }
+  rows <- lapply(caps, function(cl) {
+    y <- range(.clade_tip_rows(td, cl$node)$y)
+    data.frame(label = cl$label, lo = y[[1]], hi = y[[2]])
+  })
+  list(n_tip = sum(td$isTip), rows = do.call(rbind, rows))
+}
+
+# Largest cosine between a direction and any angle of an arc, in degrees.
+.arc_cos <- function(from, to, towards) {
+  if (to - from >= 360 || (towards - from) %% 360 <= to - from) {
+    return(1)
+  }
+  max(cos((c(from, to) - towards) * pi / 180))
+}
+
+# Inches of the caption column that stay blank on each side of the disc.
+#
+# The column is a ring, because the axis it is solved into is a radius, but a
+# caption fills only the piece of it beside its own clade. The rest used to be
+# paper: one caption on the left of the disc held the legend off its right by
+# the caption's whole length (PB-148).
+#
+# Top and bottom are trimmed alike, because the guide box is centred on the disc
+# and sized to the height of the image.
+.clade_trim_in <- function(opts, panel_in) {
+  none <- c(top = 0, right = 0, bottom = 0, left = 0)
+  at <- opts$clade_rows
+  open <- suppressWarnings(as.numeric(opts$open_angle %||% NA_real_))
+  if (is.null(at) || length(open) != 1L || is.na(open) || !.is_circular(opts)) {
+    return(none)
+  }
+  ring_in <- .clade_edge_in(opts)
+  if (!ring_in) {
+    return(none)
+  }
+  mm <- .scale_of(opts) / 25.4
+  size <- .clade_label_size(opts)
+  # Where the column starts, and how far past it the bar and each caption reach.
+  rim <- max(.drawn_panel_in(opts, panel_in) * TREE_RADIAL_FRAC - ring_in, 0)
+  bar <- rim + (CLADE_BAR_GAP_MM + CLADE_BAR_MM) * mm
+  ems <- viz_fit$string_em(
+    vapply(at$rows$label, function(x) .clade_caption_text(opts, x), "")
+  )
+  end <- bar + CLADE_TEXT_GAP_MM * mm + ems * size * CLADE_TEXT_SLACK / 25.4
+  # ggtree turns a caption by its rank among the nodes and places it by its row,
+  # which differ by up to two rows.
+  row <- 360 / .radial_y_limit(at$n_tip, open)
+  lo <- at$rows$lo * row
+  hi <- at$rows$hi * row
+  mid <- (lo + hi) / 2
+
+  reach <- vapply(c(top = 90, right = 0, bottom = 270, left = 180), function(to) {
+    max(vapply(seq_along(mid), function(i) {
+      max(
+        bar * .arc_cos(lo[[i]] - row, hi[[i]] + row, to),
+        end[[i]] * .arc_cos(mid[[i]] - 2 * row, mid[[i]] + 2 * row, to) +
+          size / 25.4
+      )
+    }, numeric(1)))
+  }, numeric(1))
+  past <- reach - rim
+  trim <- ring_in - ifelse(past > 0, past + CLADE_TAIL_GAP_MM * mm, 0)
+  trim <- pmin(pmax(trim, 0), ring_in)
+  trim[c("top", "bottom")] <- min(trim[c("top", "bottom")])
+  if (.has_guides(opts)) {
+    # The blank corner of the panel beside the guides grew with the column too.
+    trim[["right"]] <- trim[["right"]] +
+      ring_in / TREE_RADIAL_FRAC * (1 - COORD_POLAR_FRAC) / 2
+  }
+  trim
+}
+
 # The tips under a node, found by walking the parent links down from it. The
 # bar beside a clade spans exactly these rows.
 .clade_tip_rows <- function(tree_data, node) {
@@ -7504,6 +7625,17 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   )
 }
 
+# The tree rooted on the outgroup the reader chose, if any.
+.rooted_tree <- function(tree, metadata, opts) {
+  if (!is.null(opts$root) && !identical(opts$root, "Automatic")) {
+    og <- which(metadata$isolate == opts$root)
+    if (length(og)) {
+      tree <- root(tree, outgroup = og, resolve.root = TRUE)
+    }
+  }
+  tree
+}
+
 .build_tree_ggtree <- function(tree, metadata, opts) {
   # Attach ggplot2 namespace if unattached (required for ggtreeExtra::geom_fruit)
   if (!"package:ggplot2" %in% search()) {
@@ -7525,12 +7657,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     tree$edge.length[tree$edge.length < 0] <- 0
   }
 
-  if (!is.null(opts$root) && !identical(opts$root, "Automatic")) {
-    og <- which(metadata$isolate == opts$root)
-    if (length(og)) {
-      tree <- root(tree, outgroup = og, resolve.root = TRUE)
-    }
-  }
+  tree <- .rooted_tree(tree, metadata, opts)
 
   # Branch lengths as drawn (see that section). The read-outs each mode carries
   # are settled before anything below reads them, and the true distance of every
@@ -8211,7 +8338,10 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       # (`tree_plot_margin_in`), so a box justified to the top of the *plot*
       # starts above the top of the paper.
       legend.justification = if (circular) "centre" else "top",
-      legend.box.spacing = unit(4, "pt"),
+      # Below zero beside a disc whose caption column is blank on this side:
+      # the guide box then stands over that blank ring.
+      legend.box.spacing = unit(4, "pt") -
+        unit(.clade_trim_in(opts, panel_in)[["right"]], "in"),
       # A shade over the keys rather than ggplot2's 1.2: the title is the
       # longest string in the box and the box is a column of the figure, so
       # every point of it is width taken from the tree.

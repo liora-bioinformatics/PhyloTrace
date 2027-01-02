@@ -2066,8 +2066,8 @@ server <- function(
       tree_base_opts(),
       viz_metadata() %||% data.frame()
     ))
-    tree_base_opts <- shiny$reactive(
-      tree_plot$tree_distance_marks(list(
+    tree_base_opts <- shiny$reactive({
+      opts <- tree_plot$tree_distance_marks(list(
         # Layout / rooting.
         root = fitted$nj_root_isolate,
         layout = fitted$nj_layout,
@@ -2156,7 +2156,11 @@ server <- function(
         # and adjustable after; only a radial layout uses it.
         open_angle = fitted$nj_open_angle
       ))
-    )
+      # Which sides of a circular tree its clade captions reach, for the canvas
+      # and the builder alike.
+      opts$clade_rows <- tree_plot$tree_clade_rows(opts, tree_obj(), viz_metadata())
+      opts
+    })
 
     # How big the canvas has to be for this plot's contents, in inches.
     #

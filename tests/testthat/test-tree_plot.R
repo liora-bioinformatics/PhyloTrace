@@ -4521,6 +4521,100 @@ test_that("captions grow with the reader's text size", {
   expect_lt(impl$.clade_edge_in(small), impl$.clade_edge_in(large))
 })
 
+# A circular tree with one captioned clade, as the view hands it to the engine.
+.disc_caption <- function(f, node, ...) {
+  opts <- .clade_opts(
+    layout = "circular",
+    tiplab_show = FALSE,
+    open_angle = 50,
+    layers = list(.tile_layer("L1", "ward", "Set1")),
+    clades = list(list(
+      node = node,
+      color = "#4E79A7",
+      label = "AmpC derepressed (n = 51)"
+    )),
+    ...
+  )
+  opts$clade_rows <- tree_plot$tree_clade_rows(opts, f$tree, f$meta)
+  tree_plot$resolve_text_geometry(opts, f$meta)
+}
+
+test_that("a circular caption takes room only on the side it is set", {
+  # PB-148: one caption on the left held the legend off the right of the disc.
+  f <- .annot_fixture(60)
+  none <- .clade_opts(
+    layout = "circular",
+    tiplab_show = FALSE,
+    open_angle = 50,
+    layers = list(.tile_layer("L1", "ward", "Set1"))
+  )
+  bare <- tree_plot$tree_canvas_in(
+    tree_plot$resolve_text_geometry(none, f$meta),
+    f$meta
+  )
+
+  sides <- character(0)
+  for (node in 62:119) {
+    opts <- .disc_caption(f, node)
+    at <- opts$clade_rows$rows
+    angle <- mean(c(at$lo, at$hi)) * 360 / impl$.radial_y_limit(60, 50)
+    side <- if (abs(angle - 180) < 20) "left" else if (abs(angle - 90) < 20) "top"
+    if (is.null(side) || at$hi - at$lo > 8) {
+      next
+    }
+    sides <- c(sides, side)
+    canvas <- tree_plot$tree_canvas_in(opts, f$meta)
+    column <- impl$.clade_edge_in(opts)
+    grown <- canvas$canvas_in - bare$canvas_in
+    if (side == "left") {
+      expect_lte(grown, column + 0.01)
+    } else {
+      expect_lt(grown, column / 2)
+      expect_gt(canvas$height_in, bare$height_in + column)
+    }
+  }
+  expect_setequal(unique(sides), c("left", "top"))
+})
+
+test_that("a circular caption is whole on the page wherever its clade is", {
+  f <- .annot_fixture(40)
+  text <- "AmpC derepressed (n = 51)"
+  for (page in list(NULL, viz_fit$print_target(TRUE, 170, 0.5, 7))) {
+    for (node in c(43, 50, 58, 66, 74)) {
+      opts <- .disc_caption(f, node, print = page)
+      if (!is.null(page)) {
+        opts <- tree_plot$tree_print_opts(opts, f$meta)
+      }
+      canvas <- tree_plot$tree_canvas_in(opts, f$meta)
+      p <- tree_plot$build_tree_ggtree(f$tree, f$meta, opts)
+      marks <- page_marks(
+        function() suppressWarnings(print(p)),
+        canvas$canvas_in,
+        canvas$height_in
+      )
+      expect_identical(marks$off, character(0), label = paste("node", node))
+      expect_true(
+        impl$.clade_caption_text(opts, text) %in% marks$shown ||
+          !is.null(page)
+      )
+    }
+  }
+})
+
+test_that("the rows a caption is placed by are the ones the tree draws", {
+  f <- .annot_fixture(30)
+  opts <- .disc_caption(f, 40, root = "isolate-07")
+  tree <- impl$.rooted_tree(f$tree, f$meta, opts)
+  drawn <- suppressMessages(ggtree::ggtree(tree, layout = "fan", open.angle = 50))
+  y <- impl$.clade_tip_rows(drawn$data, 40)$y
+  expect_equal(c(opts$clade_rows$rows$lo, opts$clade_rows$rows$hi), range(y))
+  expect_equal(opts$clade_rows$n_tip, 30)
+
+  # A linear tree has its captions on one side already.
+  opts$layout <- "rectangular"
+  expect_null(tree_plot$tree_clade_rows(opts, f$tree, f$meta))
+})
+
 test_that("an inward tree highlights without captioning", {
   # Nothing can be written past the tips of a tree that hangs from the rim —
   # the space there is the middle of the disc. The wash still reads.

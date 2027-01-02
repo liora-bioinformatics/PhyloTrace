@@ -1954,6 +1954,31 @@ test_that("the highlights reach the plot as records", {
   )
 })
 
+test_that("a captioned circular tree tells the plot where its clades are", {
+  testServer(
+    visualization_tree$server,
+    args = .clade_args(local_tempdir()),
+    {
+      set_tree_inputs(session)
+      session$flushReact()
+      session$setInputs(nj_parentnode = "5")
+      session$flushReact()
+      nj_clades(lapply(nj_clades(), function(cl) {
+        cl$label <- "Outbreak"
+        cl
+      }))
+      tree_obj(ape::read.tree(text = "((a:1,b:1):1,(c:1,d:1):1);"))
+      session$flushReact()
+      expect_null(tree_opts()$clade_rows)
+
+      set_fitted("nj_layout", "circular")
+      session$flushReact()
+      expect_equal(tree_opts()$clade_rows$n_tip, 4)
+      expect_identical(tree_opts()$clade_rows$rows$label, "Outbreak")
+    }
+  )
+})
+
 test_that("a highlight is dropped when its node leaves the tree", {
   # A Generate on a smaller selection leaves fewer internal nodes than the
   # highlight was added against, and geom_hilight errors on one the tree does
