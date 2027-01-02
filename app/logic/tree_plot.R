@@ -12,7 +12,6 @@ box::use(
     geom_treescale,
     geom_rootedge,
     geom_hilight,
-    geom_nodelab,
     gheatmap,
     theme_tree,
   ],
@@ -22,15 +21,19 @@ box::use(
   cowplot[draw_grob, ggdraw],
   ggplot2[
     aes,
+    draw_key_blank,
     fortify,
+    Geom,
     geom_text,
     geom_tile,
     geom_rect,
     geom_segment,
     ggplotGrob,
+    ggproto,
     ggsave,
     guide_colourbar,
     guide_legend,
+    layer,
     theme,
     element_text,
     element_rect,
@@ -48,13 +51,24 @@ box::use(
     scale_y_continuous,
     expansion,
   ],
-  ape[node.depth.edgelength, root],
-  stats[dist, hclust, median, quantile, setNames],
+  ape[node.depth, node.depth.edgelength, root],
+  stats[dist, hclust, isoreg, median, quantile, setNames],
   utils[head],
   RColorBrewer[brewer.pal, brewer.pal.info],
   viridisLite[viridis],
-  grDevices[colorRampPalette],
-  grid[grobTree, nullGrob, viewport],
+  grDevices[col2rgb, colorRampPalette, rgb],
+  grid[
+    convertX,
+    convertY,
+    delayGrob,
+    gpar,
+    grobTree,
+    nullGrob,
+    pointsGrob,
+    rectGrob,
+    textGrob,
+    viewport
+  ],
   rlang[`%||%`],
 )
 
@@ -678,9 +692,14 @@ POINT_STROKE_PT <- 96 / 25.4 / 2 * viz_fit$PT_PER_LWD
 # own default, named so a print target can thicken it.
 AXIS_LINE_WIDTH <- 0.5
 
-# Type size for the internal node numbers, in millimetres — ggplot2's own text
-# default, so node view looks the same as it always did at text scale 1.
+# Type sizes for the internal node numbers, in millimetres: what they are set at
+# where there is room for all of them, and the least they shrink to before the
+# ones that still collide are left off.
 NODE_LABEL_SIZE <- 3.88
+NODE_LABEL_MIN <- 2.1
+
+# Opacity of the tree under the node numbers.
+NODE_VIEW_ALPHA <- 0.5
 
 
 #' Round tick positions for a whole-tree distance axis
@@ -6191,8 +6210,10 @@ tree_header_drawn <- function(size, scale = 1, floor = HEADER_SIZE_MIN) {
     bar_x <- limit + CLADE_BAR_GAP_MM * scale / 25.4 * per_in
     clade <- list(
       x = bar_x,
+      step = CLADE_BAR_STEP_MM * scale / 25.4 * per_in,
       text_x = bar_x +
-        (CLADE_BAR_MM + CLADE_TEXT_GAP_MM) * scale / 25.4 * per_in
+        (CLADE_BAR_MM + .clade_steps_mm(opts) + CLADE_TEXT_GAP_MM) *
+          scale / 25.4 * per_in
     )
     limit <- grown
   }
@@ -6915,6 +6936,14 @@ CLADE_BAR_GAP_MM <- 2.4
 CLADE_TEXT_GAP_MM <- 1.4
 CLADE_TAIL_GAP_MM <- 1.4
 
+# From one bar column to the next, where clades are nested.
+CLADE_BAR_STEP_MM <- 2.2
+
+# Height a caption takes of the column, in multiples of its type size, and the
+# linewidth of the connector from a caption to its bar.
+CLADE_LINE_EM <- 1.15
+CLADE_LEADER_WIDTH <- 0.35
+
 # Millimetres one ggplot2 `linewidth` draws, so a stroke that has to match a
 # width booked in millimetres can be asked for in the units it was booked in.
 LINEWIDTH_MM <- 72.27 / 96
@@ -7019,8 +7048,14 @@ CLADE_PALETTE <- c(
 
 # The part of the caption column that is not text.
 .clade_gaps_mm <- function(opts) {
-  (CLADE_BAR_MM + CLADE_BAR_GAP_MM + CLADE_TEXT_GAP_MM + CLADE_TAIL_GAP_MM) *
+  (CLADE_BAR_MM + CLADE_BAR_GAP_MM + CLADE_TEXT_GAP_MM + CLADE_TAIL_GAP_MM +
+     .clade_steps_mm(opts)) *
     .scale_of(opts)
+}
+
+# Millimetres the bar columns past the first take, at scale 1.
+.clade_steps_mm <- function(opts) {
+  (max(opts$clade_rows$rows$col, 1L) - 1L) * CLADE_BAR_STEP_MM
 }
 
 # Inches the caption column may claim.
@@ -7111,35 +7146,105 @@ CLADE_PALETTE <- c(
   (.clade_gaps_mm(opts) + text_mm) / 25.4
 }
 
-#' The tip rows each captioned highlight of a circular tree spans.
+#' The tip rows and the bar column of each captioned highlight.
 #'
-#' A caption is set outward from its own clade, so which sides of the disc it
-#' reaches depends on where the tree puts that clade. The canvas is sized
-#' without the tree, so the rows are found once and carried on the options as
-#' `opts$clade_rows`, for the canvas and the builder alike. Without them the
-#' caption column is kept all the way round.
+#' How many bar columns the captions need depends on how the clades nest, and on
+#' a circular tree which sides of the disc they reach depends on where the tree
+#' puts them. The canvas is sized without the tree, so the rows are found once
+#' and carried on the options as `opts$clade_rows`, for the canvas and the
+#' builder alike.
 #'
 #' @param opts List. Tree options.
 #' @param tree phylo Object, as passed to the builder, or NULL.
 #' @param metadata Data frame or NULL. As passed to the builder.
-#' @return list(n_tip, rows), `rows` holding `label`, `lo` and `hi`. NULL where
-#'   nothing is captioned outside a disc.
+#' @return list(n_tip, rows), `rows` as `.clade_table()` returns them. NULL where
+#'   nothing is captioned.
 #' @export
 tree_clade_rows <- function(opts, tree, metadata) {
-  caps <- if (.is_circular(opts)) .clade_captions(opts)
-  if (!length(caps) || is.null(tree)) {
+  if (!length(.clade_captions(opts)) || is.null(tree)) {
     return(NULL)
   }
   td <- as.data.frame(fortify(.rooted_tree(tree, metadata, opts)))
-  caps <- Filter(function(cl) cl$node %in% td$node, caps)
-  if (!length(caps)) {
+  rows <- .clade_table(td, .clade_captions(opts))
+  if (is.null(rows)) {
     return(NULL)
   }
-  rows <- lapply(caps, function(cl) {
-    y <- range(.clade_tip_rows(td, cl$node)$y)
-    data.frame(label = cl$label, lo = y[[1]], hi = y[[2]])
+  list(n_tip = sum(td$isTip), rows = rows)
+}
+
+# One row per highlight the tree holds, largest clade first, so nothing drawn
+# from it depends on the order they were added in: `node`, `label`, `color`, the
+# tip rows `lo` to `hi`, and the bar column `col`. Clades of one tree are either
+# nested or apart, so a clade goes one column outside the clades within it.
+.clade_table <- function(tree_data, clades) {
+  rows <- lapply(clades, function(cl) {
+    y <- if (cl$node %in% tree_data$node) {
+      .clade_tip_rows(tree_data, cl$node)$y
+    }
+    y <- y[is.finite(y)]
+    if (!length(y)) {
+      return(NULL)
+    }
+    data.frame(
+      node = cl$node,
+      label = cl$label,
+      color = cl$color,
+      lo = min(y),
+      hi = max(y),
+      col = 1L,
+      stringsAsFactors = FALSE
+    )
   })
-  list(n_tip = sum(td$isTip), rows = do.call(rbind, rows))
+  rows <- do.call(rbind, rows)
+  if (is.null(rows)) {
+    return(NULL)
+  }
+  rows <- rows[order(rows$lo - rows$hi, rows$node), , drop = FALSE]
+  rownames(rows) <- NULL
+  for (i in rev(seq_len(nrow(rows)))) {
+    after <- seq_len(nrow(rows)) > i
+    inside <- after & rows$lo >= rows$lo[[i]] & rows$hi <= rows$hi[[i]]
+    rows$col[[i]] <- 1L + max(rows$col[inside], 0L)
+  }
+  rows
+}
+
+# Rows the captions are set at: each in the middle of its clade, moved by as
+# little as keeps neighbours `sep` rows apart between `lo` and `hi`. `turn` is
+# the whole circle in rows on a radial tree, where the last meets the first.
+.clade_caption_rows <- function(mid, sep, lo, hi, turn = Inf) {
+  n <- length(mid)
+  o <- order(mid)
+  at <- mid[o]
+  if (n < 2L || min(diff(at), at[[1]] + turn - at[[n]]) >= sep) {
+    return(mid)
+  }
+  step <- seq_len(n) * min(sep, (hi - lo) / (n - 1))
+  # Least squares under a minimum spacing is a monotone fit of what is left once
+  # the spacing is taken off.
+  fit <- isoreg(at - step)$yf
+  mid[o] <- pmin(pmax(fit, lo - step[[1]]), hi - step[[n]]) + step
+  mid
+}
+
+# Inches from the centre of a disc to where its caption column starts.
+.clade_rim_in <- function(opts, panel_in) {
+  max(
+    .drawn_panel_in(opts, panel_in) * TREE_RADIAL_FRAC - .clade_edge_in(opts),
+    0
+  )
+}
+
+# The same solve for a disc, whose rows are as tall as the arc they take where
+# the captions start.
+.clade_ring_rows <- function(opts, rows, n_tip, open_angle, panel_in) {
+  mid <- (rows$lo + rows$hi) / 2
+  turn <- .radial_y_limit(n_tip, open_angle)
+  text_mm <- .clade_rim_in(opts, panel_in) * 25.4 +
+    (CLADE_BAR_GAP_MM + CLADE_BAR_MM + .clade_steps_mm(opts) +
+       CLADE_TEXT_GAP_MM) * .scale_of(opts)
+  sep <- CLADE_LINE_EM * .clade_label_size(opts) * turn / (2 * pi * text_mm)
+  .clade_caption_rows(mid, sep, sep / 2, turn - sep / 2, turn)
 }
 
 # Largest cosine between a direction and any angle of an arc, in degrees.
@@ -7173,23 +7278,25 @@ tree_clade_rows <- function(opts, tree, metadata) {
   mm <- .scale_of(opts) / 25.4
   size <- .clade_label_size(opts)
   # Where the column starts, and how far past it the bar and each caption reach.
-  rim <- max(.drawn_panel_in(opts, panel_in) * TREE_RADIAL_FRAC - ring_in, 0)
-  bar <- rim + (CLADE_BAR_GAP_MM + CLADE_BAR_MM) * mm
+  rim <- .clade_rim_in(opts, panel_in)
+  bar <- rim +
+    (CLADE_BAR_GAP_MM + CLADE_BAR_MM + (at$rows$col - 1) * CLADE_BAR_STEP_MM) *
+      mm
   ems <- viz_fit$string_em(
     vapply(at$rows$label, function(x) .clade_caption_text(opts, x), "")
   )
-  end <- bar + CLADE_TEXT_GAP_MM * mm + ems * size * CLADE_TEXT_SLACK / 25.4
+  end <- max(bar) + CLADE_TEXT_GAP_MM * mm + ems * size * CLADE_TEXT_SLACK / 25.4
   # ggtree turns a caption by its rank among the nodes and places it by its row,
   # which differ by up to two rows.
   row <- 360 / .radial_y_limit(at$n_tip, open)
   lo <- at$rows$lo * row
   hi <- at$rows$hi * row
-  mid <- (lo + hi) / 2
+  mid <- .clade_ring_rows(opts, at$rows, at$n_tip, open, panel_in) * row
 
   reach <- vapply(c(top = 90, right = 0, bottom = 270, left = 180), function(to) {
     max(vapply(seq_along(mid), function(i) {
       max(
-        bar * .arc_cos(lo[[i]] - row, hi[[i]] + row, to),
+        bar[[i]] * .arc_cos(lo[[i]] - row, hi[[i]] + row, to),
         end[[i]] * .arc_cos(mid[[i]] - 2 * row, mid[[i]] + 2 * row, to) +
           size / 25.4
       )
@@ -7255,95 +7362,158 @@ tree_clade_rows <- function(opts, tree, metadata) {
   tree_data
 }
 
-# The wash behind each highlighted clade.
+# The wash behind each highlighted clade, a clade in front of the one it is
+# nested in.
 #
-# Added in reverse so the *first* highlight ends up deepest in the stack: each
-# `to.bottom` rect is inserted at the bottom as it is added, which would
-# otherwise bury a clade nested inside one the reader added earlier.
+# A nested wash is opaque, in the colour the translucent one comes out as over
+# the plain background: laid over its parent's it would blend into a colour that
+# is on no card of the clade list.
 tree_clade_layers <- function(opts, tree_data) {
-  clades <- .clade_records(opts)
   # A highlight on a node this tree does not have cannot be drawn, and asking
   # for one is an error rather than an empty layer. It is reachable: a Generate
   # on a smaller isolate selection leaves fewer internal nodes than the
   # highlight was added against.
-  clades <- Filter(function(cl) cl$node %in% tree_data$node, clades)
-  if (!length(clades)) {
+  rows <- .clade_table(tree_data, .clade_records(opts))
+  if (is.null(rows)) {
     return(NULL)
   }
   frame <- .aligned_clade_data(opts, tree_data)
-  lapply(rev(clades), function(cl) {
+  # Added in reverse, because each `to.bottom` rect goes in under the last.
+  lapply(rev(seq_len(nrow(rows))), function(i) {
+    above <- seq_len(nrow(rows)) < i
+    nested <- any(
+      above & rows$lo <= rows$lo[[i]] & rows$hi >= rows$hi[[i]]
+    )
     geom_hilight(
       data = frame,
-      node = cl$node,
-      fill = cl$color,
-      alpha = CLADE_ALPHA,
+      node = rows$node[[i]],
+      fill = if (nested) .clade_tint(rows$color[[i]], opts$bg) else rows$color[[i]],
+      alpha = if (nested) 1 else CLADE_ALPHA,
       to.bottom = TRUE
     )
   })
 }
 
+# A highlight's colour as its wash shows it over the background.
+.clade_tint <- function(color, bg) {
+  over <- col2rgb(bg %||% "#ffffff", alpha = TRUE)
+  over <- if (over[[4]] == 0) rep(255, 3) else over[1:3]
+  mix <- CLADE_ALPHA * col2rgb(color)[, 1] + (1 - CLADE_ALPHA) * over
+  rgb(mix[[1]], mix[[2]], mix[[3]], maxColorValue = 255)
+}
+
 # The bar and caption beside each highlighted clade.
 #
-# Two layers for the whole set rather than two per clade, and the colours are
-# passed as a per-row parameter rather than mapped: a mapped colour would open a
-# scale and put a guide in the legend box, and the bar already sits next to the
-# thing it names.
+# One layer of each for the whole set rather than one per clade, and the colours
+# are passed as a per-row parameter rather than mapped: a mapped colour would
+# open a scale and put a guide in the legend box, and the bar already sits next
+# to the thing it names.
 #
 # The bar takes the clade's colour and the caption takes the figure's ink. A
 # caption set in its own highlight's colour is the one piece of type here that
 # has no room to be fitted — it is as wide as what was typed — so it is the one
 # piece that cannot afford to be set in a colour chosen for a wash.
-tree_cladelab_layers <- function(opts, tree_data, at) {
-  caps <- .clade_captions(opts)
-  if (!length(caps) || is.null(at)) {
+#
+# Nested bars stand in columns of their own and the captions past all of them.
+# There, and wherever a caption had to move off its neighbour, a connector in
+# the clade's colour ties it to its bar.
+#
+# `at` is the column's place on the axis (`.tiplab_xlim()`), `panel_in` the
+# panel's side and `open_angle` the wedge, which only a radial tree reads.
+tree_cladelab_layers <- function(
+  opts,
+  tree_data,
+  at,
+  panel_in = NULL,
+  open_angle = 0
+) {
+  rows <- .clade_table(tree_data, .clade_captions(opts))
+  if (is.null(rows) || is.null(at)) {
     return(NULL)
   }
-  circular <- .is_circular(opts)
-  rows <- lapply(caps, function(cl) {
-    if (!cl$node %in% tree_data$node) {
-      return(NULL)
-    }
-    tips <- .clade_tip_rows(tree_data, cl$node)
-    ys <- tips$y[is.finite(tips$y)]
-    if (!length(ys)) {
-      return(NULL)
-    }
+  size <- .clade_label_size(opts)
+  n_tip <- sum(tree_data$isTip)
+  rows$label <- vapply(
+    rows$label,
+    function(x) .clade_caption_text(opts, x),
+    "",
+    USE.NAMES = FALSE
+  )
+  rows$x <- at$x + (rows$col - 1) * at$step
+  rows$mid <- (rows$lo + rows$hi) / 2
+  rows$angle <- 0
+  rows$hjust <- 0
+  rows$vjust <- 0.5
+  if (.is_circular(opts)) {
+    rows$text_y <- .clade_ring_rows(opts, rows, n_tip, open_angle, panel_in)
     # A radial tree's y is an angle, so the caption is set along the tip it
     # sits beside; on the left half of the disc that reading is upside down,
     # and the fix is the one ggtree uses for its own tip labels — turn the
     # text through 180 and anchor it at the other end, so it still grows
     # outward from the rim.
-    ang <- if (circular) mean(range(tips$angle)) else 0
-    flip <- circular && ang > 90 && ang < 270
-    text <- .clade_caption_text(opts, cl$label)
+    ang <- vapply(
+      rows$node,
+      function(n) mean(range(.clade_tip_rows(tree_data, n)$angle)),
+      numeric(1)
+    ) +
+      (rows$text_y - rows$mid) * 360 / .radial_y_limit(n_tip, open_angle)
+    flip <- ang > 90 & ang < 270
+    rows$angle <- ang - 180 * flip
+    rows$hjust <- as.numeric(flip)
+  } else {
+    row_mm <- max(opts$row_mm %||% 0, 1e-6)
+    sep <- CLADE_LINE_EM * size / row_mm
     # On a turned tree a caption is set upright under its bar where the bar is
-    # long enough to keep it off its neighbours.
-    upright <- tree_turned(opts) && isTRUE(
-      nchar(text) * TIP_CHAR_EM * .clade_label_size(opts) <=
-        diff(range(ys)) * (opts$row_mm %||% 0)
-    )
-    data.frame(
-      label = text,
-      color = cl$color,
-      x = at$x,
-      text_x = at$text_x,
-      lo = min(ys) - CLADE_BAR_EXTEND,
-      hi = max(ys) + CLADE_BAR_EXTEND,
-      mid = mean(range(ys)),
-      angle = if (upright) 90 else if (flip) ang - 180 else ang,
-      hjust = if (upright) 0.5 else if (flip) 1 else 0,
-      vjust = if (upright) 1 else 0.5,
-      stringsAsFactors = FALSE
-    )
-  })
-  rows <- do.call(rbind, Filter(Negate(is.null), rows))
-  if (is.null(rows) || !nrow(rows)) {
-    return(NULL)
+    # long enough to keep it off its neighbours, unless one nested in it is set
+    # in the same place.
+    wide <- nchar(rows$label) * TIP_CHAR_EM * size / row_mm
+    upright <- tree_turned(opts) & wide <= rows$hi - rows$lo
+    o <- order(rows$mid)
+    half <- ifelse(upright, wide, sep)[o] / 2
+    if (any(diff(rows$mid[o]) < head(half, -1L) + half[-1L])) {
+      upright[] <- FALSE
+    }
+    rows$text_y <- if (any(upright)) {
+      rows$mid
+    } else {
+      .clade_caption_rows(rows$mid, sep, 1, n_tip)
+    }
+    rows$angle[upright] <- 90
+    rows$hjust[upright] <- 0.5
+    rows$vjust[upright] <- 1
   }
-  list(
+
+  leaders <- NULL
+  if (max(rows$col) > 1L || any(rows$text_y != rows$mid)) {
+    last <- max(rows$x)
+    # Level with its caption where the bar reaches that far.
+    from <- pmin(pmax(rows$text_y, rows$lo), rows$hi)
+    ends <- data.frame(
+      x = c(rows$x, rep(last, nrow(rows))),
+      xend = rep(c(last, last + 0.8 * (at$text_x - last)), each = nrow(rows)),
+      y = c(from, from),
+      yend = c(from, rows$text_y)
+    )
+    leaders <- geom_segment(
+      data = ends,
+      mapping = aes(x = x, xend = xend, y = y, yend = yend),
+      colour = rep(rows$color, 2L),
+      linewidth = .stroke(opts, CLADE_LEADER_WIDTH),
+      inherit.aes = FALSE,
+      show.legend = FALSE
+    )
+  }
+  Filter(Negate(is.null), list(
+    # Under the bars, so a connector passes behind the ones it crosses.
+    leaders,
     geom_segment(
       data = rows,
-      mapping = aes(x = x, xend = x, y = lo, yend = hi),
+      mapping = aes(
+        x = x,
+        xend = x,
+        y = lo - CLADE_BAR_EXTEND,
+        yend = hi + CLADE_BAR_EXTEND
+      ),
       colour = rows$color,
       linewidth = CLADE_BAR_MM * .scale_of(opts) / LINEWIDTH_MM,
       lineend = "round",
@@ -7353,18 +7523,143 @@ tree_cladelab_layers <- function(opts, tree_data, at) {
     geom_text(
       data = rows,
       mapping = aes(
-        x = text_x,
-        y = mid,
+        x = at$text_x,
+        y = text_y,
         label = label,
         angle = angle,
         hjust = hjust,
         vjust = vjust
       ),
       colour = opts$line_color,
-      size = .clade_label_size(opts),
+      size = size,
       inherit.aes = FALSE,
       show.legend = FALSE
     )
+  ))
+}
+
+# --- Node view ----------------------------------------------------------------
+
+#' Isolates below each internal node, by the number node view prints for it.
+#'
+#' @param tree phylo Object, as passed to the builder.
+#' @param metadata Data frame. As passed to the builder.
+#' @param opts List. Tree options; only `root` is read.
+#' @return Integer vector named by node number.
+#' @export
+tree_node_sizes <- function(tree, metadata, opts) {
+  tree <- .rooted_tree(tree, metadata, opts)
+  nodes <- length(tree$tip.label) + seq_len(tree$Nnode)
+  setNames(as.integer(node.depth(tree)[nodes]), nodes)
+}
+
+# Which of a set of boxes, centred at `x`, `y`, can be drawn without touching
+# one before it.
+.boxes_apart <- function(x, y, w, h) {
+  kept <- integer(0)
+  for (i in seq_along(x)) {
+    if (!any(
+      abs(x[kept] - x[[i]]) < (w[kept] + w[[i]]) / 2 &
+        abs(y[kept] - y[[i]]) < h
+    )) {
+      kept <- c(kept, i)
+    }
+  }
+  seq_along(x) %in% kept
+}
+
+# The node numbers as they are drawn, in the viewport they are drawn in: only
+# there is the distance between two nodes known, whatever the layout.
+#
+# A number stands on its own node, on a plate that keeps it legible over the
+# branches and highlights, and a node whose number has no room keeps a point.
+# `nodes` comes largest clade first, so those are the last to lose theirs.
+.node_label_grob <- function(nodes, size, min_size, ink, bg, turned) {
+  x <- convertX(unit(nodes$x, "npc"), "mm", valueOnly = TRUE)
+  y <- convertY(unit(nodes$y, "npc"), "mm", valueOnly = TRUE)
+  panel <- c(
+    convertX(unit(1, "npc"), "mm", valueOnly = TRUE),
+    convertY(unit(1, "npc"), "mm", valueOnly = TRUE)
+  )
+  ems <- viz_fit$string_em(nodes$label)
+  for (s in seq(size, min(size, min_size), length.out = 8L)) {
+    w <- (ems + 0.4) * s
+    h <- rep(1.1 * s, length(w))
+    # A turned panel lies on its side, so its text is set the other way.
+    if (turned) {
+      side <- w
+      w <- h
+      h <- side
+    }
+    at_x <- pmax(pmin(x, panel[[1]] - w / 2), w / 2)
+    at_y <- pmax(pmin(y, panel[[2]] - h / 2), h / 2)
+    shown <- if (turned) {
+      .boxes_apart(at_y, at_x, h, w[[1]])
+    } else {
+      .boxes_apart(at_x, at_y, w, h[[1]])
+    }
+    if (all(shown)) {
+      break
+    }
+  }
+  mm <- function(v) unit(v, "mm")
+  grobTree(
+    pointsGrob(
+      mm(x),
+      mm(y),
+      pch = 16,
+      size = mm(0.45 * s),
+      gp = gpar(col = ink)
+    ),
+    rectGrob(
+      mm(at_x[shown]),
+      mm(at_y[shown]),
+      mm(w[shown]),
+      mm(h[shown]),
+      gp = gpar(fill = bg, col = NA)
+    ),
+    textGrob(
+      nodes$label[shown],
+      mm(at_x[shown]),
+      mm(at_y[shown]),
+      rot = if (turned) 90 else 0,
+      gp = gpar(col = ink, fontsize = s * viz_fit$PT_PER_MM)
+    )
+  )
+}
+
+geom_node_number <- ggproto(
+  "GeomNodeNumber",
+  Geom,
+  required_aes = c("x", "y", "label"),
+  draw_key = draw_key_blank,
+  draw_panel = function(data, panel_params, coord, style) {
+    args <- c(list(nodes = coord$transform(data, panel_params)), style)
+    delayGrob(do.call(draw, args), list(draw = .node_label_grob, args = args))
+  }
+)
+
+# The number of every internal node there is room for.
+tree_node_layer <- function(opts, tree, tree_data) {
+  nodes <- as.data.frame(tree_data)[!tree_data$isTip, c("x", "y", "node")]
+  nodes$label <- as.character(nodes$node)
+  nodes <- nodes[order(-node.depth(tree)[nodes$node], nodes$node), ]
+  bg <- opts$bg %||% "#ffffff"
+  layer(
+    geom = geom_node_number,
+    stat = "identity",
+    position = "identity",
+    data = nodes,
+    mapping = aes(x = x, y = y, label = label),
+    inherit.aes = FALSE,
+    show.legend = FALSE,
+    params = list(style = list(
+      size = .furniture_size(opts, NODE_LABEL_SIZE),
+      min_size = .furniture_size(opts, NODE_LABEL_MIN),
+      ink = opts$line_color,
+      bg = if (col2rgb(bg, alpha = TRUE)[[4]] == 0) "#ffffff" else bg,
+      turned = tree_turned(opts)
+    ))
   )
 }
 
@@ -7644,6 +7939,9 @@ build_tree_ggtree <- function(tree, metadata, opts) {
 
   # Solved from exactly what the view sized the canvas from, before anything
   # below reshapes the options or the metadata.
+  if (is.null(opts$clade_rows)) {
+    opts$clade_rows <- tree_clade_rows(opts, tree, metadata)
+  }
   opts <- resolve_text_geometry(opts, metadata)
 
   # Neighbour-joining estimates branch lengths independently of the topology it
@@ -7910,8 +8208,8 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     do.call(ggtree, args)
   }
 
-  # Node-label view dims the tree so the internal node numbers read over it.
-  base <- if (isTRUE(opts$nodelabel_show)) build_base(0.2) else build_base()
+  # Node view dims the tree so the internal node numbers read over it.
+  base <- build_base(if (isTRUE(opts$nodelabel_show)) NODE_VIEW_ALPHA)
 
   tree_data <- base$data
   tree_data$distance <- if (is.null(distance)) {
@@ -8156,10 +8454,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       ))
     },
     if (isTRUE(opts$nodelabel_show)) {
-      list(geom_nodelab(
-        aes(label = .data[["node"]]),
-        size = .furniture_size(opts, NODE_LABEL_SIZE)
-      ))
+      list(tree_node_layer(opts, tree, tree_data))
     },
     tree_tile_layers(
       opts,
@@ -8212,7 +8507,14 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   }
 
   # Past every annotation, at the x `fit` reserved for them.
-  for (layer in tree_cladelab_layers(opts, tree_data, fit$clade) %||% list()) {
+  clade_layers <- tree_cladelab_layers(
+    opts,
+    tree_data,
+    fit$clade,
+    panel_in,
+    open_angle
+  )
+  for (layer in clade_layers) {
     p <- p + layer
   }
 

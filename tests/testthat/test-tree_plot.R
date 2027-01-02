@@ -4610,8 +4610,8 @@ test_that("the rows a caption is placed by are the ones the tree draws", {
   expect_equal(c(opts$clade_rows$rows$lo, opts$clade_rows$rows$hi), range(y))
   expect_equal(opts$clade_rows$n_tip, 30)
 
-  # A linear tree has its captions on one side already.
-  opts$layout <- "rectangular"
+  # Nothing to place where nothing is captioned.
+  opts$clades[[1]]$label <- ""
   expect_null(tree_plot$tree_clade_rows(opts, f$tree, f$meta))
 })
 
@@ -4676,6 +4676,207 @@ test_that("a bar spans exactly the clade's own tips", {
   ys <- impl$.clade_tip_rows(data, 20)$y
   expect_equal(bar$y[[1]], min(ys) - impl$CLADE_BAR_EXTEND)
   expect_equal(bar$yend[[1]], max(ys) + impl$CLADE_BAR_EXTEND)
+})
+
+# Four clades, each holding the next, as `opts$clades`.
+.nested_clades <- function(tree) {
+  sizes <- tree_plot$tree_node_sizes(tree, NULL, list())
+  td <- as.data.frame(ggplot2::fortify(tree))
+  node <- as.integer(names(sizes)[order(-sizes)][[2]])
+  chain <- node
+  repeat {
+    kids <- td$node[td$parent == node & td$node != node & !td$isTip]
+    if (!length(kids)) break
+    node <- kids[[which.max(sizes[as.character(kids)])]]
+    chain <- c(chain, node)
+  }
+  stopifnot(length(chain) >= 4L)
+  lapply(1:4, function(i) {
+    list(
+      node = chain[[i]],
+      color = tree_plot$CLADE_PALETTE[[i]],
+      label = paste("Clade", i)
+    )
+  })
+}
+
+test_that("nested clades get a bar each, whatever order they were added in", {
+  f <- .annot_fixture(40)
+  nested <- .nested_clades(f$tree)
+  for (layout in c("rectangular", "circular")) {
+    drawn <- lapply(list(nested, rev(nested), nested[c(3, 1, 4, 2)]), function(cl) {
+      p <- .built_tree(f$tree, f$meta, .clade_opts(layout = layout, clades = cl))
+      b <- suppressWarnings(suppressMessages(ggplot2::ggplot_build(p)))
+      classes <- .geom_classes(p)
+      list(
+        bar = b$data[[max(which(classes == "GeomSegment"))]],
+        text = b$data[[max(which(classes == "GeomText"))]],
+        fill = unname(vapply(
+          p$layers[classes == "GeomHilightRect"],
+          function(l) l$aes_params$fill,
+          ""
+        ))
+      )
+    })
+    expect_equal(drawn[[2]], drawn[[1]])
+    expect_equal(drawn[[3]], drawn[[1]])
+    bar <- drawn[[1]]$bar
+    # The outermost clade is the largest and stands furthest out.
+    expect_length(unique(bar$x), 4L)
+    expect_identical(order(bar$x), order(bar$yend - bar$y))
+    expect_true(all(drawn[[1]]$text$x > max(bar$x)))
+  }
+})
+
+test_that("clades that are apart share one bar column", {
+  rows <- impl$.clade_table(
+    data.frame(
+      node = 1:7,
+      parent = c(6, 6, 7, 7, 5, 5, 5),
+      isTip = c(TRUE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE),
+      y = c(1, 2, 3, 4, 2.5, 1.5, 3.5)
+    ),
+    lapply(c(7, 5, 6), function(n) list(node = n, color = "red", label = "x"))
+  )
+  expect_identical(rows$node, c(5, 6, 7))
+  expect_identical(rows$col, c(2L, 1L, 1L))
+})
+
+test_that("a nested wash is the tint its colour has over the background", {
+  f <- .annot_fixture(40)
+  nested <- .nested_clades(f$tree)
+  p <- .built_tree(f$tree, f$meta, .clade_opts(clades = nested))
+  rects <- p$layers[.geom_classes(p) == "GeomHilightRect"]
+  expect_identical(rects[[1]]$aes_params$fill, nested[[1]]$color)
+  expect_equal(rects[[1]]$aes_params$alpha, impl$CLADE_ALPHA)
+  # Opaque, so nothing of the clade around it mixes in.
+  expect_equal(rects[[4]]$aes_params$alpha, 1)
+  expect_identical(
+    rects[[4]]$aes_params$fill,
+    impl$.clade_tint(nested[[4]]$color, "#ffffff")
+  )
+  expect_identical(impl$.clade_tint("#000000", "transparent"), "#8C8C8C")
+})
+
+test_that("captions move only as far as keeps them apart", {
+  rows <- impl$.clade_caption_rows
+  # Nothing collides, nothing moves.
+  expect_identical(rows(c(9, 2, 5), 3, 1, 10), c(9, 2, 5))
+  expect_equal(rows(c(5, 5.5, 20), 3, 1, 30), c(3.75, 6.75, 20))
+  # Held inside the tree, in their own order.
+  expect_equal(rows(c(10, 9.5, 9), 2, 1, 10), c(10, 8, 6))
+  # More than fits is spread over what there is.
+  expect_equal(rows(c(1, 1, 1), 50, 1, 11), c(1, 6, 11))
+  # On a disc the last row meets the first.
+  round <- rows(c(0.5, 99.5), 4, 2, 98, 100)
+  expect_gte(round[[1]] + 100 - round[[2]], 4)
+})
+
+test_that("four nested captions are whole on the page and clear of each other", {
+  f <- .annot_fixture(60)
+  nested <- .nested_clades(f$tree)
+  for (layout in c("rectangular", "circular")) {
+    opts <- .clade_opts(
+      layout = layout, tiplab_show = FALSE, open_angle = 30, clades = nested,
+      layers = list(.tile_layer("L1", "ward", "Set1"))
+    )
+    opts$clade_rows <- tree_plot$tree_clade_rows(opts, f$tree, f$meta)
+    opts <- tree_plot$resolve_text_geometry(opts, f$meta)
+    canvas <- tree_plot$tree_canvas_in(opts, f$meta)
+    p <- tree_plot$build_tree_ggtree(f$tree, f$meta, opts)
+    marks <- page_marks(
+      function() suppressWarnings(print(p)),
+      canvas$canvas_in,
+      canvas$height_in
+    )
+    expect_identical(marks$off, character(0))
+    expect_true(all(paste("Clade", 1:4) %in% marks$shown))
+
+    b <- suppressWarnings(suppressMessages(ggplot2::ggplot_build(
+      .built_tree(f$tree, f$meta, opts)
+    )))
+    text <- Filter(function(d) "Clade 1" %in% d$label, b$data)[[1]]
+    row_mm <- if (layout == "rectangular") {
+      canvas$height_in * 25.4 / 64
+    } else {
+      # At the rim of the tile strip, inside where the captions start.
+      2 * pi * impl$.clade_rim_in(opts, canvas$height_in) * 25.4 /
+        impl$.radial_y_limit(60, 30)
+    }
+    expect_gte(min(diff(sort(text$y))) * row_mm, impl$.clade_label_size(opts) * 0.9)
+  }
+})
+
+# The node numbers as they come out on a page: their boxes, in mm.
+.node_boxes <- function(nodes, width = 7, height = 9, turned = FALSE) {
+  grDevices::pdf(NULL, width = width, height = height)
+  on.exit(grDevices::dev.off())
+  grid::grid.newpage()
+  g <- impl$.node_label_grob(
+    nodes, impl$NODE_LABEL_SIZE, impl$NODE_LABEL_MIN, "black", "white", turned
+  )
+  box <- g$children[[2]]
+  list(
+    x = as.numeric(box$x), y = as.numeric(box$y),
+    w = as.numeric(box$width), h = as.numeric(box$height),
+    label = g$children[[3]]$label,
+    points = length(g$children[[1]]$x),
+    size = g$children[[3]]$gp$fontsize / viz_fit$PT_PER_MM
+  )
+}
+
+test_that("no two node numbers overlap, and the largest clades keep theirs", {
+  set.seed(5)
+  nodes <- data.frame(x = runif(250), y = runif(250), label = as.character(251:500))
+  for (turned in c(FALSE, TRUE)) {
+    b <- .node_boxes(nodes, turned = turned)
+    pairs <- utils::combn(seq_along(b$x), 2)
+    apart <- function(at, size) {
+      abs(at[pairs[1, ]] - at[pairs[2, ]]) >=
+        (size[pairs[1, ]] + size[pairs[2, ]]) / 2 - 1e-6
+    }
+    expect_true(all(apart(b$x, b$w) | apart(b$y, b$h)))
+    expect_lt(length(b$label), 250)
+    expect_identical(b$label[[1]], "251")
+    expect_equal(b$size, impl$NODE_LABEL_MIN)
+    # A node without a number still shows where it is.
+    expect_identical(b$points, 250L)
+  }
+  roomy <- .node_boxes(data.frame(x = c(0, 0.5), y = c(0, 0.5), label = c("9", "10")))
+  expect_length(roomy$label, 2L)
+  expect_equal(roomy$size, impl$NODE_LABEL_SIZE)
+  # A number at the edge of the panel is moved inside it.
+  expect_gte(min(roomy$x - roomy$w / 2), 0)
+})
+
+test_that("a small tree prints every node number in every layout", {
+  f <- .annot_fixture(14)
+  for (layout in c("rectangular", "circular", "inward")) {
+    opts <- .clade_opts(layout = layout, tiplab_show = FALSE, nodelabel_show = TRUE)
+    p <- tree_plot$build_tree_ggtree(f$tree, f$meta, opts)
+    shown <- page_marks(function() suppressWarnings(print(p)), 7, 7)$shown
+    expect_setequal(intersect(shown, 15:27), as.character(15:27))
+  }
+})
+
+test_that("node sizes are counted on the tree as it is rooted", {
+  tree <- ape::read.tree(text = "((a:1,b:1):1,c:1,(d:1,e:1):1);")
+  meta <- data.frame(isolate = tree$tip.label)
+  expect_identical(
+    tree_plot$tree_node_sizes(tree, meta, list(root = "Automatic")),
+    c(`6` = 5L, `7` = 2L, `8` = 2L)
+  )
+  # Rooting on an outgroup adds a node and renumbers the rest, as drawn.
+  opts <- list(root = "a")
+  rooted <- tree_plot$tree_node_sizes(tree, meta, opts)
+  drawn <- as.data.frame(ggplot2::fortify(impl$.rooted_tree(tree, meta, opts)))
+  expect_identical(names(rooted), as.character(sort(drawn$node[!drawn$isTip])))
+  for (node in names(rooted)) {
+    expect_identical(
+      rooted[[node]],
+      nrow(impl$.clade_tip_rows(drawn, as.integer(node)))
+    )
+  }
 })
 
 # --- L1: a legend folds, then shrinks, then trims -----------------------------

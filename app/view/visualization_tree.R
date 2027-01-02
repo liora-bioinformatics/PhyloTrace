@@ -1506,11 +1506,27 @@ server <- function(
       set_fitted("nj_root_isolate", root)
     }
 
+    # Isolates below each internal node of the tree on screen, named by node
+    # number. NULL before the first Generate, and while the metadata is of other
+    # isolates than the tree.
+    node_sizes <- shiny$reactive({
+      tree <- tree_obj()
+      meta <- viz_metadata()
+      if (is.null(tree) || !setequal(tree$tip.label, meta$isolate)) {
+        return(NULL)
+      }
+      tree_plot$tree_node_sizes(tree, meta, list(root = fitted$nj_root_isolate))
+    })
+
     # Every internal node the algorithm will produce, as characters. Tips are
     # the isolates and the internal count follows from the algorithm, so this
     # needs no tree — which is what lets the picker be right before the first
     # Generate as well as after it.
     clade_node_ids <- function(meta) {
+      sizes <- node_sizes()
+      if (length(sizes)) {
+        return(names(sizes))
+      }
       n_tip <- if (is.null(meta)) 0L else length(meta$isolate)
       if (n_tip < 3L) {
         return(character(0))
@@ -2156,8 +2172,8 @@ server <- function(
         # and adjustable after; only a radial layout uses it.
         open_angle = fitted$nj_open_angle
       ))
-      # Which sides of a circular tree its clade captions reach, for the canvas
-      # and the builder alike.
+      # How the captioned clades nest and where a circular tree puts them, for the
+      # canvas and the builder alike.
       opts$clade_rows <- tree_plot$tree_clade_rows(opts, tree_obj(), viz_metadata())
       opts
     })
@@ -3289,10 +3305,20 @@ server <- function(
         return()
       }
       taken <- vapply(kept, function(cl) as.character(cl$node), character(1))
+      free <- setdiff(nodes, taken)
+      # Once there is a tree, each node says how many isolates it holds: node
+      # view leaves off the numbers that have no room.
+      sizes <- node_sizes()[free]
+      if (length(sizes)) {
+        free <- setNames(
+          free,
+          sprintf("Node %s (%d isolates)", free, sizes)
+        )
+      }
       updateVirtualSelect(
         inputId = "nj_parentnode",
         session = session,
-        choices = setdiff(nodes, taken),
+        choices = free,
         selected = character(0)
       )
     })

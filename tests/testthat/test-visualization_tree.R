@@ -1954,7 +1954,7 @@ test_that("the highlights reach the plot as records", {
   )
 })
 
-test_that("a captioned circular tree tells the plot where its clades are", {
+test_that("a captioned tree tells the plot where its clades are", {
   testServer(
     visualization_tree$server,
     args = .clade_args(local_tempdir()),
@@ -1969,12 +1969,42 @@ test_that("a captioned circular tree tells the plot where its clades are", {
       }))
       tree_obj(ape::read.tree(text = "((a:1,b:1):1,(c:1,d:1):1);"))
       session$flushReact()
-      expect_null(tree_opts()$clade_rows)
+      expect_equal(tree_opts()$clade_rows$n_tip, 4)
 
       set_fitted("nj_layout", "circular")
       session$flushReact()
       expect_equal(tree_opts()$clade_rows$n_tip, 4)
       expect_identical(tree_opts()$clade_rows$rows$label, "Outbreak")
+    }
+  )
+})
+
+test_that("the node picker says how many isolates a node holds", {
+  testServer(
+    visualization_tree$server,
+    args = .clade_args(local_tempdir()),
+    {
+      set_tree_inputs(session)
+      session$flushReact()
+      # No tree yet: the numbers alone.
+      expect_null(node_sizes())
+      expect_identical(clade_node_ids(viz_metadata()), c("5", "6"))
+
+      sent <- record_input_messages(session)
+      tree_obj(ape::read.tree(text = "((A:1,B:1):1,C:1,D:1);"))
+      session$flushReact()
+      expect_identical(node_sizes(), c(`5` = 4L, `6` = 2L))
+      picker <- sent()[grep("nj_parentnode$", names(sent()))]
+      expect_match(
+        paste(unlist(picker), collapse = " "),
+        "Node 6 (2 isolates)",
+        fixed = TRUE
+      )
+
+      # Another selection than the tree's: back to plain numbers.
+      viz_metadata(data.frame(isolate = c("A", "B", "C")))
+      session$flushReact()
+      expect_null(node_sizes())
     }
   )
 })
