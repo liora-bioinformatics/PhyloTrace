@@ -387,6 +387,16 @@ HEATMAP_STYLE_DEFAULTS <- list(
   )
 }
 
+# A node and how many isolates it holds, where `sizes` (named by node) knows.
+.node_text <- function(node, sizes) {
+  n <- sizes[as.character(node)]
+  if (length(n) && !is.na(n)) {
+    sprintf("Node %s (%d isolates)", node, n)
+  } else {
+    sprintf("Node %s", node)
+  }
+}
+
 # The sidebar's list of clade highlights — one card per node the reader has
 # highlighted. The same card as a mapping layer and a heatmap panel, for the
 # same reason: it is a list of removable things configured in a sidebar. What it
@@ -395,7 +405,7 @@ HEATMAP_STYLE_DEFAULTS <- list(
 #
 # One button rather than two. A highlight is configured along a single axis —
 # what it is called and what colour it is — so both live in one dialog.
-.clade_layer_cards <- function(ns, clades) {
+.clade_layer_cards <- function(ns, clades, sizes = NULL) {
   if (!length(clades)) {
     return(shiny$div(
       class = "text-muted fst-italic mb-2 tree-layer-empty",
@@ -406,6 +416,7 @@ HEATMAP_STYLE_DEFAULTS <- list(
     class = "tree-layer-list",
     lapply(clades, function(cl) {
       captioned <- nzchar(cl$label %||% "")
+      node <- .node_text(cl$node, sizes)
       shiny$div(
         class = "tree-layer-card",
         shiny$div(
@@ -418,11 +429,11 @@ HEATMAP_STYLE_DEFAULTS <- list(
           shiny$div(
             class = "tree-layer_title",
             title = if (captioned) cl$label else NULL,
-            if (captioned) cl$label else sprintf("Node %s", cl$node)
+            if (captioned) cl$label else node
           ),
           shiny$div(
             class = "tree-layer_meta",
-            if (captioned) sprintf("Node %s", cl$node) else "No caption"
+            if (captioned) node else "No caption"
           )
         ),
         layer_action_btn(ns, "nj_clade_edit", cl$id, "pen", "Edit highlight"),
@@ -1506,11 +1517,27 @@ server <- function(
       set_fitted("nj_root_isolate", root)
     }
 
+    # Isolates below each internal node of the tree on screen, named by node
+    # number. NULL before the first Generate, and while the metadata is of other
+    # isolates than the tree.
+    node_sizes <- shiny$reactive({
+      tree <- tree_obj()
+      meta <- viz_metadata()
+      if (is.null(tree) || !setequal(tree$tip.label, meta$isolate)) {
+        return(NULL)
+      }
+      tree_plot$tree_node_sizes(tree, meta, list(root = fitted$nj_root_isolate))
+    })
+
     # Every internal node the algorithm will produce, as characters. Tips are
     # the isolates and the internal count follows from the algorithm, so this
     # needs no tree — which is what lets the picker be right before the first
     # Generate as well as after it.
     clade_node_ids <- function(meta) {
+      sizes <- node_sizes()
+      if (length(sizes)) {
+        return(names(sizes))
+      }
       n_tip <- if (is.null(meta)) 0L else length(meta$isolate)
       if (n_tip < 3L) {
         return(character(0))
@@ -2156,8 +2183,8 @@ server <- function(
         # and adjustable after; only a radial layout uses it.
         open_angle = fitted$nj_open_angle
       ))
-      # Which sides of a circular tree its clade captions reach, for the canvas
-      # and the builder alike.
+      # How the captioned clades nest and where a circular tree puts them, for the
+      # canvas and the builder alike.
       opts$clade_rows <- tree_plot$tree_clade_rows(opts, tree_obj(), viz_metadata())
       opts
     })
@@ -3289,10 +3316,17 @@ server <- function(
         return()
       }
       taken <- vapply(kept, function(cl) as.character(cl$node), character(1))
+      free <- setdiff(nodes, taken)
+      # Once there is a tree, each node says how many isolates it holds: node
+      # view leaves off the numbers that have no room.
+      sizes <- node_sizes()[free]
+      if (length(sizes)) {
+        free <- setNames(free, vapply(free, .node_text, character(1), sizes))
+      }
       updateVirtualSelect(
         inputId = "nj_parentnode",
         session = session,
-        choices = setdiff(nodes, taken),
+        choices = free,
         selected = character(0)
       )
     })
@@ -3345,7 +3379,7 @@ server <- function(
     })
 
     output$nj_clade_layers_ui <- shiny$renderUI({
-      .clade_layer_cards(ns, nj_clades())
+      .clade_layer_cards(ns, nj_clades(), node_sizes())
     })
 
     # Which highlight the open dialog belongs to.
