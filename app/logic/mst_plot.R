@@ -61,7 +61,7 @@ box::use(
       tree_level_colors,
     ],
   app / logic / viz_export[save_widget_html],
-  app / logic / viz_fit[MIN_PRINT_PT],
+  app / logic / viz_fit[MIN_PRINT_PT, text_floor, text_width_in],
   app / logic / viz_legend[LEGEND_FULL_MAX, legend_fit, legend_key_budget],
 )
 
@@ -1154,10 +1154,14 @@ MST_PRINT_IN <- 7
 # and bottom, 6px off the edge — see .caption_js).
 MST_FIT_MARGIN_PX <- 12
 MST_CAPTION_PX <- 46
+MST_CAPTION_FONT_PX <- 12
 
 # The furthest the view zooms in to fill the canvas. vis.js's own fit stops at
 # 1, which left a small tree floating in the middle of an empty panel.
 MST_MAX_ZOOM <- 10
+
+# And the furthest out, where the legend leaves the drawing no room at all.
+MST_MIN_ZOOM <- 1e-4
 
 # Zoom the fit aims for on a small tree, by lengthening every branch (the
 # spread). Above 1 the canvas magnifies graph units, and the smallest font and
@@ -1214,13 +1218,57 @@ MST_CLUSTER_LABEL_BUSY <- 2
   c(w, h)
 }
 
+# The printed page in canvas pixels: how many a point of it takes, and what the
+# three things painted in pixels rather than graph units - the legend's type, the
+# caption's and the legend's strokes - have to measure to hold a print target
+# (rule P1). Without one the page is MST_PRINT_IN wide and holds nothing but the
+# floors the engine has on screen.
+.page_px <- function(opts) {
+  print <- opts$print
+  per_pt <- .canvas_size(opts$canvas_px)[[1]] / ((print$width_in %||% MST_PRINT_IN) * 72)
+  text <- ceiling((print$text_pt %||% 0) * per_pt)
+  list(
+    per_pt = per_pt,
+    # A pixel over, which headers and notes are set under the keys.
+    legend = max(MST_LEGEND_FONT_MIN_PX, text + 1),
+    caption = max(MST_CAPTION_FONT_PX, text),
+    line = (print$line_pt %||% 0) * per_pt
+  )
+}
+
+# The height a caption of `n` lines takes at the foot of the canvas
+# (.caption_js); two lines at the usual size are MST_CAPTION_PX.
+.caption_px <- function(n, font) if (n > 0L) n * (font + 4) + 14 else 0
+
+# The caption's lines. Squeezed into the canvas by the browser where they are too
+# long, which on a print target would be type narrower than the size it is set
+# at, so there they are wrapped - beside the legend where that reaches down far
+# enough to push the caption aside.
+.caption_lines <- function(opts, mode, counts, weights, box = NULL) {
+  lines <- c(
+    mst_scale_caption(mode, opts$shorten_long, opts$cap_mult %||% MST_MAX_EDGE_MULT),
+    mst_stats_caption(counts, weights)
+  )
+  if (is.null(opts$print)) {
+    return(lines)
+  }
+  canvas <- .canvas_size(opts$canvas_px)
+  beside <- if (!is.null(box) && box[[2]] > canvas[[2]] / 2) box[[1]] else 0
+  chars <- (canvas[[1]] - beside - 36) / (.page_px(opts)$caption * TEXT_EM)
+  strwrap(lines, max(floor(chars), 12))
+}
+
 # The zoom at which a `w` x `h` drawing fills the canvas, with the legend box
 # (`legend`, width and height in pixels) beside it or above it — whichever
-# leaves the larger drawing — and the caption band below. The browser runs the
-# same arithmetic when it frames the drawing (.fit_view_js).
+# leaves the larger drawing — and the caption band below (`caption`, its height in
+# pixels, or whether there is the usual one). The browser runs the same
+# arithmetic when it frames the drawing (.fit_view_js).
 .fit_scale <- function(w, h, canvas, legend = NULL, caption = TRUE) {
   m <- MST_FIT_MARGIN_PX
-  bottom <- canvas[[2]] - m - if (isTRUE(caption)) MST_CAPTION_PX else 0
+  if (is.logical(caption)) {
+    caption <- if (isTRUE(caption)) MST_CAPTION_PX else 0
+  }
+  bottom <- canvas[[2]] - m - caption
   right <- canvas[[1]] - m
   fill <- function(left, top) {
     min((right - left) / max(w, 1), (bottom - top) / max(h, 1))
@@ -1234,11 +1282,11 @@ MST_CLUSTER_LABEL_BUSY <- 2
 # The legend panel's size in pixels, estimated the way the browser lays it out
 # (.drawn_js): the widest label, the solved columns and rows, and the gap left
 # to the drawing.
-.legend_box_px <- function(items, canvas) {
+.legend_box_px <- function(items, canvas, floor_px = MST_LEGEND_FONT_MIN_PX) {
   if (!length(items)) {
     return(NULL)
   }
-  geom <- mst_legend_layout(items, canvas)
+  geom <- mst_legend_layout(items, canvas, floor_px)
   # Only a key's label stands behind a symbol; a header or a note starts at the
   # column's edge.
   needs <- vapply(
@@ -1286,9 +1334,9 @@ MST_CLUSTER_LABEL_BUSY <- 2
 # The largest cluster-name size, in graph units, at which every name is legible
 # on paper, no two names overlap and the names do not sit on top of too many
 # nodes — or 0, for a drawing with too many clusters or too busy to name them.
-.cluster_label_fit <- function(blobs, x, y, radius, zoom, px_per_pt) {
-  hi <- min(round(MST_CLUSTER_LABEL_PT * px_per_pt / zoom), 48)
-  lo <- max(ceiling(MIN_PRINT_PT * px_per_pt / zoom), 1)
+.cluster_label_fit <- function(blobs, x, y, radius, zoom, px_per_pt, floor = MIN_PRINT_PT) {
+  hi <- min(round(max(MST_CLUSTER_LABEL_PT, floor) * px_per_pt / zoom), 48)
+  lo <- max(ceiling(floor * px_per_pt / zoom), 1)
   if (!length(blobs)) {
     return(.clamp(hi, 0, 48))
   }
@@ -1392,9 +1440,13 @@ MST_LABEL_CLASH_SHARE <- 0.1
 # for any size in range to clear all three. Searches downward the way
 # `.cluster_label_fit` does, rather than computing one size and only then
 # discovering it does not fit.
-.node_label_fit <- function(fr, zoom, px_per_pt, label_chars, typical) {
-  hi <- .clamp(round(MST_LABEL_PT * px_per_pt / zoom), MST_FONT_MIN, MST_FONT_MAX)
-  lo <- max(ceiling(MIN_PRINT_PT * px_per_pt / zoom), MST_FONT_MIN)
+.node_label_fit <- function(fr, zoom, px_per_pt, label_chars, typical, floor = MIN_PRINT_PT) {
+  hi <- .clamp(
+    round(max(MST_LABEL_PT, floor) * px_per_pt / zoom),
+    MST_FONT_MIN,
+    MST_FONT_MAX
+  )
+  lo <- max(ceiling(floor * px_per_pt / zoom), MST_FONT_MIN)
   chars <- max(as.numeric(label_chars %||% 12), 1)
   if (nrow(fr$nodes) > MST_LABEL_MAX_NODES || lo > hi) {
     return(list(size = hi, show = FALSE))
@@ -1414,13 +1466,13 @@ MST_LABEL_CLASH_SHARE <- 0.1
 # its own number (`.edge_labels_overflow`) and no two labels overlap
 # (`.edge_labels_clash`) — or the print-anchored size with `show = FALSE` when
 # nothing in range clears both.
-.edge_label_fit <- function(fr, zoom, px_per_pt) {
+.edge_label_fit <- function(fr, zoom, px_per_pt, floor = MIN_PRINT_PT) {
   hi <- .clamp(
-    round(MST_EDGE_LABEL_PT * px_per_pt / zoom),
+    round(max(MST_EDGE_LABEL_PT, floor) * px_per_pt / zoom),
     MST_FONT_MIN,
     MST_FONT_MAX
   )
-  lo <- max(ceiling(MIN_PRINT_PT * px_per_pt / zoom), MST_FONT_MIN)
+  lo <- max(ceiling(floor * px_per_pt / zoom), MST_FONT_MIN)
   if (nrow(fr$edges) > MST_EDGE_LABEL_MAX || lo > hi) {
     return(list(size = hi, show = FALSE))
   }
@@ -1448,16 +1500,19 @@ MST_LABEL_CLASH_SHARE <- 0.1
 #' @param metadata Isolate metadata frame.
 #' @param opts Resolved control values; `canvas_px` is the on-screen canvas.
 #' @param label_chars Numeric. Characters the longest node label runs to.
+#' @param mode Character. A length mode the reader has chosen, which is fitted
+#'   to; NULL lets the fit choose.
 #' @return List of fitted control values: `node_size`, `node_size_min`,
 #'   `node_size_max`, `node_font_size`, `edge_font_size`, `spread`,
 #'   `length_mode`, `show_label`,
 #'   `show_edge_label`, `label_lines`, `labels_legible`, `rotation`,
 #'   `cluster_width`, `cluster_label_size`, and the predicted `zoom`.
 #' @export
-mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
+mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12, mode = NULL) {
   canvas <- .canvas_size(opts$canvas_px)
-  px_per_pt <- canvas[[1]] / (MST_PRINT_IN * 72)
-  caption <- !isFALSE(opts$show_caption)
+  page <- .page_px(opts)
+  px_per_pt <- page$per_pt
+  floor_pt <- text_floor(opts$print)
   drawn <- .drawn_graph(graph, opts)
   ids <- drawn$ids
   edges <- drawn$edges
@@ -1469,7 +1524,14 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
 
   # -- pass 1: the shape
   first <- mst_auto_layout(n, edges$weight, spread = anchor, label_chars = label_chars)
-  mode <- first$length_mode
+  mode <- mode %||% first$length_mode
+  caption <- if (isFALSE(opts$show_caption)) {
+    0
+  } else if (is.null(opts$print)) {
+    MST_CAPTION_PX
+  } else {
+    .caption_px(length(.caption_lines(opts, mode, counts, edges$weight)), page$caption)
+  }
   lens <- mst_edge_lengths(edges$weight, mode, anchor, shorten, cap)$length
   plain <- mst_layout(edges$from, edges$to, lens, ids, counts)
   found <- .found_clusters(ids, edges, counts, metadata, opts)
@@ -1487,7 +1549,8 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
         scaled = isTRUE(opts$scale_nodes) && max(counts) > 1L,
         unclustered = sum(counts[is.na(found$node)])
       ),
-      canvas
+      canvas,
+      page$legend
     )
   }
   turn <- .best_rotation(
@@ -1578,8 +1641,8 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
   # the moment the reader switches them on.
   fitted$show_clusters <- TRUE
   fitted$cluster_label_size <- 0
-  fr <- mst_frames(graph, metadata, fitted)
-  box <- if (!isFALSE(opts$show_legend)) .legend_box_px(fr$legend, canvas)
+  fr <- .frames_at(graph, metadata, fitted)
+  box <- if (!isFALSE(opts$show_legend)) .legend_box_px(fr$legend, canvas, page$legend)
 
   # The zoom a label size is judged against. Node labels are the one thing
   # here that feeds back into their own budget: showing them grows the
@@ -1603,7 +1666,7 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
       (fr$coords$y[ix[fr$edges$from]] - fr$coords$y[ix[fr$edges$to]])^2
   )
   typical <- if (length(edge_len)) median(edge_len) else MST_BASE_EDGE_PX
-  node_fit <- .node_label_fit(fr, zoom_bare, px_per_pt, label_chars, typical)
+  node_fit <- .node_label_fit(fr, zoom_bare, px_per_pt, label_chars, typical, floor_pt)
 
   ext <- if (node_fit$show) {
     .drawn_extent(
@@ -1618,7 +1681,26 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
     bare
   }
   zoom <- .fit_scale(ext[[3]] - ext[[1]], ext[[4]] - ext[[2]], canvas, box, caption)
-  edge_fit <- .edge_label_fit(fr, zoom, px_per_pt)
+  edge_fit <- .edge_label_fit(fr, zoom, px_per_pt, floor_pt)
+  cluster_size <- .cluster_label_fit(
+    fr$blobs,
+    fr$coords$x,
+    fr$coords$y,
+    fr$nodes$size,
+    zoom,
+    px_per_pt,
+    floor_pt
+  )
+  # On a print target a label that was wanted stays wanted where the page has no
+  # room for it. mst_frames() leaves it off and says so, rather than the fit
+  # switching it off without a word. Not one the drawing has too many of for it
+  # to be worth having on any page.
+  wanted <- function(shown, count, most) {
+    !is.null(opts$print) && isTRUE(shown) && count <= most
+  }
+  if (wanted(cluster_size == 0, length(fr$blobs), MST_CLUSTER_LABEL_MAX)) {
+    cluster_size <- .clamp(ceiling(floor_pt * px_per_pt / zoom), 1, 48)
+  }
 
   list(
     node_size = r_max,
@@ -1628,20 +1710,14 @@ mst_fit_drawing <- function(graph, metadata, opts, label_chars = 12) {
     edge_font_size = edge_fit$size,
     spread = spread,
     length_mode = mode,
-    show_label = node_fit$show,
-    show_edge_label = edge_fit$show,
+    show_label = node_fit$show || wanted(opts$show_label, n, MST_LABEL_MAX_NODES),
+    show_edge_label = edge_fit$show ||
+      wanted(opts$show_edge_label, nrow(edges), MST_EDGE_LABEL_MAX),
     label_lines = base$label_lines,
     labels_legible = node_fit$show,
     rotation = turn$degrees,
     cluster_width = pad,
-    cluster_label_size = .cluster_label_fit(
-      fr$blobs,
-      fr$coords$x,
-      fr$coords$y,
-      fr$nodes$size,
-      zoom,
-      px_per_pt
-    ),
+    cluster_label_size = cluster_size,
     zoom = zoom
   )
 }
@@ -2709,11 +2785,16 @@ mst_legend_items <- function(
 #'
 #' @param items List from `mst_legend_items()`.
 #' @param canvas_px Numeric length-2 canvas size in pixels.
+#' @param floor_px Numeric. Smallest type a key may be set in.
 #' @return List with `ncol`, `font_size`, `symbol_size`, `step_y` (row pitch),
 #'   `width` (the share of the canvas the panel may take), `rows`, `items` (the
 #'   entries to draw, trimmed) and `complete` (FALSE where keys were cut).
 #' @export
-mst_legend_layout <- function(items, canvas_px = c(900, 600)) {
+mst_legend_layout <- function(
+  items,
+  canvas_px = c(900, 600),
+  floor_px = MST_LEGEND_FONT_MIN_PX
+) {
   if (!length(items)) {
     return(list(
       ncol = 1L,
@@ -2777,7 +2858,7 @@ mst_legend_layout <- function(items, canvas_px = c(900, 600)) {
     }
     plan
   }
-  fit <- legend_fit(MST_LEGEND_FONT_PX, MST_LEGEND_FONT_MIN_PX, plan_at)
+  fit <- legend_fit(max(MST_LEGEND_FONT_PX, floor_px), floor_px, plan_at)
   # Whole pixels: the bisection's size, rounded down, holds whatever it held.
   font <- floor(fit$size)
   plan <- plan_at(font)
@@ -2786,7 +2867,7 @@ mst_legend_layout <- function(items, canvas_px = c(900, 600)) {
   list(
     ncol = ncol,
     font_size = font,
-    symbol_size = .clamp(round(font * 0.85), 8, 18),
+    symbol_size = .clamp(round(font * 0.85), 8, max(18, round(floor_px * 0.85))),
     step_y = round(font * MST_LEGEND_ROW_EM),
     width = .clamp(
       .legend_col_px(chars, font) * ncol / w,
@@ -2813,7 +2894,7 @@ mst_legend_layout <- function(items, canvas_px = c(900, 600)) {
 # many columns and how large the type, because those follow from the number of
 # keys; the browser decides the width, because only it knows how wide a string
 # is in the font it is about to use.
-.legend_spec <- function(items, geom, position, font_color, panel_color) {
+.legend_spec <- function(items, geom, position, font_color, panel_color, line = 1) {
   entries <- vapply(
     items,
     function(it) {
@@ -2831,7 +2912,7 @@ mst_legend_layout <- function(items, canvas_px = c(900, 600)) {
   sprintf(
     paste0(
       '{"items":[%s],"font":%s,"sym":%s,"stepY":%s,"ncol":%s,',
-      '"maxw":%s,"pos":"%s","fg":"%s","bg":"%s"}'
+      '"maxw":%s,"lw":%s,"pos":"%s","fg":"%s","bg":"%s"}'
     ),
     paste(entries, collapse = ","),
     geom$font_size,
@@ -2839,6 +2920,7 @@ mst_legend_layout <- function(items, canvas_px = c(900, 600)) {
     geom$step_y,
     geom$ncol,
     round(geom$width, 4),
+    round(max(line, 1), 2),
     position,
     font_color,
     panel_color
@@ -2922,7 +3004,7 @@ MST_NODE_RENDERER <- JS(
         ctx.fillStyle = slices[i].c;
         ctx.fill();
         ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-        ctx.lineWidth = 1;
+        ctx.lineWidth = spec.bw || 1;
         ctx.stroke();
         a0 = a1;
       }
@@ -3318,7 +3400,13 @@ mst_stats_caption <- function(counts, weights) {
 # sentence because the two things it says — the length convention and the
 # summary statistics — are read separately, and a caption wider than the canvas
 # is squeezed by fillText() into unreadable condensed type.
-.caption_js <- function(lines, font_color, panel_color, side = "left") {
+.caption_js <- function(
+  lines,
+  font_color,
+  panel_color,
+  side = "left",
+  font = MST_CAPTION_FONT_PX
+) {
   lines <- as.character(lines %||% character(0))
   lines <- lines[!is.na(lines) & nzchar(lines)]
   if (!length(lines)) {
@@ -3328,7 +3416,9 @@ mst_stats_caption <- function(counts, weights) {
     "var pr=ctx.canvas.width/ctx.canvas.clientWidth;",
     "ctx.save();ctx.setTransform(pr,0,0,pr,0,0);",
     "var W=ctx.canvas.clientWidth,H=ctx.canvas.clientHeight;",
-    "var f=12;ctx.font=f+'px sans-serif';",
+    "var f=",
+    font,
+    ";ctx.font=f+'px sans-serif';",
     "var ls=[",
     paste(.json_string(lines), collapse = ","),
     "];",
@@ -3387,7 +3477,8 @@ mst_stats_caption <- function(counts, weights) {
   caption_bg = "#ffffff",
   cluster_labels = "",
   extent = NULL,
-  caption_side = "left"
+  caption_side = "left",
+  caption_font = MST_CAPTION_FONT_PX
 ) {
   legend <- if (is.null(legend_spec)) {
     ""
@@ -3416,7 +3507,7 @@ mst_stats_caption <- function(counts, weights) {
       "var x0=L.pos==='right'?W-pw-10:10,y0=10;",
       "ctx.globalAlpha=0.88;ctx.fillStyle=L.bg;",
       "ctx.fillRect(x0,y0,pw,ph);ctx.globalAlpha=1;",
-      "ctx.lineWidth=1;ctx.textBaseline='middle';",
+      "ctx.lineWidth=L.lw;ctx.textBaseline='middle';",
       "L.items.forEach(function(it,i){",
       "var col=Math.floor(i/rows),row=i%rows;",
       "var cx=x0+8+col*colW,cy=y0+7+row*L.stepY+L.stepY/2;",
@@ -3430,8 +3521,8 @@ mst_stats_caption <- function(counts, weights) {
       "var px=cx+r+r*Math.cos(a),py=cy+r*Math.sin(a);",
       "if(j===0){ctx.moveTo(px,py);}else{ctx.lineTo(px,py);}}",
       "ctx.closePath();}",
-      "if(it.s==='outline'){ctx.lineWidth=2;ctx.strokeStyle=it.c;ctx.stroke();",
-      "ctx.lineWidth=1;}else{ctx.fillStyle=it.c;ctx.fill();",
+      "if(it.s==='outline'){ctx.lineWidth=Math.max(2,L.lw);ctx.strokeStyle=it.c;ctx.stroke();",
+      "ctx.lineWidth=L.lw;}else{ctx.fillStyle=it.c;ctx.fill();",
       "ctx.strokeStyle='rgba(0,0,0,0.45)';ctx.stroke();}",
       "ctx.font=font(it);ctx.fillStyle=L.fg;",
       "ctx.textAlign='left';",
@@ -3449,7 +3540,7 @@ mst_stats_caption <- function(counts, weights) {
     "function(ctx){",
     cluster_labels,
     legend,
-    .caption_js(caption, caption_fg, caption_bg, caption_side),
+    .caption_js(caption, caption_fg, caption_bg, caption_side, caption_font),
     if (.has_extent(extent)) MST_FIT_JS,
     "if(!this.__ptFitted){this.__ptFitted=true;",
     .fit_view_js(extent),
@@ -3493,7 +3584,9 @@ mst_stats_caption <- function(counts, weights) {
     "var above=box(M,M+res.h,W-M,bot);best=side.s>=above.s?side:above;}",
     "var s=Math.max(Math.min(best.s,",
     MST_MAX_ZOOM,
-    "),1e-4);",
+    "),",
+    MST_MIN_ZOOM,
+    ");",
     "var cx=(best.l+best.r)/2,cy=(best.t+best.b)/2;",
     "this.moveTo({scale:s,animation:false,position:{",
     "x:(E[0]+E[2])/2-(cx-W/2)/s,y:(E[1]+E[3])/2-(cy-H/2)/s}});}"
@@ -3677,7 +3770,7 @@ clear_layout_cache <- function() {
 # one colour for the whole drawing — the outline follows the edge colour and the
 # caption the text colour — but they still travel per node, because vis.js hands
 # a custom renderer only the node's own fields.
-.node_spec <- function(slices, shapes, border, label_color, fills) {
+.node_spec <- function(slices, shapes, border, label_color, fills, line = 1) {
   vapply(
     seq_along(shapes),
     function(i) {
@@ -3695,10 +3788,11 @@ clear_layout_cache <- function() {
         )
       }
       sprintf(
-        '{"slices":%s,"shape":"%s","border":"%s","bw":1,"lc":"%s"}',
+        '{"slices":%s,"shape":"%s","border":"%s","bw":%s,"lc":"%s"}',
         body,
         shapes[[i]],
         border,
+        round(line, 2),
         label_color
       )
     },
@@ -3791,9 +3885,173 @@ clear_layout_cache <- function() {
 #' @param metadata Isolate metadata frame.
 #' @param opts Resolved control values.
 #' @return List with `nodes`, `edges`, `coords`, `counts`, `clusters`,
-#'   `cluster_colors`, `blobs`, `legend`, `custom` and `length_mode`.
+#'   `cluster_colors`, `blobs`, `legend`, `custom` and `length_mode`. On a print
+#'   target also `page`: the `zoom` the whole drawing is framed at, the `unit`
+#'   (graph units a printed point takes there), `left_off`, the labels the page
+#'   has no room for, and `settled`, whether the target's floors are all held.
 #' @export
 mst_frames <- function(graph, metadata, opts) {
+  if (is.null(opts$print)) {
+    return(.frames_at(graph, metadata, opts))
+  }
+  # Everything in graph units is scaled by the zoom the view is framed at, and
+  # that zoom follows from the drawing's own extent, labels included. So the
+  # target's floors are solved here, against the drawing they belong to, rather
+  # than in the fit: a slider moved or a plot reopened afterwards holds them just
+  # the same. Sizes only ever grow to the floor, and a label that cannot be set
+  # there is left off.
+  px <- .page_px(opts)
+  left_off <- character(0)
+  repeat {
+    at <- opts
+    settled <- FALSE
+    for (pass in seq_len(MST_PAGE_PASSES)) {
+      fr <- .frames_at(graph, metadata, at)
+      zoom <- .page_zoom(fr, at)
+      unit <- px$per_pt / zoom
+      least <- opts$print$text_pt * unit
+      sizes <- c("node_font_size", "edge_font_size", "cluster_label_size")
+      # A cluster label size of 0 is the reader switching the names off.
+      sizes <- sizes[vapply(sizes, function(f) !isTRUE(at[[f]] == 0), logical(1))]
+      at$line_min <- opts$print$line_pt * unit
+      short <- sizes[vapply(sizes, function(f) (at[[f]] %||% 0) < least, logical(1))]
+      if (!length(short) && isTRUE(fr$line >= at$line_min * (1 - 1e-6))) {
+        settled <- TRUE
+        break
+      }
+      # A little over, since bigger type is itself part of the extent.
+      at[short] <- ceiling(least * 1.02)
+      at$line_min <- at$line_min * 1.02
+    }
+    over <- .page_label_over(fr, at, settled)
+    if (is.null(over)) {
+      break
+    }
+    left_off <- c(left_off, over)
+    opts[[over]] <- if (identical(over, "cluster_label_size")) 0 else FALSE
+  }
+  fr$page <- list(
+    zoom = zoom,
+    unit = unit,
+    left_off = left_off,
+    settled = settled && zoom > MST_MIN_ZOOM
+  )
+  fr
+}
+
+# Passes the page solve takes at most; it settles in two or three.
+MST_PAGE_PASSES <- 8L
+
+# The zoom the view frames the whole drawing at (.fit_view_js).
+.page_zoom <- function(fr, opts) {
+  canvas <- .canvas_size(opts$canvas_px)
+  px <- .page_px(opts)
+  box <- if (!isFALSE(opts$show_legend)) .legend_box_px(fr$legend, canvas, px$legend)
+  lines <- if (!isFALSE(opts$show_caption)) {
+    .caption_lines(opts, fr$length_mode, fr$counts, fr$edges$weight, box)
+  }
+  ext <- fr$extent
+  # A legend as wide as the page leaves no room at all; the browser then frames
+  # at this zoom too.
+  .clamp(
+    .fit_scale(
+      ext[[3]] - ext[[1]],
+      ext[[4]] - ext[[2]],
+      canvas,
+      box,
+      .caption_px(length(lines), px$caption)
+    ),
+    MST_MIN_ZOOM,
+    MST_MAX_ZOOM
+  )
+}
+
+# The first set of labels that runs into itself on the page, as the option that
+# switches it off, or NULL. Node labels go first: they are the only ones the
+# drawing itself shrinks for.
+.page_label_over <- function(fr, opts, settled) {
+  spots <- lapply(fr$blobs, function(b) b$label)
+  clash <- any(vapply(spots, function(l) isTRUE(l$clash), logical(1)))
+  cover <- mean(vapply(spots, function(l) as.numeric(l$cover %||% 0), numeric(1)))
+  edges_over <- .edge_labels_overflow(fr, opts$edge_font_size) ||
+    .edge_labels_clash(fr, opts$edge_font_size)
+  if (isTRUE(opts$show_label) && (!settled || .node_labels_clash(fr, opts$node_font_size))) {
+    "show_label"
+  } else if (isTRUE(opts$show_edge_label) && edges_over) {
+    "show_edge_label"
+  } else if (
+    !isTRUE(opts$cluster_label_size == 0) &&
+      length(spots) > 0L &&
+      (clash || cover > MST_CLUSTER_LABEL_BUSY)
+  ) {
+    "cluster_label_size"
+  }
+}
+
+#' What an MST could not hold of its print target.
+#'
+#' @param fr List from `mst_frames()`, drawn on a print target.
+#' @param opts The options it was drawn with.
+#' @return Character vector for `viz_fit$print_status()`, empty when all fits.
+#' @export
+mst_print_issues <- function(fr, opts) {
+  print <- opts$print
+  canvas <- .canvas_size(opts$canvas_px)
+  size <- sprintf("at %g pt", print$text_pt)
+  names <- c(
+    show_label = "node labels",
+    show_edge_label = "allelic distances",
+    cluster_label_size = "cluster names"
+  )
+  geom <- if (length(fr$legend) && !isFALSE(opts$show_legend)) {
+    mst_legend_layout(fr$legend, canvas, .page_px(opts)$legend)
+  }
+  # What a key's text has of its column (.drawn_js), against what it needs.
+  key_room <- canvas[[1]] * (geom$width %||% 0) / (geom$ncol %||% 1L) -
+    (geom$symbol_size %||% 0) * 2.2 - 6
+  key_need <- vapply(
+    Filter(function(i) identical(i$kind, "key"), geom$items %||% list()),
+    function(i) text_width_in(i$label %||% "", geom$font_size) * 72,
+    numeric(1)
+  )
+  c(
+    if (length(fr$page$left_off)) {
+      paste("there is no room for the", names[fr$page$left_off], size)
+    },
+    if (!is.null(geom) && !geom$complete) {
+      paste("the legend cannot list every key", size)
+    },
+    if (any(key_need > key_room)) {
+      paste("the legend's labels are cut short", size)
+    },
+    if (!fr$page$settled) {
+      paste(if (is.null(geom)) "the tree" else "the tree and its legend", "need a wider page", size)
+    },
+    # A node needs as much fill between its outlines as they are wide.
+    if (2 * min(fr$nodes$size) / fr$page$unit < 2 * print$line_pt) {
+      sprintf("the smallest nodes are too small for lines of %g pt", print$line_pt)
+    },
+    # The canvas fills its panel, so its shape is the window's.
+    if (mst_page_height_in(opts) > print$height_in + 1e-6) {
+      "the plot panel is too tall for the page, so widen the window or lower the width"
+    }
+  )
+}
+
+#' Height the canvas prints at on its print target's width.
+#'
+#' @param opts Resolved control values, with `print` and `canvas_px`.
+#' @return Numeric inches.
+#' @export
+mst_page_height_in <- function(opts) {
+  canvas <- .canvas_size(opts$canvas_px)
+  opts$print$width_in * canvas[[2]] / canvas[[1]]
+}
+
+# The frames at the sizes `opts` holds, whatever the page they are for.
+# `line_min` is the thinnest stroke, in graph units (see mst_frames()).
+.frames_at <- function(graph, metadata, opts) {
+  line <- opts$line_min %||% 0
   drawn <- .drawn_graph(graph, opts)
   ids <- drawn$ids
   edges <- drawn$edges
@@ -3991,10 +4249,12 @@ mst_frames <- function(graph, metadata, opts) {
     shape = if (custom) "custom" else shapes,
     color.background = fills,
     color.border = border_color,
-    borderWidth = 1,
+    # Canvas pixels: the one stroke vis.js divides by the zoom itself. Everywhere
+    # else, the custom renderer's outline included, a width is in graph units.
+    borderWidth = max(1, .page_px(opts)$line),
     font.size = opts$node_font_size %||% MST_FIT_DEFAULTS$node_font_size,
     font.color = label_color,
-    metadata = .node_spec(slices, shapes, border_color, label_color, fills),
+    metadata = .node_spec(slices, shapes, border_color, label_color, fills, max(1, line)),
     stringsAsFactors = FALSE
   )
 
@@ -4035,7 +4295,7 @@ mst_frames <- function(graph, metadata, opts) {
       rep(" ", ne)
     },
     title = sprintf("%s allele differences", edges$weight),
-    width = rep(1.6, ne),
+    width = rep(max(1.6, line), ne),
     color = rep(opts$edge_color %||% "#000000", ne),
     font.size = rep(
       opts$edge_font_size %||% MST_FIT_DEFAULTS$edge_font_size,
@@ -4084,6 +4344,9 @@ mst_frames <- function(graph, metadata, opts) {
     loose = loose,
     cluster_colors = cluster_colors,
     blobs = blobs,
+    # As drawn, for the parts the widget paints outside its data.
+    cluster_label_size = opts$cluster_label_size,
+    line = line,
     # Which sections the legend carries is the reader's choice; the regions and
     # the mapping are drawn either way.
     legend = mst_legend_items(
@@ -4173,14 +4436,20 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
       dragNodes = FALSE
     )
 
+  px <- .page_px(opts)
   legend <- if (length(fr$legend) && !isFALSE(opts$show_legend)) {
-    geom <- mst_legend_layout(fr$legend, opts$canvas_px %||% c(900, 600))
+    geom <- mst_legend_layout(
+      fr$legend,
+      opts$canvas_px %||% c(900, 600),
+      px$legend
+    )
     .legend_spec(
       geom$items,
       geom,
       opts$legend_ori %||% "left",
       opts$node_font_color %||% "#000000",
-      halo
+      halo,
+      px$line
     )
   }
   # Its own switch, independent of the legend's: a mapping and a cluster
@@ -4188,13 +4457,14 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
   # branches is not, and a caption with no way to hide it would be exactly the
   # kind of control nobody asked for either way.
   caption <- if (!isFALSE(opts$show_caption)) {
-    c(
-      mst_scale_caption(
-        fr$length_mode,
-        opts$shorten_long,
-        opts$cap_mult %||% MST_MAX_EDGE_MULT
-      ),
-      mst_stats_caption(fr$counts, fr$edges$weight)
+    .caption_lines(
+      opts,
+      fr$length_mode,
+      fr$counts,
+      fr$edges$weight,
+      if (!is.null(legend)) {
+        .legend_box_px(fr$legend, .canvas_size(opts$canvas_px), px$legend)
+      }
     )
   }
 
@@ -4206,7 +4476,7 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
     .cluster_label_js(
       fr$blobs,
       fr$cluster_colors,
-      opts$cluster_label_size %||% 16,
+      fr$cluster_label_size %||% 16,
       opts$node_font_color %||% "#000000",
       halo
     )
@@ -4222,7 +4492,8 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
       halo,
       cluster_labels,
       fr$extent,
-      opts$legend_ori %||% "left"
+      opts$legend_ori %||% "left",
+      px$caption
     )),
     resize = JS(MST_RESIZE_JS),
     showPopup = JS(MST_POPUP_JS)
@@ -4234,7 +4505,7 @@ build_mst_visnetwork <- function(graph, metadata, opts, frames = NULL) {
       MST_CLUSTER_OPACITY,
       fr$loose,
       outline = if (identical(opts$cluster_style, "outline")) {
-        MST_CLUSTER_OUTLINE_WIDTH
+        max(MST_CLUSTER_OUTLINE_WIDTH, fr$line)
       } else {
         0
       }

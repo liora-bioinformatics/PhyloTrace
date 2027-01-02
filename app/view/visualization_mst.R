@@ -101,11 +101,13 @@ box::use(
       build_mst_visnetwork,
       mst_fit_drawing,
       mst_frames,
+      mst_print_issues,
       save_mst_html,
     ],
   app / logic / logging[or_log],
   app / logic / phylo[distance_summary, mst_from_distance],
   app / logic / viz_export[FIGURE_PX, THUMB_PX],
+  app / logic / viz_fit[print_status],
   app /
     logic /
     viz_helpers[
@@ -118,8 +120,13 @@ box::use(
       end_plot_loading,
       field_select,
       granularity_select,
+      mirror_print_target,
       on_confirmed_reset,
       plot_loading_overlay,
+      print_status_line,
+      print_target_defaults,
+      print_target_ids,
+      print_target_panel,
       reset_button_row,
       scale_select,
       status_line,
@@ -190,6 +197,18 @@ MIRRORED_IDS <- c(
   "mst_cluster_threshold"
 )
 
+# The fitted controls an Auto-fit leaves alone once the reader has set them: what
+# the drawing is asked to show and the type it is set in. The rest are the fit's
+# own answers for the network on screen.
+PINNABLE_IDS <- c(
+  "mst_length_mode",
+  "mst_show_label",
+  "mst_show_edge_label",
+  "mst_node_label_fontsize",
+  "mst_edge_font_size",
+  "mst_cluster_label_size"
+)
+
 # --- The sidebar's controls, by widget family --------------------------------
 #
 # Every control this panel renders, filed under the family whose update path
@@ -217,7 +236,8 @@ MST_CONTROLS <- control_families(
     "mst_show_legend",
     "mst_legend_clusters",
     "mst_legend_layers",
-    "mst_show_scale_caption"
+    "mst_show_scale_caption",
+    print_target_ids("mst_")[["on"]]
   ),
   pickers = c(
     "mst_cluster_style",
@@ -235,7 +255,11 @@ MST_CONTROLS <- control_families(
     "mst_edge_font_size",
     "mst_rotation"
   ),
-  numerics = c("mst_cluster_threshold", "mst_collapse_threshold"),
+  numerics = c(
+    "mst_cluster_threshold",
+    "mst_collapse_threshold",
+    unname(print_target_ids("mst_")[-1])
+  ),
   colors = c(
     "mst_text_color",
     "mst_color_node",
@@ -249,6 +273,7 @@ MST_CONTROLS <- control_families(
 # there is one so the reset and the widget cannot disagree.
 MST_CONTROL_DEFAULTS <- c(
   FITTED_DEFAULTS,
+  print_target_defaults("mst_"),
   list(
     mst_show_clusters = TRUE,
     mst_cluster_style = "fill",
@@ -595,7 +620,8 @@ mst_controls <- function(ns, options_ui = NULL) {
               "Show caption",
               TRUE
             )
-          )
+          ),
+          print_target_panel(ns, "mst_")
         )
       )
     ),
@@ -603,8 +629,9 @@ mst_controls <- function(ns, options_ui = NULL) {
       ns,
       paste(
         "Re-solve node and font sizes, the edge-length model and the label",
-        "switches for the network currently drawn. Colours and mappings are",
-        "kept."
+        "switches for the network currently drawn. The print target, colours,",
+        "mappings and any length model, label switch or font size you set",
+        "yourself are kept."
       )
     )
   )
@@ -746,8 +773,25 @@ server <- function(
 
     # A user drag lands in the same mirror the fit writes to, so the two are
     # indistinguishable downstream and whichever happened last simply wins.
+    # Only the reader's own value differs from the mirror when it arrives, which
+    # is what pins it (PINNABLE_IDS).
+    pinned <- shiny$reactiveVal(character(0))
     lapply(MIRRORED_IDS, function(id) {
-      shiny$observeEvent(input[[id]], set_fitted(id, input[[id]]))
+      shiny$observeEvent(input[[id]], {
+        value <- input[[id]]
+        if (id %in% PINNABLE_IDS && !isTRUE(all.equal(fitted[[id]], value))) {
+          pinned(union(pinned(), id))
+        }
+        set_fitted(id, value)
+      })
+    })
+
+    # The printed page the network is drawn for, if any. Going on it, off it or
+    # to another page is a re-fit.
+    print_mirror <- mirror_print_target(input, "mst_")
+    print_mirror$on_change(function(target) {
+      refit_layout(mst_obj())
+      reframe_view()
     })
 
     # Whether a plot has been generated for this engine. Retained across
@@ -1316,10 +1360,11 @@ server <- function(
           set_fitted(id, value)
         }
       }
+      print_mirror$set(MST_CONTROL_DEFAULTS)
 
       populate_metadata_selects(force_default = TRUE)
       apply_scheme_threshold(force_default = TRUE)
-      refit_layout(mst_obj())
+      refit_layout(mst_obj(), keep = FALSE)
     }
 
     on_confirmed_reset(
@@ -1337,7 +1382,8 @@ server <- function(
     # spread that suited fifty nodes crowds two hundred, and a font size chosen
     # for short labels is unreadable once the source is a long metadata field.
     # Only the geometry -- colours, mappings and the clustering settings are
-    # deliberate choices and are not the fit's to overrule.
+    # deliberate choices and are not the fit's to overrule, and neither is a
+    # control of PINNABLE_IDS the reader has set.
     shiny$observeEvent(input$auto_fit, {
       graph <- mst_obj()
       if (is.null(graph)) {
@@ -1560,19 +1606,25 @@ server <- function(
 
     # Solve every geometry control against the drawing the graph makes on this
     # canvas (mst_plot$mst_fit_drawing) and push the answers into the mirrors
-    # and the sidebar.
-    refit_layout <- function(graph) {
+    # and the sidebar. `keep` leaves what the reader has pinned; Generate and a
+    # reset start over instead.
+    refit_layout <- function(graph, keep = TRUE) {
       if (is.null(graph)) {
         return(invisible(NULL))
       }
+      if (!keep) {
+        pinned(character(0))
+      }
+      held <- shiny$isolate(pinned())
       fit <- mst_fit_drawing(
         graph,
         shiny$isolate(viz_metadata()),
         shiny$isolate(opts_source()),
-        label_chars = label_chars(graph)
+        label_chars = label_chars(graph),
+        mode = if ("mst_length_mode" %in% held) shiny$isolate(fitted$mst_length_mode)
       )
 
-      for (id in names(FITTED_FIELDS)) {
+      for (id in setdiff(names(FITTED_FIELDS), held)) {
         value <- fit[[FITTED_FIELDS[[id]]]]
         if (identical(id, "mst_node_size")) {
           # One slider, one or two handles: the fitted value has to match the
@@ -1654,7 +1706,7 @@ server <- function(
         } else if (!keep) {
           # Not for the Generate redrawing a reopened plot: its restored
           # sizes and spacing are the plot, and a fit would overwrite them.
-          refit_layout(graph)
+          refit_layout(graph, keep = FALSE)
         }
         mst_obj(graph)
 
@@ -1674,8 +1726,12 @@ server <- function(
     # network again. The comment here used to claim there was no dependency;
     # there was, and it is a large part of what put three "Rendering mst_plot"
     # lines in the log for a single Generate.
-    canvas_px <- function() {
-      shiny$isolate({
+    #
+    # `live` is for a print target alone, where the canvas is the page: a point
+    # on paper is so many of its pixels, and that changes with its width. The
+    # settle barrier below answers each new size with one redraw.
+    canvas_px <- function(live = FALSE) {
+      (if (live) identity else shiny$isolate)({
         w <- session$clientData[[paste0("output_", ns("mst_plot"), "_width")]]
         h <- session$clientData[[paste0("output_", ns("mst_plot"), "_height")]]
         # Before the first layout pass: a typical panel shape.
@@ -1740,7 +1796,9 @@ server <- function(
         legend_layers = input$mst_legend_layers,
         legend_ori = input$mst_legend_ori,
         show_caption = input$mst_show_scale_caption,
-        canvas_px = canvas_px()
+        canvas_px = canvas_px(live = !is.null(print_mirror$target())),
+        # The printed page, or NULL for the screen.
+        print = print_mirror$target()
       )
     )
 
@@ -1893,9 +1951,21 @@ server <- function(
         # Rotation moves every coordinate, and the cluster regions are baked
         # from those coordinates at build time — so it belongs here for the
         # same reason spread and length_mode do.
-        rotation = o$rotation
+        rotation = o$rotation,
+        # On a print target every size is solved against the framing, which is
+        # baked in as well, so there any option rebuilds.
+        page = if (!is.null(o$print)) o
       )
     })
+
+    # Whether the network holds its print target, and what it left off for it.
+    print_state <- shiny$reactive({
+      o <- mst_opts()
+      if (!is.null(o$print)) {
+        print_status(o$print, mst_print_issues(frames(), o))
+      }
+    })
+    output$mst_print_ui <- shiny$renderUI(print_status_line(print_state()))
 
     # The frames currently on the canvas, so an incremental update can tell
     # whether it has anything to do.
@@ -2071,7 +2141,13 @@ server <- function(
           )
         )
       },
-      capture_data = shiny$reactive(input$export_capture)
+      capture_data = shiny$reactive(input$export_capture),
+      # What the picture on screen could not hold of its print target. The file is
+      # that picture, so it is the page whatever its pixel width.
+      note = function(...) {
+        target <- print_state()
+        if (!is.null(target) && !target$ok) target$text
+      }
     )
 
     # Keep the outputs reactive while hidden: the panel is nav_remove'd on
@@ -2091,7 +2167,7 @@ server <- function(
     snapshot <- shiny$reactive(
       c(
         collect_input_snapshot(input, "mst_"),
-        list(.layers = mst_layers())
+        list(.layers = mst_layers(), .pinned = pinned())
       )
     )
 
@@ -2137,6 +2213,8 @@ server <- function(
           set_fitted(id, vals[[id]])
         }
       }
+      print_mirror$set(vals)
+      pinned(as.character(vals$.pinned %||% character(0)))
       # As it was saved, not the default a new plot opens on. A definition
       # saved again since under another policy is no longer the one drawn.
       definition_settled <<- TRUE

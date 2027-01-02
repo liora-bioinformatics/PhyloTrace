@@ -644,6 +644,29 @@ as_epi_annotations <- function(x) {
   if (is.na(col) || !nzchar(col)) EPI_ANNO_COLOR_DEFAULT else col
 }
 
+# The strokes the curve is drawn with, as ggplot2 linewidths. Each is held to
+# the print target's minimum by `.lw()`.
+EPI_TICK_WIDTH <- 0.4
+EPI_MILESTONE_WIDTH <- 0.4
+EPI_CURVE_WIDTH <- 0.7
+EPI_TREND_WIDTH <- c(moving_avg = 0.9, cumulative = 0.8)
+# How far the background outline under a trend line stands out from it.
+EPI_TREND_HALO <- 1.1
+EPI_BLOCK_GAP_WIDTH <- 0.3
+EPI_BAR_GAP_WIDTH <- 0.15
+
+.lw <- function(width, lay) viz_fit$stroke(width, lay$print)
+
+# The white gap drawn round a bar or a block. On a print target it cannot thin
+# with the bars, so where it would take a third of one it is left off.
+.gap_colour <- function(width, lay) {
+  gap_pt <- .lw(width, lay) * viz_fit$PT_PER_LINEWIDTH
+  if (!is.null(lay$print) && 3 * gap_pt > 72 * lay$day_in * lay$case_days) {
+    return(NA)
+  }
+  "#FFFFFF"
+}
+
 # ggplot2 sizes geom text in millimetres of its own points (1/72.27 in), so a
 # size fitted in points is divided by this before it reaches a geom.
 .GG_PT <- 72.27 / 25.4
@@ -857,11 +880,43 @@ EPI_END_PITCH_LINES <- 1.05
   repeat {
     b <- pretty(xlim, n = n)
     b <- b[b >= xlim[1] & b <= xlim[2]]
-    if (length(b) <= max(n, 2L) || n <= 1L) {
+    if (length(b) <= max(n, 2L)) {
       return(as.Date(b))
+    }
+    if (n <= 1L) {
+      return(as.Date(b[c(1L, length(b))]))
     }
     n <- n - 1L
   }
+}
+
+# Date breaks for a printed page: as many round dates as stand `gap_days` clear
+# of each other inside `window` (where a label still ends on the page), each
+# reading differently. Where fewer than two do, the first and last interval the
+# axis can label stand in, so the axis still has a scale.
+.page_date_breaks <- function(xlim, window, gap_days, bins, interval) {
+  best <- as.Date(character(0))
+  clear <- function(b) {
+    apart <- length(b) < 2L || min(as.numeric(diff(b))) >= gap_days
+    apart && !anyDuplicated(format(b, .date_labels(interval)))
+  }
+  for (n in seq_len(10L)) {
+    b <- as.Date(pretty(xlim, n = n))
+    b <- b[b >= window[1] & b <= window[2]]
+    if (length(b) > length(best) && clear(b)) {
+      best <- b
+    }
+  }
+  if (length(best) < 2L) {
+    ends <- range(bins[bins >= window[1] & bins <= window[2]], best)
+    if (ends[1] < ends[2] && clear(ends)) {
+      return(ends)
+    }
+    if (!length(best)) {
+      best <- bins[which.min(abs(as.numeric(bins) - mean(as.numeric(window))))]
+    }
+  }
+  best
 }
 
 # The legend's geometry at one type size: columns, rows and inches of height.
@@ -991,8 +1046,13 @@ epi_legend_ncol <- function(cats, width_in = EPI_CANVAS_IN, pt = EPI_LEGEND_PT) 
 #' end-of-line labels, the coloured wash and bracket for an annotation.
 #'
 #' @param binned Binned epi data frame, as passed to `build_epi_ggplot()`.
+#' On a print target (`opts$print`, rule P1) the canvas is the page: its width
+#' is the target's, the curve and its legend share the target's height, and the
+#' target's text size is the floor. `issues` lists what was left off for it.
+#'
 #' @param opts Plot options, as for `build_epi_ggplot()`, plus `width_in`,
-#'   `aspect` (plot height over width; NULL fits one) and `text_scale`.
+#'   `aspect` (plot height over width; NULL fits one), `text_scale` and `print`
+#'   (from `viz_fit$print_target()`).
 #' @return A list of geometry, sizes and drawn flags; see the fields below.
 #' @export
 epi_layout <- function(binned, opts = list()) {
@@ -1000,7 +1060,9 @@ epi_layout <- function(binned, opts = list()) {
   square <- isTRUE(opts$square) && identical(mode, "stacked")
   interval <- opts$interval %||% "day"
   k <- viz_fit$text_scale(opts$text_scale)
-  w <- .positive(opts$width_in, EPI_CANVAS_IN)
+  print <- opts$print
+  floor_pt <- viz_fit$text_floor(print)
+  w <- print$width_in %||% .positive(opts$width_in, EPI_CANVAS_IN)
   if (is.null(binned)) {
     binned <- .empty_epi_data()
   }
@@ -1033,6 +1095,10 @@ epi_layout <- function(binned, opts = list()) {
 
   axis_want <- EPI_AXIS_PT * k
   title_want <- EPI_TITLE_PT * k
+  if (!is.null(print)) {
+    axis_want <- max(axis_want, floor_pt)
+    title_want <- max(title_want, floor_pt)
+  }
   chrome <- .epi_chrome(axis_want, title_want, y_limit, totals, x_title_on, sec)
   panel_w <- max(w - chrome$left - chrome$right, 0.5)
 
@@ -1075,6 +1141,10 @@ epi_layout <- function(binned, opts = list()) {
     lanes$inside <- fp$inside[ord]
     lanes$x_text <- fp$x_text[ord]
     lanes$hjust <- fp$hjust[ord]
+    # A label longer than the panel would run off a printed page.
+    lanes$fits <- is.null(print) |
+      (fp$left[ord] >= as.numeric(xlim[1]) & fp$right[ord] <= as.numeric(xlim[2])) |
+      fp$inside[ord]
     n <- max(lanes$lane)
     list(lanes = lanes, n = n, band_in = n * lane_in(pt))
   }
@@ -1089,7 +1159,7 @@ epi_layout <- function(binned, opts = list()) {
   end_room_max <- EPI_END_PANEL_MAX * panel_w
   end_panel_in <- function(pt) end_stack_in(pt) / (1 - .Y_HEADROOM)
   end_buy_in <- if (
-    wants_end && end_panel_in(viz_fit$MIN_PRINT_PT) <= end_room_max
+    wants_end && end_panel_in(floor_pt) <= end_room_max
   ) {
     min(end_panel_in(EPI_END_PT * k), end_room_max)
   } else {
@@ -1110,7 +1180,37 @@ epi_layout <- function(binned, opts = list()) {
   if (length(aspect) != 1L || !is.finite(aspect) || aspect <= 0) {
     aspect <- fitted_aspect
   }
-  plot_h <- aspect * w
+  legend_rows_extra <- if (moving_avg) 1L else 0L
+  # On paper the plot leaves its legend the height the keys need at the smallest
+  # type, up to half the page. Whether there is a legend can depend on the
+  # height (the end-of-line labels stand in for it), so one is assumed.
+  plot_h_max <- if (is.null(print)) {
+    Inf
+  } else {
+    keys <- if (isFALSE(opts$show_legend) || identical(cats, EPI_ALL_LABEL)) {
+      character(0)
+    } else {
+      cats
+    }
+    need_in <- .legend_geometry(keys, floor_pt, w, legend_rows_extra)$height_in
+    print$height_in - min(need_in, print$height_in / 2)
+  }
+  plot_h <- min(aspect * w, plot_h_max)
+  title_w <- panel_w
+  if (!is.null(print)) {
+    aspect <- plot_h / w
+    if (square && nrow(binned)) {
+      # Squares the page is too short for shrink, and the panel narrows with them.
+      band_most <- min(band_want$n, .max_lanes) * lane_in(EPI_ANNO_PT * k)
+      square_in <- (plot_h_max - chrome$top - chrome$bottom - band_most) /
+        (y_limit * (1 + .Y_HEADROOM))
+      panel_w <- viz_fit$clamp(
+        square_in / bin_width_days(interval) * base_days * (1 + 2 * .X_EXPAND),
+        0.5,
+        panel_w
+      )
+    }
+  }
   panel_h <- max(plot_h - chrome$top - chrome$bottom, 0.5)
 
   # --- End-of-line labels --------------------------------------------------
@@ -1118,7 +1218,7 @@ epi_layout <- function(binned, opts = list()) {
     end_width_in(pt) <= EPI_END_RESERVE_MAX * panel_w &&
       end_stack_in(pt) <= panel_h * (1 - .Y_HEADROOM)
   }
-  end_pt <- viz_fit$largest_fitting(EPI_END_PT * k, end_fits)
+  end_pt <- viz_fit$largest_fitting(EPI_END_PT * k, end_fits, floor_pt)
   end_drawn <- wants_end && length(cats) > 0 && end_fits(end_pt)
   xlim <- xlim_for(if (end_drawn) end_width_in(end_pt) else 0)
   day_in <- day_in_for(xlim)
@@ -1127,9 +1227,9 @@ epi_layout <- function(binned, opts = list()) {
   band_room <- EPI_ANNO_BAND_FRAC * panel_h
   anno_fits <- function(pt) {
     a <- anno_at(pt, xlim)
-    a$n <= .max_lanes && a$band_in <= band_room
+    a$n <= .max_lanes && a$band_in <= band_room && all(a$lanes$fits)
   }
-  anno_pt <- viz_fit$largest_fitting(EPI_ANNO_PT * k, anno_fits)
+  anno_pt <- viz_fit$largest_fitting(EPI_ANNO_PT * k, anno_fits, floor_pt)
   anno <- anno_at(anno_pt, xlim)
   lanes <- anno$lanes
   kept_lanes <- 0L
@@ -1139,7 +1239,7 @@ epi_layout <- function(binned, opts = list()) {
       .max_lanes,
       as.integer(floor(band_room / lane_in(anno_pt)))
     )
-    lanes$drawn <- lanes$lane <= kept_lanes
+    lanes$drawn <- lanes$lane <= kept_lanes & lanes$fits
   }
   band_in <- kept_lanes * lane_in(anno_pt)
 
@@ -1149,7 +1249,11 @@ epi_layout <- function(binned, opts = list()) {
     y_top <- y_limit * (1 + .Y_HEADROOM)
     in_per_case <- day_in * bin_width_days(interval)
     panel_h <- y_top * in_per_case + band_in
-    plot_h <- min(panel_h + chrome$top + chrome$bottom, viz_fit$ASPECT_MAX * w)
+    plot_h <- min(
+      panel_h + chrome$top + chrome$bottom,
+      viz_fit$ASPECT_MAX * w,
+      plot_h_max
+    )
     aspect <- plot_h / w
   }
 
@@ -1157,43 +1261,66 @@ epi_layout <- function(binned, opts = list()) {
   x_label_fits <- function(pt) {
     panel_w / (.date_label_in(interval, pt) * 1.4) >= 2
   }
-  axis_pt <- viz_fit$largest_fitting(axis_want, x_label_fits)
+  axis_pt <- viz_fit$largest_fitting(axis_want, x_label_fits, floor_pt)
   n_x <- max(1L, as.integer(floor(panel_w / (.date_label_in(interval, axis_pt) * 1.4))))
-  x_breaks <- if (is.null(xlim)) NULL else .date_breaks(xlim, n_x)
+  x_breaks <- if (is.null(xlim)) {
+    NULL
+  } else if (is.null(print)) {
+    .date_breaks(xlim, n_x)
+  } else {
+    label_in <- .date_label_in(interval, axis_pt)
+    # A panel narrower than the page stands in the middle of it.
+    spare_in <- (title_w - panel_w) / 2 + .X_EXPAND * panel_w / (1 + 2 * .X_EXPAND)
+    over <- pmax(label_in / 2 - c(chrome$left, chrome$right) - spare_in, 0) / day_in
+    .page_date_breaks(
+      xlim,
+      xlim + c(1, -1) * over,
+      1.25 * label_in / day_in,
+      sort(unique(binned$date_bin)),
+      interval
+    )
+  }
   data_h <- max(panel_h - band_in, 0.1)
-  n_y <- max(2L, min(6L, as.integer(floor(data_h / (viz_fit$line_height_in(axis_pt) * 1.8)))))
+  n_y <- as.integer(floor(data_h / (viz_fit$line_height_in(axis_pt) * 1.8)))
+  n_y <- max(if (is.null(print)) 2L else 1L, min(6L, n_y))
 
   y_title <- if (identical(mode, "cumulative")) "Cumulative cases" else "Number of cases"
   title_room <- function(label, length_in) {
     72 * length_in / max(viz_fit$string_em(label), 1)
   }
   x_title <- opts$x_title %||% EPI_X_TITLE
-  x_title_pt <- viz_fit$fit_type(title_want, title_room(x_title, panel_w))
-  y_title_pt <- viz_fit$fit_type(title_want, title_room(y_title, panel_h))
-  sec_title_pt <- viz_fit$fit_type(title_want, title_room("Cumulative cases", panel_h))
-  x_title_drawn <- x_title_on && viz_fit$type_drawn(x_title_pt)
-  y_title_drawn <- viz_fit$type_drawn(y_title_pt)
-  sec_title_drawn <- sec && viz_fit$type_drawn(sec_title_pt)
+  x_title_pt <- viz_fit$fit_type(title_want, title_room(x_title, title_w), floor_pt)
+  y_title_pt <- viz_fit$fit_type(title_want, title_room(y_title, panel_h), floor_pt)
+  sec_title_pt <- viz_fit$fit_type(
+    title_want,
+    title_room("Cumulative cases", panel_h),
+    floor_pt
+  )
+  x_title_drawn <- x_title_on && viz_fit$type_drawn(x_title_pt, floor_pt)
+  y_title_drawn <- viz_fit$type_drawn(y_title_pt, floor_pt)
+  sec_title_drawn <- sec && viz_fit$type_drawn(sec_title_pt, floor_pt)
 
   # --- Legend --------------------------------------------------------------
   show_legend <- opts$show_legend %||%
     (!identical(cats, EPI_ALL_LABEL) && !end_drawn)
   legend_cats <- if (isTRUE(show_legend)) cats else character(0)
-  legend_rows_extra <- if (moving_avg) 1L else 0L
   # The legend's room is a share of the plot's height, or, on a page flatter
   # than the stage, whatever brings the page up to the stage's shape: the Full
   # view is bound by the stage's width until then, so that height costs nothing
   # on screen, and a short curve need not set its keys smaller than a tall one.
-  legend_room_in <- max(
-    EPI_LEGEND_FRAC * plot_h,
-    viz_fit$STAGE_ASPECT * w - plot_h
-  )
+  # On paper it is what the plot leaves of the page: the page grows before the
+  # type shrinks or a key goes.
+  legend_room_in <- if (is.null(print)) {
+    max(EPI_LEGEND_FRAC * plot_h, viz_fit$STAGE_ASPECT * w - plot_h)
+  } else {
+    print$height_in - plot_h
+  }
   legend_fits <- function(pt) {
     .legend_geometry(legend_cats, pt, w, legend_rows_extra)$height_in <=
       legend_room_in
   }
   legend_pt <- if (length(legend_cats) || moving_avg) {
-    viz_fit$largest_fitting(EPI_LEGEND_PT * k, legend_fits)
+    viz_fit$largest_fitting(EPI_LEGEND_PT * k, legend_fits, floor_pt)
   } else {
     EPI_LEGEND_PT * k
   }
@@ -1205,21 +1332,71 @@ epi_layout <- function(binned, opts = list()) {
   legend_keys <- legend_cats
   # Never under the room the type was fitted to, so no key is cut before the
   # type has reached the floor.
-  legend_cap_in <- max((viz_fit$CANVAS_MAX_FACTOR - 1) * plot_h, legend_room_in)
+  legend_cap_in <- if (is.null(print)) {
+    max((viz_fit$CANVAS_MAX_FACTOR - 1) * plot_h, legend_room_in)
+  } else {
+    legend_room_in
+  }
   if (legend$height_in > legend_cap_in && length(legend_cats) > 1L) {
     row_in <- legend$height_in / max(legend$rows, 1L)
     rows_room <- max(1L, as.integer(floor(legend_cap_in / row_in)) - legend_rows_extra)
     keep <- max(1L, min(length(legend_cats) - 1L, rows_room * legend$ncol - 1L))
-    legend_keys <- c(
-      legend_cats[seq_len(keep)],
-      sprintf(EPI_LEGEND_MORE, length(legend_cats) - keep)
-    )
+    trimmed <- function(keep) {
+      c(legend_cats[seq_len(keep)], sprintf(EPI_LEGEND_MORE, length(legend_cats) - keep))
+    }
+    # The names still listed may be shorter and stand in more columns, so a page
+    # holds on to every key that fits it.
+    while (
+      !is.null(print) &&
+        keep < length(legend_cats) - 1L &&
+        .legend_geometry(trimmed(keep + 1L), legend_pt, w, legend_rows_extra)$height_in <=
+          legend_cap_in
+    ) {
+      keep <- keep + 1L
+    }
+    while (
+      !is.null(print) &&
+        keep > 1L &&
+        .legend_geometry(trimmed(keep), legend_pt, w, legend_rows_extra)$height_in >
+          legend_cap_in
+    ) {
+      keep <- keep - 1L
+    }
+    legend_keys <- trimmed(keep)
     legend <- .legend_geometry(legend_keys, legend_pt, w, legend_rows_extra)
   }
 
+  # The widest a key's text runs on a page before it is cut short.
+  key_max_in <- if (!is.null(print)) {
+    w - sum(EPI_MARGIN_PT[c("left", "right")]) / 72 -
+      (legend_pt * EPI_KEY_FRAC + EPI_KEY_TEXT_GAP_PT) / 72
+  }
+
   height_in <- plot_h + legend$height_in
+  anno_hidden <- !is.null(lanes) && any(!lanes$drawn)
+  size <- sprintf("at %g pt", floor_pt)
 
   list(
+    print = print,
+    issues = if (!is.null(print)) {
+      c(
+        if (wants_end && !end_drawn) {
+          paste("there is no room for the labels at the line ends", size)
+        },
+        if (anno_hidden) {
+          paste("there is no room for every annotation label", size)
+        },
+        if ((x_title_on && !x_title_drawn) || !y_title_drawn || (sec && !sec_title_drawn)) {
+          paste("there is no room for the axis titles", size)
+        },
+        if (!identical(legend_keys, legend_cats)) {
+          paste("the legend cannot list every key", size)
+        },
+        if (viz_fit$text_width_in(legend_keys, legend_pt) > key_max_in) {
+          paste("the legend's labels are cut short", size)
+        }
+      )
+    },
     width_in = w,
     height_in = height_in,
     plot_height_in = plot_h,
@@ -1247,11 +1424,12 @@ epi_layout <- function(binned, opts = list()) {
     anno_pt = anno_pt,
     n_lanes = kept_lanes,
     band_in = band_in,
-    anno_hidden = !is.null(lanes) && any(!lanes$drawn),
+    anno_hidden = anno_hidden,
     show_legend = isTRUE(show_legend),
     legend_pt = legend_pt,
     legend_ncol = legend$ncol,
     legend_keys = legend_keys,
+    key_max_in = key_max_in,
     min_pt = viz_fit$min_type_pt(
       axis_pt,
       if (x_title_drawn) x_title_pt,
@@ -1375,7 +1553,7 @@ epi_layout <- function(binned, opts = list()) {
           yend = if (drawn) y_mid else Inf,
           colour = col,
           linetype = "dashed",
-          linewidth = 0.4
+          linewidth = .lw(EPI_MILESTONE_WIDTH, lay)
         ))
       )
       if (drawn) {
@@ -1436,7 +1614,7 @@ count_breaks <- function(maxv, n = 6L) {
 }
 
 # Seed invisible zero-count points to force all categories into the legend key
-.legend_seed_layer <- function(cats, mode, x0) {
+.legend_seed_layer <- function(cats, mode, x0, lay = list()) {
   if (length(cats) < 2L || is.null(x0)) {
     return(NULL)
   }
@@ -1447,10 +1625,16 @@ count_breaks <- function(maxv, n = 6L) {
     stringsAsFactors = FALSE
   )
   if (identical(mode, "cumulative")) {
-    geom_step(
-      data = seed,
-      aes(x = .data$date_bin, y = .data$count, colour = .data$stratum),
-      na.rm = TRUE
+    do.call(
+      geom_step,
+      c(
+        list(
+          data = seed,
+          mapping = aes(x = .data$date_bin, y = .data$count, colour = .data$stratum),
+          na.rm = TRUE
+        ),
+        if (!is.null(lay$print)) list(linewidth = .lw(EPI_CURVE_WIDTH, lay))
+      )
     )
   } else {
     geom_col(
@@ -1521,7 +1705,10 @@ count_breaks <- function(maxv, n = 6L) {
       # these the date labels float with nothing marking where they point.
       # The half-length minor ticks subdivide the gap between two labels, which
       # is what makes a date readable off a span running over several years.
-      axis.ticks.x = element_line(colour = text_color, linewidth = 0.4),
+      axis.ticks.x = element_line(
+        colour = text_color,
+        linewidth = .lw(EPI_TICK_WIDTH, lay)
+      ),
       axis.ticks.length.x = unit(EPI_TICK_PT, "pt"),
       axis.ticks.length.y = unit(0, "pt"),
       axis.minor.ticks.length.x = rel(0.55),
@@ -1699,19 +1886,27 @@ build_epi_ggplot <- function(binned, opts = list()) {
   extra <- setdiff(keys, cats)
   limits <- c(cats, extra)
   values <- c(pal, setNames(rep("transparent", length(extra)), extra))
+  breaks <- if (length(keys)) keys else cats
+  key_labels <- if (is.null(lay$key_max_in)) {
+    breaks
+  } else {
+    viz_fit$shorten(breaks, lay$legend_pt, lay$key_max_in)
+  }
   p <- ggplot() +
     .epi_theme(background, text_color, lay) +
     scale_fill_manual(
       values = values,
       drop = FALSE,
       limits = limits,
-      breaks = if (length(keys)) keys else cats
+      breaks = breaks,
+      labels = key_labels
     ) +
     scale_colour_manual(
       values = values,
       drop = FALSE,
       limits = limits,
-      breaks = if (length(keys)) keys else cats
+      breaks = breaks,
+      labels = key_labels
     ) +
     do.call(scale_y_continuous, y_scale_args) +
     do.call(scale_x_date, x_scale_args) +
@@ -1734,14 +1929,15 @@ build_epi_ggplot <- function(binned, opts = list()) {
     seed <- .legend_seed_layer(
       cats,
       mode,
-      if (!is.null(x_range)) x_range[1] else NULL
+      if (!is.null(x_range)) x_range[1] else NULL,
+      lay
     )
     if (!is.null(seed)) {
       p <- p + seed
     }
   }
 
-  p <- p + .mode_layers(shown, mode, square, interval)
+  p <- p + .mode_layers(shown, mode, square, interval, lay)
 
   if (label_ends) {
     p <- p + .cumulative_end_labels(end_positions, lay$end_pt)
@@ -1763,6 +1959,7 @@ build_epi_ggplot <- function(binned, opts = list()) {
     }
     mov_shown$x <- mov_shown$date_bin +
       exact_bin_widths(mov_shown$date_bin, interval) / 2
+    ma_width <- .lw(EPI_TREND_WIDTH[["moving_avg"]], lay)
     ma_label <- epi_moving_avg_label(moving_avg_window, interval)
     mov_shown$series <- rep(ma_label, nrow(mov_shown))
     p <- p +
@@ -1770,13 +1967,13 @@ build_epi_ggplot <- function(binned, opts = list()) {
         data = mov_shown,
         mapping = aes(x = .data$x, y = .data$avg),
         colour = background,
-        linewidth = 2
+        linewidth = ma_width + EPI_TREND_HALO
       ) +
       geom_line(
         data = mov_shown,
         mapping = aes(x = .data$x, y = .data$avg, linetype = .data$series),
         colour = moving_avg_color,
-        linewidth = 0.9
+        linewidth = ma_width
       ) +
       scale_linetype_manual(
         name = NULL,
@@ -1784,7 +1981,7 @@ build_epi_ggplot <- function(binned, opts = list()) {
         limits = ma_label,
         guide = guide_legend(
           order = 99,
-          override.aes = list(colour = moving_avg_color, linewidth = 0.9)
+          override.aes = list(colour = moving_avg_color, linewidth = ma_width)
         )
       )
   }
@@ -1793,18 +1990,19 @@ build_epi_ggplot <- function(binned, opts = list()) {
   # no line yet (and geom_step() would warn about it).
   if (!is.null(cum_shown) && nrow(cum_shown) > 1) {
     mapping <- aes(x = .data$date_bin, y = .data$scaled)
+    cum_width <- .lw(EPI_TREND_WIDTH[["cumulative"]], lay)
     p <- p +
       geom_step(
         data = cum_shown,
         mapping = mapping,
         colour = background,
-        linewidth = 2
+        linewidth = max(2, cum_width + EPI_TREND_HALO)
       ) +
       geom_step(
         data = cum_shown,
         mapping = mapping,
         colour = cumulative_color,
-        linewidth = 0.8
+        linewidth = cum_width
       )
   }
 
@@ -1955,7 +2153,7 @@ epi_end_labels <- function(binned, opts, lay) {
   if (length(totals)) max(totals) else 1
 }
 
-.mode_layers <- function(shown, mode, square, interval) {
+.mode_layers <- function(shown, mode, square, interval, lay = list()) {
   if (identical(mode, "cumulative")) {
     # A stratum with a single revealed bin has no line to draw yet, and
     # geom_step() warns about it on every render (a one-bin window, Play's first
@@ -1964,7 +2162,7 @@ epi_end_labels <- function(binned, opts, lay) {
     return(geom_step(
       data = shown[shown$stratum %in% names(lines)[lines > 1], , drop = FALSE],
       aes(x = .data$date_bin, y = .data$count, colour = .data$stratum),
-      linewidth = 0.7
+      linewidth = .lw(EPI_CURVE_WIDTH, lay)
     ))
   }
   if (square) {
@@ -1979,8 +2177,8 @@ epi_end_labels <- function(binned, opts, lay) {
         width = .data$width
       ),
       height = 1,
-      colour = "#FFFFFF",
-      linewidth = 0.3
+      colour = .gap_colour(EPI_BLOCK_GAP_WIDTH, lay),
+      linewidth = .lw(EPI_BLOCK_GAP_WIDTH, lay)
     ))
   }
   # Drawn as rectangles with the stack solved here rather than as stacked
@@ -1998,8 +2196,8 @@ epi_end_labels <- function(binned, opts, lay) {
       ymax = .data$ymax,
       fill = .data$stratum
     ),
-    colour = "#FFFFFF",
-    linewidth = 0.15
+    colour = .gap_colour(EPI_BAR_GAP_WIDTH, lay),
+    linewidth = .lw(EPI_BAR_GAP_WIDTH, lay)
   )
 }
 

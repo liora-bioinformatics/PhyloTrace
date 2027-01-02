@@ -195,17 +195,19 @@ min_type_pt <- function(...) {
 #'
 #' @param pt Numeric. Smallest drawn type, from `min_type_pt()`.
 #' @param remedy Character. What the reader can change to fix it.
+#' @param floor Numeric. Smallest size allowed, from `text_floor()`.
 #' @return Character sentence, or NULL when the figure prints legibly.
 #' @export
-legibility_note <- function(pt, remedy = NULL) {
-  if (!isTRUE(is.finite(pt)) || pt >= MIN_PRINT_PT) {
+legibility_note <- function(pt, remedy = NULL, floor = MIN_PRINT_PT) {
+  if (!isTRUE(is.finite(pt)) || pt >= floor - 1e-6) {
     return(NULL)
   }
   paste(
     sprintf(
-      "Smallest text prints at %.1f pt — under the %g pt most journals ask for.",
+      "Smallest text prints at %.1f pt — under the %g pt %s.",
       pt,
-      MIN_PRINT_PT
+      floor,
+      if (floor > MIN_PRINT_PT) "set as the print target" else "most journals ask for"
     ),
     remedy %||% ""
   )
@@ -294,6 +296,33 @@ text_width_in <- function(x, pt) {
   max(string_em(lines)) * pt / 72
 }
 
+#' Strings cut to a width, each cut marked with an ellipsis.
+#'
+#' For a legend key on a printed page, which cannot widen for it.
+#'
+#' @param x Character vector.
+#' @param pt Numeric points.
+#' @param max_in Numeric inches, or NULL for no limit.
+#' @return Character vector, as long as `x`.
+#' @export
+shorten <- function(x, pt, max_in = NULL) {
+  if (is.null(max_in)) {
+    return(x)
+  }
+  x <- as.character(x)
+  limit <- 72 * max_in / pt
+  long <- which(string_em(x) > limit)
+  x[long] <- vapply(
+    strsplit(x[long], "", fixed = TRUE),
+    function(chars) {
+      kept <- sum(cumsum(string_em(chars)) + string_em("\u2026") <= limit)
+      paste0(trimws(paste(chars[seq_len(max(kept, 1L))], collapse = ""), "right"), "\u2026")
+    },
+    character(1)
+  )
+  x
+}
+
 #' Inches one line of type takes vertically, leading included.
 #'
 #' @param pt Numeric points.
@@ -348,4 +377,126 @@ STAGE_ASPECT <- 0.7
 #' @export
 canvas_px <- function(inches) {
   as.integer(min(PLOT_MAX_PX, max(1, round(inches * PLOT_RES))))
+}
+
+# --- The print target --------------------------------------------------------
+#
+# The page a figure is meant for, set by the reader in the sidebar (rule P1,
+# docs/figure-text-rules.md). Off, a figure is fitted to the screen. On, the
+# canvas *is* the printed page: its width is the target's and its height never
+# passes the target's, so a point on the canvas is a point on paper and the two
+# minimums can be held as plain floors by the same solves that hold
+# `MIN_PRINT_PT`. What gives is the height first, then the legend's keys; past
+# that the figure says it does not fit (`print_status()`).
+
+#' What the sidebar offers: a full page's width, the thinnest line and the
+#' smallest type BMC's figure rules allow for.
+#' @export
+PRINT_DEFAULTS <- list(width_mm = 170, line_pt = 0.5, text_pt = 7)
+
+#' Tallest a figure may stand on the page with its legend, in millimetres.
+#' @export
+PRINT_HEIGHT_MM <- 225
+
+#' Range each of the three settings is held to.
+#' @export
+PRINT_RANGE <- list(
+  width_mm = c(50, 400),
+  line_pt = c(0.1, 3),
+  text_pt = c(4, 14)
+)
+
+#' Points a ggplot2 `linewidth` of 1 draws, and points a grid `lwd` of 1 draws.
+#'
+#' ggplot2 multiplies a linewidth by 72.27 / 25.4 to get an lwd, and an lwd is
+#' 1/96 inch on every device.
+#' @export
+PT_PER_LINEWIDTH <- 72.27 / 25.4 * 72 / 96
+
+#' @export
+PT_PER_LWD <- 72 / 96
+
+#' The print target a figure is drawn to.
+#'
+#' @param on Logical. Whether the reader has asked for one.
+#' @param width_mm,line_pt,text_pt Numeric. The three settings; anything
+#'   unusable, such as a field being cleared, is its default.
+#' @return NULL when off, else list(width_in, height_in, line_pt, text_pt).
+#' @export
+print_target <- function(on, width_mm = NULL, line_pt = NULL, text_pt = NULL) {
+  if (!isTRUE(on)) {
+    return(NULL)
+  }
+  clean <- function(value, field) {
+    value <- suppressWarnings(as.numeric(value %||% NA_real_))
+    if (length(value) != 1L || !is.finite(value) || value <= 0) {
+      return(PRINT_DEFAULTS[[field]])
+    }
+    clamp(value, PRINT_RANGE[[field]][[1]], PRINT_RANGE[[field]][[2]])
+  }
+  list(
+    width_in = clean(width_mm, "width_mm") / 25.4,
+    height_in = PRINT_HEIGHT_MM / 25.4,
+    line_pt = clean(line_pt, "line_pt"),
+    text_pt = clean(text_pt, "text_pt")
+  )
+}
+
+#' Smallest type a figure may set, in points.
+#'
+#' @param print List from `print_target()`, or NULL.
+#' @return Numeric points: the target's, else `MIN_PRINT_PT`.
+#' @export
+text_floor <- function(print = NULL) print$text_pt %||% MIN_PRINT_PT
+
+#' A stroke held to the print target's minimum line width.
+#'
+#' The one line-width rule every engine shares. Off target there is no floor:
+#' a stroke is whatever its engine fitted.
+#'
+#' @param width Numeric. Stroke, in the engine's own unit.
+#' @param print List from `print_target()`, or NULL.
+#' @param pt_per_unit Numeric. Points one of those units draws; ggplot2's
+#'   `linewidth` unless given (`PT_PER_LWD` for grid).
+#' @return Numeric, in the unit of `width`.
+#' @export
+stroke <- function(width, print = NULL, pt_per_unit = PT_PER_LINEWIDTH) {
+  if (is.null(print)) width else pmax(width, print$line_pt / pt_per_unit)
+}
+
+#' Widest a page may grow for its labels (rules G1 and G2).
+#'
+#' On screen that is the stage's shape, since a wider page is only scaled back
+#' down; on paper it is the page.
+#'
+#' @param height_in Numeric. Height the page stands at.
+#' @param print List from `print_target()`, or NULL.
+#' @return Numeric inches.
+#' @export
+page_width_in <- function(height_in, print = NULL) {
+  print$width_in %||% (height_in / STAGE_ASPECT)
+}
+
+#' What the sidebar says about the figure against its print target.
+#'
+#' @param print List from `print_target()`, or NULL.
+#' @param issues Character vector. What could not be held, in the reader's
+#'   words; empty when everything fits.
+#' @return list(ok, text), or NULL without a target. A figure that fits has no
+#'   text: there is nothing for the reader to do about it.
+#' @export
+print_status <- function(print, issues = character(0)) {
+  if (is.null(print)) {
+    return(NULL)
+  }
+  list(
+    ok = !length(issues),
+    text = if (length(issues)) {
+      sprintf(
+        "This figure cannot be drawn within these limits at %g mm: %s.",
+        round(print$width_in * 25.4, 1),
+        paste(issues, collapse = "; ")
+      )
+    }
+  )
 }

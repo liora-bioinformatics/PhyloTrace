@@ -87,7 +87,13 @@ box::use(
   app / logic / viz_export[canvas_export, canvas_image, render_canvas_png],
   app /
     logic /
-    viz_fit[ASPECT_MAX, TEXT_SIZE_DEFAULT, legibility_note, text_scale_percent],
+    viz_fit[
+      ASPECT_MAX,
+      TEXT_SIZE_DEFAULT,
+      legibility_note,
+      print_status,
+      text_scale_percent,
+    ],
   app /
     logic /
     viz_helpers[
@@ -100,9 +106,14 @@ box::use(
       end_plot_loading,
       fit_hint,
       layer_action_btn,
+      mirror_print_target,
       on_confirmed_reset,
       plot_loading_overlay,
       PLOT_SETTLE_MS,
+      print_status_line,
+      print_target_defaults,
+      print_target_ids,
+      print_target_panel,
       reset_button_row,
       scale_select,
       settled_inputs,
@@ -186,9 +197,13 @@ ASPECT_STEP <- 0.05
 
 # A ratio put on the aspect slider's own grid. The slider snaps whatever it is
 # sent, and a snapped echo that differed from the value sent would read as the
-# reader's own drag and stop the view following its fit.
-.snap_aspect <- function(value) {
-  snapped <- ASPECT_MIN + round((value - ASPECT_MIN) / ASPECT_STEP) * ASPECT_STEP
+# reader's own drag and stop the view following its fit. `up` takes the next step
+# instead of the nearest: on a print target the fit asks for no more height than
+# its labels need, and the layout holds the page to its limit either way.
+.snap_aspect <- function(value, up = FALSE) {
+  steps <- (value - ASPECT_MIN) / ASPECT_STEP
+  steps <- if (up) ceiling(steps - 1e-6) else round(steps)
+  snapped <- ASPECT_MIN + steps * ASPECT_STEP
   round(min(max(snapped, ASPECT_MIN), ASPECT_MAX), 2)
 }
 
@@ -300,8 +315,10 @@ AMR_CONTROLS <- control_families(
   switches = c(
     "amr_show_row_names",
     "amr_show_col_names",
-    "amr_show_element_names"
+    "amr_show_element_names",
+    print_target_ids("amr_")[["on"]]
   ),
+  numerics = unname(print_target_ids("amr_")[-1]),
   pickers = c(
     "amr_mode",
     "amr_class_vocab",
@@ -335,7 +352,7 @@ AMR_CONTROLS <- control_families(
 # The cluster values are strings because radioGroupButtons'
 # choiceValues are: the browser reports "TRUE", not TRUE, and
 # updateRadioGroupButtons matches on the value as written.
-AMR_CONTROL_DEFAULTS <- list(
+AMR_CONTROL_DEFAULTS <- c(print_target_defaults("amr_"), list(
   amr_mode = PLOT_MODE_DEFAULT,
   amr_level = LEVEL_DEFAULT,
   amr_top_n = TOP_N_DEFAULT,
@@ -359,6 +376,13 @@ AMR_CONTROL_DEFAULTS <- list(
   amr_dend_color = DEND_COLOR_DEFAULT,
   amr_text_color = TEXT_COLOR_DEFAULT,
   amr_background_color = BACKGROUND_DEFAULT
+))
+
+# The label switches an Auto-fit leaves alone once the reader has set them.
+PINNABLE_IDS <- c(
+  "amr_show_row_names",
+  "amr_show_col_names",
+  "amr_show_element_names"
 )
 
 # --- AMR control tabs --------------------------------------------------------
@@ -659,6 +683,10 @@ amr_controls <- function(ns) {
             "amr_element_names_hint",
             "A panel is too narrow to carry its element-type label."
           )
+        ),
+        accordion(
+          open = FALSE,
+          print_target_panel(ns, "amr_")
         )
       ),
       # Clustering -------------------------------------------------------------
@@ -810,9 +838,9 @@ amr_controls <- function(ns) {
     reset_button_row(
       ns,
       paste(
-        "Re-solve the aspect ratio, the text sizes, which labels fit and the",
-        "filter ranges for the matrix currently drawn. Colours and mappings",
-        "are kept."
+        "Re-solve the aspect ratio and which labels fit for the matrix",
+        "currently drawn. The text size, the print target, colours, mappings",
+        "and label switches you set yourself are kept."
       )
     ),
     .mode_tabs_script(ns)
@@ -1208,9 +1236,15 @@ server <- function(
         df$group,
         amr_plot$AMR_CANVAS_IN,
         aspect = aspect,
-        text_scale = text_scale_percent(text_size_mirror())
+        text_scale = text_scale_percent(text_size_mirror()),
+        print = print_mirror$target()
       )
     }
+
+    # The printed page the plot is laid out on, if any. Going on it, off it or
+    # to another page fits both views again.
+    print_mirror <- mirror_print_target(input, "amr_")
+    print_mirror$on_change(function(target) auto_fit_layout(unname(PLOT_MODES)))
 
     # The bar chart as drawn, at the ratio in force.
     prevalence_fit <- shiny$reactive(prevalence_layout(aspect_mirror()))
@@ -1735,6 +1769,8 @@ server <- function(
       aspect_mirror(ASPECT_DEFAULT)
       hand_aspect(list())
       text_size_mirror(TEXT_SIZE_DEFAULT)
+      print_mirror$set(AMR_CONTROL_DEFAULTS)
+      pinned(character(0))
       show_row_names_mirror(FALSE)
       show_col_names_mirror(TRUE)
       show_element_names_mirror(TRUE)
@@ -1792,10 +1828,8 @@ server <- function(
         )
         return()
       }
-      # Text size is a bias on the fit, so re-solving the fit drops it: a
-      # hand-set 160% left on a freshly fitted layout is not the engine's
-      # answer for this matrix.
-      set_text_size(TEXT_SIZE_DEFAULT)
+      # The text size, the print target and the label switches the reader set
+      # (PINNABLE_IDS) are what the fit is made for, and stay.
       auto_fit_layout()
       shiny$showNotification(
         "Sizes, labels and spacing fitted to the plot on screen.",
@@ -1864,6 +1898,7 @@ server <- function(
       # one exception is the Generate that redraws a reopened plot, which
       # keeps the ratio, text size and label switches it was saved with.
       if (refit) {
+        pinned(character(0))
         auto_fit_layout(unname(PLOT_MODES))
       }
       generated(TRUE)
@@ -1879,8 +1914,13 @@ server <- function(
     # than the stage and its aspect is the fit's (see
     # amr_plot$amr_canvas_width_in()): that is the height measured here, at
     # the base width. A ratio the reader set keeps the base width. The
-    # prevalence chart keeps the base.
+    # prevalence chart keeps the base. On a print target the canvas is the page
+    # instead, for both (rule P1).
     canvas_width <- function(col_names = show_col_names_mirror()) {
+      target <- print_mirror$target()
+      if (!is.null(target)) {
+        return(target$width_in)
+      }
       if (identical(mode(), "prevalence")) {
         return(amr_plot$AMR_CANVAS_IN)
       }
@@ -1970,6 +2010,11 @@ server <- function(
       aspect_mirror(value)
     }
 
+    # Which of PINNABLE_IDS the reader has set by hand. A switch reporting what
+    # its mirror already holds is the server's own value coming back.
+    pinned <- shiny$reactiveVal(character(0))
+    pin <- function(id) pinned(union(shiny$isolate(pinned()), id))
+
     # refit_labels() below writes a Generate-time auto-off straight in here
     # rather than only sending updateSwitchInput's message, which the render
     # would not see until the echo arrived a flush later. A reader's own
@@ -1986,12 +2031,12 @@ server <- function(
       value <- isTRUE(input$amr_show_row_names)
       if (!isTRUE(all.equal(shiny$isolate(show_row_names_mirror()), value))) {
         show_row_names_mirror(value)
+        pin("amr_show_row_names")
       }
     })
 
-    # The text size is reset by Auto-fit and written by a restore, so it echoes
-    # as the aspect does, and its echoes are told from a reader's drag the same
-    # way.
+    # The text size is written by a restore, so it echoes as the aspect does, and
+    # its echoes are told from a reader's drag the same way.
     text_size_mirror <- shiny$reactiveVal(TEXT_SIZE_DEFAULT)
     text_sizes_sent <- .echo_log(TEXT_SIZE_DEFAULT)
 
@@ -2016,6 +2061,7 @@ server <- function(
       value <- isTRUE(input$amr_show_col_names)
       if (!isTRUE(all.equal(shiny$isolate(show_col_names_mirror()), value))) {
         show_col_names_mirror(value)
+        pin("amr_show_col_names")
       }
     })
 
@@ -2029,6 +2075,7 @@ server <- function(
         !isTRUE(all.equal(shiny$isolate(show_element_names_mirror()), value))
       ) {
         show_element_names_mirror(value)
+        pin("amr_show_element_names")
       }
     })
 
@@ -2075,7 +2122,8 @@ server <- function(
         text_scale = text_scale_percent(text_size_mirror()),
         # The guides the legend column will really draw, so the fit plans the
         # keys and the type size against them rather than against a guess.
-        legend_guides = amr_plot$amr_legend_guides(mat, palette_opts())
+        legend_guides = amr_plot$amr_legend_guides(mat, palette_opts()),
+        print = print_mirror$target()
       )
     }
 
@@ -2100,7 +2148,7 @@ server <- function(
       } else {
         do.call(amr_plot$amr_auto_layout, fit_args())$aspect
       }
-      .snap_aspect(value)
+      .snap_aspect(value, up = !is.null(print_mirror$target()))
     })
 
     # Keeps the ratio on the fit as the data, the labels, the text size and the
@@ -2154,6 +2202,9 @@ server <- function(
 
     # Writes a label switch and the mirror the render reads, in one flush.
     set_label_switch <- function(id, mirror, value) {
+      if (id %in% shiny$isolate(pinned())) {
+        return(invisible(NULL))
+      }
       update_switch(id, value = value, session = session)
       mirror(value)
     }
@@ -2167,6 +2218,10 @@ server <- function(
     #
     # Judged with the gene names wanted, so the canvas is measured at the width
     # it would grow to for them; the isolate names are the fit's to decide.
+    #
+    # On a print target the gene and element names stay wanted even where they
+    # do not fit. The builder leaves them off just the same, and the target then
+    # says so rather than reporting a figure that fits without them.
     refit_labels <- function() {
       # A screen whose filters leave no gene column still has bars to count;
       # there is nothing to name, and the switches are left as they are.
@@ -2178,6 +2233,7 @@ server <- function(
         amr_plot$amr_auto_layout,
         shiny$isolate(fit_args(col_names = TRUE, row_names = NA))
       )
+      on_page <- !is.null(fit$print)
       set_label_switch(
         "amr_show_row_names",
         show_row_names_mirror,
@@ -2186,12 +2242,12 @@ server <- function(
       set_label_switch(
         "amr_show_col_names",
         show_col_names_mirror,
-        isTRUE(fit$cols_legible)
+        on_page || isTRUE(fit$cols_legible)
       )
       set_label_switch(
         "amr_show_element_names",
         show_element_names_mirror,
-        isTRUE(fit$elements_legible)
+        on_page || isTRUE(fit$elements_legible)
       )
     }
 
@@ -2437,6 +2493,14 @@ server <- function(
       list(width_in = width_in, height_in = width_in * plot_aspect())
     })
 
+    # Whether the plot holds its print target, and what it left off for it.
+    print_state <- shiny$reactive({
+      shiny$req(generated())
+      fit <- if (identical(mode(), "prevalence")) prevalence_fit() else layout_fit()
+      print_status(fit$print, fit$issues)
+    })
+    output$amr_print_ui <- shiny$renderUI(print_status_line(print_state()))
+
     # Smallest type the plot on screen sets, for the export's legibility note.
     plot_min_pt <- function() {
       if (identical(mode(), "prevalence")) {
@@ -2477,6 +2541,10 @@ server <- function(
       canvas = drawn_canvas,
       plot = amr_ggplot,
       note = function() {
+        target <- print_state()
+        if (!is.null(target)) {
+          return(if (!target$ok) target$text)
+        }
         legibility_note(
           plot_min_pt(),
           if (identical(mode(), "prevalence")) {
@@ -2516,7 +2584,8 @@ server <- function(
         collect_input_snapshot(input, "amr_"),
         list(
           .layers = amr_layers(),
-          .element_colors = amr_element_colors()
+          .element_colors = amr_element_colors(),
+          .pinned = pinned()
         )
       )
     )
@@ -2602,6 +2671,8 @@ server <- function(
       if (!is.null(vals$amr_text_size)) {
         set_text_size(vals$amr_text_size)
       }
+      print_mirror$set(vals)
+      pinned(as.character(vals$.pinned %||% character(0)))
       # The saved layout is the plot being reopened; the Generate that redraws
       # it must not refit it away.
       keep_layout <<- TRUE

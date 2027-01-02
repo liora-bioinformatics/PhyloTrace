@@ -52,7 +52,9 @@ the floor being measured at canvas width rather than at print width (S1).
 - **k**: Text size as a multiplier, 0.6 to 2.
 - **Want**: design size x k.
 - **Slot / room**: the space a label is drawn in, and the largest type it holds.
-- **Floor**: `viz_fit$MIN_PRINT_PT`, 5 pt.
+- **Floor**: `viz_fit$MIN_PRINT_PT`, 5 pt, or the print target's text size (P1).
+- **Print target**: the page the reader sets a figure to in its plot options: a
+  width, a thinnest line and a smallest type. `NULL` for the screen.
 - **Drawn**: the reader's switch is on and the fitted size is at least the floor.
 
 ## Rules
@@ -118,9 +120,14 @@ the floor being measured at canvas width rather than at print width (S1).
   (rows, columns, bars, levels). Style inputs (Text size, colours, filters that
   keep the counts) resize inside the ratio in force. Each engine lists its shape
   triggers.
-- **G4 The reader's hand wins.** A value the reader set (aspect, a label switch)
-  stays until Generate, Auto-fit or reset. The fit reports through a hint
-  rather than overriding.
+- **G4 The reader's hand wins.** What a figure is fitted *to* stays until
+  Generate or a reset once the reader has set it, Auto-fit included: the layout
+  or length mode, the label switches, the text size and the MST's font sizes,
+  and the print target. What the fit *answers* (aspect, element sizes, spread)
+  is the reader's until the next Auto-fit. The fit reports through a hint rather
+  than overriding. An engine tells the two apart by its mirrors: an input that
+  differs from its mirror when it arrives is the reader's, since the server
+  writes the mirror before it sends the value (`PINNABLE_IDS`, `pinned`).
 
 ### Screen and print
 
@@ -135,6 +142,25 @@ the floor being measured at canvas width rather than at print width (S1).
   Proposed: a Full-view hint when the smallest drawn role falls under about 6
   CSS px ("Zoom to read gene names"), and an export note giving the smallest
   type at a journal width (89 or 183 mm) as well as at canvas width.
+
+- **P1 On a print target the canvas is the page.** Its width is the target's
+  and its height never passes 225 mm (`viz_fit$PRINT_HEIGHT_MM`, legend
+  included), so a point on the canvas is a point on paper, and the same solves
+  that hold the 5 pt floor hold the reader's (`viz_fit$text_floor()`). Every
+  stroke is at least the target's (`viz_fit$stroke()`).
+  - G1 and G2 are bounded by the page instead of the stage
+    (`viz_fit$page_width_in()`), and a held aspect does not switch them off,
+    since the width cannot follow it. Columns are bought from the drawing's span.
+  - What gives, in order: the height, up to the page
+    (`viz_legend$legend_page_height()`); then legend keys; then the label is left
+    off. A figure that had to leave anything off says what, and at which width
+    (`viz_fit$print_status()`), under the setting and in the export dialog.
+  - Isolate names the fit switched on by itself come off before any of that,
+    and without a note: a mapped variable's name, its keys and the tree come
+    first. Only names the reader switched on are reported as missing.
+  - White gaps between bars and cells are strokes too. Where the thinnest allowed
+    would take over a third of what it separates, it is not drawn.
+  - Off target nothing changes, and switching it off fits the screen again.
 
 ### Legends and measurement
 
@@ -218,6 +244,7 @@ would come out at 7.8 pt, not 9.
 | M3 measured width split | n/a | n/a | yes | n/a | n/a | n/a |
 | R1 one draw per change | yes | yes | yes | yes | yes | yes |
 | S2 Full-view size hint | no | no | no | no | no | no |
+| P1 print target | yes | yes | yes | yes | yes, at the view it is framed in | no: out of scope |
 
 ## Open decisions
 
@@ -245,6 +272,79 @@ would come out at 7.8 pt, not 9.
 6. MST text size (decision 6), then Map.
 
 ## Decision log
+
+**2027-01-01, print target (P1, PHYL-176).** Which engines changed, which were
+checked and left alone, and why. Tree, Epi and both AMR views were drawn to PDF
+at 170 and 85 mm and their type and strokes read back out of the file
+(`tests/testthat/helper-page-marks.R`); the MST was checked in a browser.
+
+*Changed*
+
+- *Tree.* Branches fitted to 253 tips drew at 0.26 pt. The canvas maths moved
+  from the view to `tree_plot$tree_canvas_in()`, since the fit now needs it: the
+  tree's own width is solved against what the page leaves it.
+- *Epi curve.* The thin lines were its axis ticks and the white bar outlines.
+  Auto-fit still re-fits the interval, which is its whole purpose there.
+- *AMR heatmap.* Its seven floors were the same number under seven names and are
+  now one argument. Cell borders (0.375 pt) and dendrograms follow the line width.
+  Gene names keep their width reserved while they are wanted; on screen the
+  canvas widens for them instead.
+- *AMR prevalence.* Same floor and page. Its key row ignored the bar names
+  beside it and ran off a narrow page, so it now wraps by the room it has, on
+  screen as well.
+- *MST.* `MST_PRINT_IN` (7 in) gives way to the target's width. Its sizes are in
+  graph units scaled by the zoom, so the floors are solved in `mst_frames()`
+  against the zoom the whole network is framed at, whatever the sliders hold.
+  vis.js draws a plain node's border in screen pixels and every other stroke in
+  graph units, so the two are converted differently. The canvas fills its panel,
+  so its height on paper is the window's shape: too tall is reported, not solved.
+  Zooming or panning by hand leaves the target, as the export is what is on
+  screen.
+- *Shared.* `viz_fit` (target, floor, stroke, page bound, status), `viz_legend`
+  (page height) and `viz_helpers` (the sidebar panel and its mirror).
+
+*Tested on real databases.* All 41 test databases were drawn at seven targets
+(50 to 260 mm, 5 to 9 pt) and the full text size range: 0 to 9,073 isolates, 0 to
+408 genes, isolate names of up to 37 characters. Dates, countries and sources
+were filled in where a database had none. Every drawing was read back for its
+page size, thinnest line, smallest type, and labels that leave the page or
+overlap; the first drawings of each kind without a target were compared with the
+code before and are unchanged. What that added, on a page only:
+
+- *Keys wider than the page* are cut with an ellipsis (`viz_fit$shorten()`) and
+  the status says so, since a page cannot widen for "United Kingdom of Great
+  Britain and Northern Ireland".
+- *Tree.* A radial page grows past the disc for its keys. Guides stand in one
+  column where folding them would leave the tree under half the width. Gene names
+  are measured rather than counted, and the element label clears the variable
+  names too. Class names closer than a line of type come off, with a note.
+- *Epi curve.* Dates are chosen so that no two touch, read the same or run off
+  the edge. Squares a page is too short for shrink, and the axis with them.
+- *AMR.* Isolate names nobody asked for make way for a matrix left without room.
+  The prevalence axis counts in whole numbers.
+- *MST.* A legend that leaves the tree no room is reported.
+
+*Shared legends and clade captions.* The runs above had neither, and both were
+cut without a word. A legend several variables share is now counted over all of
+them. A clade caption may take a share of the page, not of what the annotations
+leave the tree; where it is too long it gives way before a variable's name does,
+keeps about ten characters, and the status says so. The band over the columns
+takes the inches the longest name measures, and the status reads its column
+widths off the same axis the drawing uses.
+
+*Checked and left alone*
+
+- *`mapping_engine$MAPPING_MEDIA`.* Its capacities are how many variables and
+  colours can be told apart, which a page width does not change.
+- *`viz_export`.* The ggplot engines already export at their canvas width, which
+  is the page. An MST image is the same picture at a pixel width: 4000 px
+  ("Print") across 170 mm is about 600 dpi, and the figure kept with a saved
+  plot about 300 dpi.
+
+*Not looked at*
+
+- *Map.* Out of scope by decision: a Leaflet map has no canvas of its own, no
+  Text size and no legend fit (T1, M2) for a target to act on.
 
 **2026-11-20, AMR heatmap and every engine's legend and redraws.** Measured on
 the test databases in `PhyloTrace_Test_Data` (read-only), rendered through the

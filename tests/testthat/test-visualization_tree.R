@@ -783,7 +783,7 @@ test_that("the canvas cannot grow without limit", {
       session$flushReact()
       expect_lte(
         plot_canvas()$canvas_in,
-        impl$TREE_PANEL_IN * impl$CANVAS_MAX_FACTOR
+        impl$TREE_PANEL_IN * viz_fit$CANVAS_MAX_FACTOR
       )
     }
   )
@@ -1595,11 +1595,9 @@ test_that("a reset's coded default cannot land on top of the re-fit", {
   )
 })
 
-test_that("Auto-fit drops the reader's text bias with the rest of the fit", {
-  # Text size is a bias *on* the fit, so re-solving the fit means dropping it:
-  # a hand-set 160% left on top of a freshly fitted layout is not the engine's
-  # answer for this data, it is the engine's answer with the reader's old thumb
-  # still on the scale.
+test_that("Auto-fit keeps the text size and layout the reader chose", {
+  # They are what the figure is fitted *to*. The aspect is the fit's answer, and
+  # is solved again.
   dir <- local_tempdir()
   db <- fixture_db(dir)
   generate <- reactiveVal(0L)
@@ -1621,12 +1619,62 @@ test_that("Auto-fit drops the reader's text bias with the rest of the fit", {
       session$flushReact()
       expect_equal(tree_opts()$text_scale, 1.6)
 
+      session$setInputs(nj_layout = "circular", nj_aspect_ratio = 2.5)
+      session$flushReact()
       session$setInputs(auto_fit = 1L)
       session$flushReact()
-      expect_equal(isolate(fitted$nj_text_size), viz_fit$TEXT_SIZE_DEFAULT)
-      expect_equal(tree_opts()$text_scale, 1)
+      expect_equal(tree_opts()$text_scale, 1.6)
+      expect_identical(isolate(fitted$nj_layout), "circular")
+      expect_lt(isolate(fitted$nj_aspect_ratio), 2.5)
+
+      # A new Generate is a new plot, and starts over.
+      generate(2L)
+      session$flushReact()
+      expect_length(pinned(), 0L)
     }
   )
+})
+
+test_that("the print target re-fits the tree to the page, and gives the screen back", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  generate <- reactiveVal(0L)
+  args <- list(
+    db_path = reactive(db),
+    viz_metadata = reactive(data.frame(isolate = c("A", "B", "C", "D"))),
+    selected_isolates = reactiveVal(c("A", "B", "C", "D")),
+    generate = generate,
+    plot_type = reactiveVal("Tree")
+  )
+  saved <- NULL
+  testServer(visualization_tree$server, args = args, {
+    set_tree_inputs(session)
+    generate(1L)
+    settle(session)
+    screen <- plot_canvas()
+    expect_true(is.null(print_state()))
+
+    session$setInputs(nj_print = TRUE, nj_print_width = 85)
+    settle(session)
+    expect_equal(plot_canvas()$canvas_in * 25.4, 85)
+    expect_false(is.null(print_state()))
+    session$setInputs(auto_fit = 1L)
+    settle(session)
+    expect_equal(plot_canvas()$canvas_in * 25.4, 85)
+    saved <<- snapshot()
+
+    session$setInputs(nj_print = FALSE)
+    settle(session)
+    expect_equal(plot_canvas(), screen)
+  })
+  # A reopened plot is the page it was saved as, on its first draw.
+  testServer(visualization_tree$server, args = args, {
+    set_tree_inputs(session)
+    restore(saved)
+    generate(2L)
+    settle(session)
+    expect_equal(plot_canvas()$canvas_in * 25.4, 85)
+  })
 })
 
 test_that("the text scale reaches the plot as a multiplier, not a percentage", {

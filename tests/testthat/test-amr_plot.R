@@ -1307,7 +1307,7 @@ test_that("the legend is planned against the height it is drawn into", {
   )
   expect_equal(unname(few$legend_keys[["class:blocks"]]), 2L)
   expect_lt(unname(many$legend_keys[["class:blocks"]]), 300L)
-  expect_gte(many$fontsize_legend, impl$AMR_LEGEND_MIN_PT)
+  expect_gte(many$fontsize_legend, viz_fit$MIN_PRINT_PT)
 
   tall <- amr_plot$amr_auto_layout(
     100, 40,
@@ -1368,7 +1368,7 @@ test_that("the element-type row is fitted to its panel, not to a class block", {
   # docs/figure-text-rules.md: shrink before rotating, and a panel title may
   # sit under a group title where its own room forces it).
   expect_identical(fit$element_rot, 0)
-  expect_gte(fit$fontsize_element, impl$AMR_ELEMENT_MIN_PT + 1)
+  expect_gte(fit$fontsize_element, viz_fit$MIN_PRINT_PT + 1)
   expect_true(fit$elements_legible)
 })
 
@@ -1393,7 +1393,7 @@ test_that("a panel too narrow to carry its name flat turns it on its side", {
     aspect = 1
   )
   expect_identical(narrow$element_rot, 90)
-  expect_gte(narrow$fontsize_element, impl$AMR_ELEMENT_MIN_PT)
+  expect_gte(narrow$fontsize_element, viz_fit$MIN_PRINT_PT)
   # Turned, what it costs the page is its length rather than two lines of
   # type, and the rows are what pay for it.
   expect_lt(narrow$row_pitch_in, wide$row_pitch_in)
@@ -1412,7 +1412,7 @@ test_that("the page, not the panel, is what caps the element-type row", {
   large <- do.call(amr_plot$amr_auto_layout, c(args, list(width_in = 20)))
   expect_lt(small$fontsize_element, large$fontsize_element)
   expect_lte(large$fontsize_element, impl$AMR_ELEMENT_MAX_PT)
-  expect_gte(small$fontsize_element, impl$AMR_ELEMENT_MIN_PT)
+  expect_gte(small$fontsize_element, viz_fit$MIN_PRINT_PT)
 })
 
 test_that("no label is ever set below the floor for its own role", {
@@ -1433,10 +1433,10 @@ test_that("no label is ever set below the floor for its own role", {
     n_strips = 3L,
     aspect = 1
   )
-  expect_gte(crowded$fontsize_title, impl$AMR_TITLE_MIN_PT)
-  expect_gte(crowded$fontsize_element, impl$AMR_ELEMENT_MIN_PT)
-  expect_gte(crowded$fontsize_anno, impl$AMR_ANNO_NAME_MIN_PT)
-  expect_gte(crowded$fontsize_legend, impl$AMR_LEGEND_MIN_PT)
+  expect_gte(crowded$fontsize_title, viz_fit$MIN_PRINT_PT)
+  expect_gte(crowded$fontsize_element, viz_fit$MIN_PRINT_PT)
+  expect_gte(crowded$fontsize_anno, viz_fit$MIN_PRINT_PT)
+  expect_gte(crowded$fontsize_legend, viz_fit$MIN_PRINT_PT)
   expect_false(crowded$titles_legible)
   expect_false(crowded$cols_legible)
 })
@@ -1534,7 +1534,7 @@ test_that("a long bar name is measured into its column, and a crowded chart says
   # the floor and reported.
   crowded <- amr_plot$amr_prevalence_layout(sprintf("g%03d", 1:400), aspect = 1)
   expect_false(crowded$legible)
-  expect_gte(crowded$fontsize_row, impl$AMR_ROW_MIN_PT)
+  expect_gte(crowded$fontsize_row, viz_fit$MIN_PRINT_PT)
 })
 
 test_that("a tall prevalence chart repeats its axis on top and keeps its key there", {
@@ -1906,7 +1906,7 @@ test_that("a legend longer than the page wraps into columns before it shrinks", 
   )
   fit <- do.call(amr_plot$amr_auto_layout, args)
   one_col <- impl$.legend_width_in(guides, list(ncol = fit$legend_ncol), fit$fontsize_legend)
-  expect_gt(fit$fontsize_legend, impl$AMR_LEGEND_MIN_PT + 2)
+  expect_gt(fit$fontsize_legend, viz_fit$MIN_PRINT_PT + 2)
   expect_gt(fit$legend_width_in, one_col)
   # Every key, up to the cap a mapped variable is held to anyway.
   want <- pmin(vapply(guides, function(g) g$n, integer(1)), viz_legend$LEGEND_FULL_MAX)
@@ -2128,7 +2128,7 @@ test_that("the body is what the strips, names, legend and padding leave", {
   expect_equal(fit$cell_width_in * 12, fit$body_width_in, tolerance = 0.05)
   # Every key, wrapped beside the matrix rather than trimmed at the floor.
   expect_true(all(fit$legend_keys >= pmin(c(4, 4, 4, 5, 14, 6), 18L)))
-  expect_gt(fit$fontsize_legend, impl$AMR_LEGEND_MIN_PT + 1)
+  expect_gt(fit$fontsize_legend, viz_fit$MIN_PRINT_PT + 1)
   # A tall screen without names leaves the body more than the share.
   tall <- amr_plot$amr_auto_layout(1000, 40, width_in = 12)
   expect_gt(tall$body_width_in, 12 * impl$AMR_BODY_FRAC)
