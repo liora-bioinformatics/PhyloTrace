@@ -296,8 +296,10 @@ at 170 and 85 mm and their type and strokes read back out of the file
   graph units scaled by the zoom, so the floors are solved in `mst_frames()`
   against the zoom the whole network is framed at, whatever the sliders hold.
   vis.js draws a plain node's border in screen pixels and every other stroke in
-  graph units, so the two are converted differently. The canvas fills its panel,
-  so its height on paper is the window's shape: too tall is reported, not solved.
+  graph units, so the two are converted differently. On a target the canvas takes
+  the page's shape (Aspect ratio, `mst_page()`), up to the page's height; off it
+  the canvas fills its panel. A new shape re-frames the network and leaves its
+  layout alone, and Auto-fit lays it out again for the shape (PHYL-178).
   Zooming or panning by hand leaves the target, as the export is what is on
   screen.
 - *Shared.* `viz_fit` (target, floor, stroke, page bound, status), `viz_legend`
@@ -322,7 +324,9 @@ code before and are unchanged. What that added, on a page only:
   the edge. Squares a page is too short for shrink, and the axis with them.
 - *AMR.* Isolate names nobody asked for make way for a matrix left without room.
   The prevalence axis counts in whole numbers.
-- *MST.* A legend that leaves the tree no room is reported.
+- *MST.* A legend that leaves the tree no room is reported. Legend and caption
+  are set at 8 pt, as cluster names are, or at the target's text size where that
+  is larger; their screen sizes in pixels (16 and 12) apply off a target only.
 
 *Shared legends and clade captions.* The runs above had neither, and both were
 cut without a word. A legend several variables share is now counted over all of
@@ -339,7 +343,8 @@ widths off the same axis the drawing uses.
 - *`viz_export`.* The ggplot engines already export at their canvas width, which
   is the page. An MST image is the same picture at a pixel width: 4000 px
   ("Print") across 170 mm is about 600 dpi, and the figure kept with a saved
-  plot about 300 dpi.
+  plot about 300 dpi. On a print target the file records that resolution, so it
+  opens at the page's size.
 
 *Not looked at*
 

@@ -97,7 +97,8 @@ box::use(
       export_save_button,
       export_size,
       export_widget_px,
-      write_data_uri
+      write_data_uri,
+      write_image_dpi
     ],
   app / logic / analysis_data[record_data],
   app / logic / analysis_store,
@@ -1679,6 +1680,10 @@ server <- function(
       )
     })
 
+    # The printed page a widget is drawn for; NULL without one, and for an engine
+    # that has no notion of it.
+    export_page <- function() if (is.function(exporter$page)) exporter$page()
+
     # What the modal's controls hold, mirrored continuously so reopening it
     # restores the last choice however it was dismissed — Cancel, Export, or a
     # click outside it, only the first two of which are observable events.
@@ -1755,7 +1760,8 @@ server <- function(
         export_format(),
         opts$width_cm,
         if (export_widget) opts$target_px else opts$dpi,
-        aspect
+        aspect,
+        export_page()
       )
       # An engine may have something to say about the size that only it can
       # know — the tree reports when the figure's smallest type would print
@@ -1844,7 +1850,13 @@ server <- function(
         )
         return()
       }
-      export_request(list(format = fmt, label = export_label()))
+      page <- export_page()
+      export_request(list(
+        format = fmt,
+        label = export_label(),
+        # What makes the file's pixels the page's width on paper.
+        dpi = if (!is.null(page)) opts$target_px / page$width_in
+      ))
       # A widget's raster only exists once the browser has drawn it, so it
       # arrives asynchronously through capture_data() below and is staged there.
       if (export_widget && !identical(fmt, "html")) {
@@ -1883,6 +1895,10 @@ server <- function(
               type = "error"
             )
             return()
+          }
+          dpi <- isolate(export_request())$dpi
+          if (!is.null(dpi)) {
+            write_image_dpi(f, fmt, dpi)
           }
           export_ready(f)
           shinyjs::click("export_file")

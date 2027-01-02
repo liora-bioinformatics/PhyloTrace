@@ -1149,3 +1149,67 @@ test_that("a colour picked for one value is kept on the mapping", {
     expect_identical(mst_layers()[[1]]$colors, stats::setNames(list("#D7191C"), first))
   })
 })
+
+test_that("moving the nodes redraws the network without pushing into the old one", {
+  # The cluster regions are baked into the widget, so nodes pushed into it
+  # before the rebuild stood off their regions until the new one was drawn.
+  pushes <- 0L
+  imports <- parent.env(impl)
+  real <- imports$visUpdateNodes
+  unlockBinding("visUpdateNodes", imports)
+  withr::defer({
+    imports$visUpdateNodes <- real
+    lockBinding("visUpdateNodes", imports)
+  })
+  imports$visUpdateNodes <- function(...) pushes <<- pushes + 1L
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  generate <- reactiveVal(0L)
+  testServer(visualization_mst$server, args = args_for(db, generate), {
+    set_mst_inputs(session)
+    generate(1L)
+    settle(session)
+    pushes <<- 0L
+
+    for (change in list(list(mst_rotation = 45), list(mst_edge_length_scale = 30))) {
+      before <- drawn()
+      do.call(session$setInputs, change)
+      settle(session)
+      expect_false(identical(drawn()$coords, before$coords))
+      expect_identical(pushes, 0L)
+    }
+
+    # What the widget can take in place still is.
+    session$setInputs(mst_color_edge = "#FF0000")
+    settle(session)
+    expect_identical(pushes, 1L)
+  })
+})
+
+test_that("a print target gives the canvas the page's shape, kept by a restore", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  generate <- reactiveVal(0L)
+  testServer(visualization_mst$server, args = args_for(db, generate), {
+    set_mst_inputs(session)
+    generate(1L)
+    settle(session)
+    expect_identical(page(), NULL)
+    expect_identical(capture_height(4000), NULL)
+
+    session$setInputs(mst_print = TRUE, mst_aspect_ratio = 0.5)
+    settle(session)
+    expect_equal(mst_opts()$canvas_px[[2]] / mst_opts()$canvas_px[[1]], 0.5)
+    expect_equal(capture_height(4000), 2000)
+
+    session$returned$restore(list(mst_print = TRUE, mst_aspect_ratio = 0.8))
+    expect_equal(page()$aspect, 0.8)
+  })
+})
+
+test_that("the element the canvas size is read from has a box to report", {
+  html <- as.character(visualization_mst$ui("mst"))
+  tag <- regmatches(html, regexpr('<div[^>]*id="mst-plot_area"[^>]*>', html))
+  expect_match(tag, "shiny-report-size")
+  expect_match(tag, "display: flex")
+})

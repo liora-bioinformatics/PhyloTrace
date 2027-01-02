@@ -458,3 +458,26 @@ test_that("an HTML export is one self-contained file and needs no pandoc", {
     sub('^href="data:text/css;base64,', "", css)
   ))))
 })
+
+test_that("a browser capture is stamped with the resolution it prints at", {
+  png <- withr::local_tempfile(fileext = ".png")
+  grDevices::png(png, 40, 24)
+  grid::grid.newpage()
+  grDevices::dev.off()
+  viz_export$write_image_dpi(png, "png", 598)
+  expect_equal(png_dpi(png)$x, 598)
+
+  # As Chromium opens a JPEG: a JFIF header with no physical density.
+  jpeg <- withr::local_tempfile(fileext = ".jpeg")
+  head <- as.raw(c(0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0))
+  writeBin(head, jpeg)
+  viz_export$write_image_dpi(jpeg, "jpeg", 598)
+  out <- readBin(jpeg, "raw", 99)
+  expect_identical(out[14:18], as.raw(c(1, 598 %/% 256, 598 %% 256, 598 %/% 256, 598 %% 256)))
+  expect_identical(out[-(14:18)], head[-(14:18)])
+})
+
+test_that("a widget drawn for a page is described by its size on paper", {
+  hint <- viz_export$export_hint("widget", "png", 18, 4000, page = list(width_in = 170 / 25.4, aspect = 0.6))
+  expect_match(hint, "170 \u00d7 102 mm \u00b7 4000 \u00d7 2400 px \u00b7 598 dpi", fixed = TRUE)
+})

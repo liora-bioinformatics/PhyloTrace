@@ -303,6 +303,10 @@ box::use(
     # maximized window or a half-width one and produces the same output either
     # way — a raw `scale` is what the multiplier meant before this existed, and
     # still works as a fallback for anything that sends one directly.
+    #
+    # `targetHeightPx` ("visnetwork" only) fixes the height as well. The network
+    # is drawn as large as both allow and never stretched; what its on-screen
+    # shape leaves over is background.
     tags$script(
       HTML("(function(){
          if(window.__phylotraceCaptureRegistered) return;
@@ -384,6 +388,16 @@ box::use(
            return Math.min(Math.max(s, 0.25), 10);
          }
 
+         // `src` centred on a w x h canvas, at its own pixel size.
+         function padded(src,w,h){
+           if(src.width===w&&src.height===h) return src;
+           var out=document.createElement('canvas');
+           out.width=w; out.height=h;
+           out.getContext('2d').drawImage(src,Math.round((w-src.width)/2),
+                                          Math.round((h-src.height)/2));
+           return out;
+         }
+
          function grabVis(root,msg){
            var net=visNet(root);
            if(!net||!net.canvas) return null;
@@ -391,13 +405,18 @@ box::use(
            // Falls back to the widget's own clientData default (see
            // visualization_mst.R's canvas_px()) if the canvas has not laid
            // out yet — a hidden tab, most likely.
-           var shown=(cv.frame&&cv.frame.canvas&&cv.frame.canvas.clientWidth)||0;
-           var current=shown||960;
-           var scale=effectiveScale(current,msg);
+           var el=(cv.frame&&cv.frame.canvas)||{};
+           var current=el.clientWidth||960;
+           // Both sides given bound the buffer themselves, so effectiveScale()'s
+           // clamp is not needed, and would leave a narrow page part empty.
+           var page=msg.targetPx&&msg.targetHeightPx&&el.clientHeight;
+           var scale=page?Math.min(msg.targetPx/current,
+                                   msg.targetHeightPx/el.clientHeight)
+                         :effectiveScale(current,msg);
            try{
              cv._determinePixelRatio=function(){return scale;};
              cv.setSize(); net.redraw();
-             url=result(cv.frame.canvas,msg);
+             url=result(page?padded(el,msg.targetPx,msg.targetHeightPx):el,msg);
            } finally {
              // Always put the widget back at screen resolution, or the tab is
              // left holding a buffer several times larger than it needs.
