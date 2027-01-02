@@ -324,7 +324,9 @@ code before and are unchanged. What that added, on a page only:
   the edge. Squares a page is too short for shrink, and the axis with them.
 - *AMR.* Isolate names nobody asked for make way for a matrix left without room.
   The prevalence axis counts in whole numbers.
-- *MST.* A legend that leaves the tree no room is reported.
+- *MST.* A legend that leaves the tree no room is reported. Legend and caption
+  are set at 8 pt, as cluster names are, or at the target's text size where that
+  is larger; their screen sizes in pixels (16 and 12) apply off a target only.
 
 *Shared legends and clade captions.* The runs above had neither, and both were
 cut without a word. A legend several variables share is now counted over all of

@@ -1231,16 +1231,23 @@ MST_CLUSTER_LABEL_BUSY <- 2
 # three things painted in pixels rather than graph units - the legend's type, the
 # caption's and the legend's strokes - have to measure to hold a print target
 # (rule P1). Without one the page is MST_PRINT_IN wide and holds nothing but the
-# floors the engine has on screen.
+# sizes the engine has on screen. With one those do not apply: 16px is 8 pt on a
+# wide canvas and 12 pt on a narrow one, and the figure is read on paper.
 .page_px <- function(opts) {
   print <- opts$print
   per_pt <- .canvas_size(opts$canvas_px)[[1]] / ((print$width_in %||% MST_PRINT_IN) * 72)
   text <- ceiling((print$text_pt %||% 0) * per_pt)
+  # The size text is set at on paper where there is room, as cluster names are.
+  want <- max(ceiling(MST_CLUSTER_LABEL_PT * per_pt), text)
   list(
     per_pt = per_pt,
-    # A pixel over, which headers and notes are set under the keys.
-    legend = max(MST_LEGEND_FONT_MIN_PX, text + 1),
-    caption = max(MST_CAPTION_FONT_PX, text),
+    # Smallest and preferred. A pixel over, which notes are set under the keys.
+    legend = if (is.null(print)) {
+      c(MST_LEGEND_FONT_MIN_PX, MST_LEGEND_FONT_PX)
+    } else {
+      c(text, want) + 1
+    },
+    caption = if (is.null(print)) MST_CAPTION_FONT_PX else want,
     line = (print$line_pt %||% 0) * per_pt
   )
 }
@@ -1291,11 +1298,15 @@ MST_CLUSTER_LABEL_BUSY <- 2
 # The legend panel's size in pixels, estimated the way the browser lays it out
 # (.drawn_js): the widest label, the solved columns and rows, and the gap left
 # to the drawing.
-.legend_box_px <- function(items, canvas, floor_px = MST_LEGEND_FONT_MIN_PX) {
+.legend_box_px <- function(
+  items,
+  canvas,
+  type_px = c(MST_LEGEND_FONT_MIN_PX, MST_LEGEND_FONT_PX)
+) {
   if (!length(items)) {
     return(NULL)
   }
-  geom <- mst_legend_layout(items, canvas, floor_px)
+  geom <- mst_legend_layout(items, canvas, type_px)
   # Only a key's label stands behind a symbol; a header or a note starts at the
   # column's edge.
   needs <- vapply(
@@ -2790,7 +2801,7 @@ mst_legend_items <- function(
 #' room is the canvas: `MST_LEGEND_HEIGHT_SHARE` of its height, and at most
 #' `MST_LEGEND_WIDTH_MAX` of its width for the columns. At each type size the
 #' keys first wrap into up to `MST_LEGEND_WRAP_MAX` columns, as many as that
-#' width holds; the type shrinks towards `MST_LEGEND_FONT_MIN_PX` only where no
+#' width holds; the type shrinks towards the smallest allowed only where no
 #' wrap holds every key; and only where the floor does not either are keys cut,
 #' least frequent first, each trimmed section ending in "+ N more". The keys are
 #' budgeted by the entries the room holds (viz_legend$legend_key_budget), and a
@@ -2798,7 +2809,8 @@ mst_legend_items <- function(
 #'
 #' @param items List from `mst_legend_items()`.
 #' @param canvas_px Numeric length-2 canvas size in pixels.
-#' @param floor_px Numeric. Smallest type a key may be set in.
+#' @param type_px Numeric length-2. Smallest type a key may be set in, and the
+#'   size it starts at.
 #' @return List with `ncol`, `font_size`, `symbol_size`, `step_y` (row pitch),
 #'   `width` (the share of the canvas the panel may take), `rows`, `items` (the
 #'   entries to draw, trimmed) and `complete` (FALSE where keys were cut).
@@ -2806,7 +2818,7 @@ mst_legend_items <- function(
 mst_legend_layout <- function(
   items,
   canvas_px = c(900, 600),
-  floor_px = MST_LEGEND_FONT_MIN_PX
+  type_px = c(MST_LEGEND_FONT_MIN_PX, MST_LEGEND_FONT_PX)
 ) {
   if (!length(items)) {
     return(list(
@@ -2871,7 +2883,7 @@ mst_legend_layout <- function(
     }
     plan
   }
-  fit <- legend_fit(max(MST_LEGEND_FONT_PX, floor_px), floor_px, plan_at)
+  fit <- legend_fit(type_px[[2]], type_px[[1]], plan_at)
   # Whole pixels: the bisection's size, rounded down, holds whatever it held.
   font <- floor(fit$size)
   plan <- plan_at(font)
@@ -2880,7 +2892,7 @@ mst_legend_layout <- function(
   list(
     ncol = ncol,
     font_size = font,
-    symbol_size = .clamp(round(font * 0.85), 8, max(18, round(floor_px * 0.85))),
+    symbol_size = .clamp(round(font * 0.85), 8, max(18, round(type_px[[1]] * 0.85))),
     step_y = round(font * MST_LEGEND_ROW_EM),
     width = .clamp(
       .legend_col_px(chars, font) * ncol / w,

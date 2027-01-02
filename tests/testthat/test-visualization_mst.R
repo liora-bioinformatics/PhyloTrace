@@ -1206,3 +1206,10 @@ test_that("a print target gives the canvas the page's shape, kept by a restore",
     expect_equal(page()$aspect, 0.8)
   })
 })
+
+test_that("the element the canvas size is read from has a box to report", {
+  html <- as.character(visualization_mst$ui("mst"))
+  tag <- regmatches(html, regexpr('<div[^>]*id="mst-plot_area"[^>]*>', html))
+  expect_match(tag, "shiny-report-size")
+  expect_match(tag, "display: flex")
+})

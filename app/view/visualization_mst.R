@@ -738,8 +738,15 @@ ui <- function(id, options_ui = NULL) {
     card(
       full_screen = TRUE,
       class = "plot-card",
-      # Reports its size (see canvas_px() in the server).
-      card_body(shiny$uiOutput(ns("plot_area"), class = "shiny-report-size"))
+      # Reports its size (see canvas_px() in the server). Shiny makes an
+      # output `display: contents`, which has no box: its size would stay at the
+      # first one reported, whatever the sidebars did since.
+      card_body(shiny$uiOutput(
+        ns("plot_area"),
+        class = "shiny-report-size",
+        style = "display: flex;",
+        fill = TRUE
+      ))
     )
   )
 }

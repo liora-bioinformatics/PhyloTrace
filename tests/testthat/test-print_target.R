@@ -564,3 +564,24 @@ test_that("an MST without a target is drawn as it always was", {
   expect_equal(fr$nodes$borderWidth[[1]], 1)
   expect_equal(fr$nodes$font.size[[1]], 6)
 })
+
+test_that("an MST's legend and caption are set in points, whatever the canvas measures", {
+  impl <- attr(mst_plot, "namespace")
+  items <- list(
+    impl$.legend_entry("header", "Clusters"),
+    impl$.legend_entry("key", "Cluster 1 \u2013 247 isolates")
+  )
+  target <- function(pt) viz_fit$print_target(TRUE, 170, 0.5, pt)
+  for (w in c(500, 680, 1000, 1480)) {
+    for (pt in c(5, 8, 10)) {
+      px <- impl$.page_px(list(canvas_px = c(w, w * 0.6), print = target(pt)))
+      font <- mst_plot$mst_legend_layout(items, c(w, w * 0.6), px$legend)$font_size
+      # Whole pixels, and one over for the notes under the keys.
+      over <- 2 / px$per_pt
+      expect_gte(font / px$per_pt, max(pt, 8))
+      expect_lte(font / px$per_pt, max(pt, 8) + over)
+      expect_gte(px$caption / px$per_pt, max(pt, 8))
+      expect_lte(px$caption / px$per_pt, max(pt, 8) + over)
+    }
+  }
+})
