@@ -81,7 +81,7 @@ amr_db <- function(env = parent.frame()) {
 
 # A screen wide enough that the fit turns its own labels off: sixty-four
 # genes, each the only one in its own drug class, which is the shape that both
-# crowds the gene names (past AMR_COL_MIN_PT) and leaves each class title too
+# crowds the gene names (past the print floor) and leaves each class title too
 # little room beside its neighbour (past the pitch .title_pitch() measures).
 crowded_amr_db <- function(env = parent.frame()) {
   path <- local_tempfile(fileext = ".db", .local_envir = env)
@@ -722,11 +722,12 @@ test_that("the snapshot carries the amr_ controls and restore accepts it", {
       snap <- snapshot()
       expect_identical(snap$amr_mode, "heatmap")
       expect_identical(snap$amr_top_n, 15)
-      # `.layers` (annotation strips) and `.element_colors` (per-panel confidence
-      # colours) are reactiveVal state rather than inputs; everything else is an
+      # `.layers` (annotation strips), `.element_colors` (per-panel confidence
+      # colours) and `.pinned` (the label switches set by hand) are reactiveVal
+      # state rather than inputs; everything else is an
       # amr_ control.
       expect_true(all(startsWith(
-        setdiff(names(snap), c(".layers", ".element_colors")),
+        setdiff(names(snap), c(".layers", ".element_colors", ".pinned")),
         "amr_"
       )))
 
@@ -1432,14 +1433,17 @@ test_that("Generate names the isolates of a screen with room for them", {
       expect_true(show_row_names_mirror())
       expect_true(heatmap_opts()$show_row_names)
 
-      # The text size reaches the fit, and Auto-fit drops it again.
+      # The text size reaches the fit, and Auto-fit keeps it, as it does a label
+      # switch set by hand.
       session$setInputs(amr_text_size = 150)
       settle(session)
       expect_equal(layout_fit()$text_scale, 1.5)
+      session$setInputs(amr_show_row_names = TRUE)
+      session$setInputs(amr_show_row_names = FALSE)
       session$setInputs(auto_fit = 1L)
       session$flushReact()
-      expect_equal(text_size_mirror(), 100)
-      expect_equal(layout_fit()$text_scale, 1)
+      expect_equal(layout_fit()$text_scale, 1.5)
+      expect_false(show_row_names_mirror())
 
       # The export is the canvas the plot is drawn on.
       settle(session)
@@ -1558,6 +1562,49 @@ test_that("the edit dialog shares a palette, leaves the group and rejoins it", {
       expect_identical(unname(pal()), c("Accent", "Accent"))
       keys <- vapply(anno_layers(), function(l) l$legend_key, "")
       expect_length(unique(keys), 1L)
+    }
+  )
+})
+
+test_that("the print target lays both AMR views out on the page, and gives the screen back", {
+  path <- amr_db()
+  generate <- reactiveVal(0L)
+  testServer(
+    visualization_amr$server,
+    args = list(
+      db_path = reactive(path),
+      viz_metadata = reactive(meta_fixture()),
+      generate = generate,
+      plot_type = reactiveVal("AMR")
+    ),
+    {
+      set_default_inputs(session)
+      generate(1L)
+      settle(session)
+      screen <- plot_canvas()
+
+      session$setInputs(amr_print = TRUE, amr_print_width = 85, amr_print_text = 8)
+      settle(session)
+      expect_equal(plot_canvas()$width_in * 25.4, 85)
+      expect_equal(layout_fit()$print$text_pt, 8)
+      session$setInputs(auto_fit = 1L)
+      settle(session)
+      expect_equal(plot_canvas()$width_in * 25.4, 85)
+      saved <- snapshot()
+
+      session$setInputs(amr_mode = "prevalence")
+      settle(session)
+      expect_equal(plot_canvas()$width_in * 25.4, 85)
+      expect_true(print_state()$ok)
+
+      session$setInputs(amr_mode = "heatmap", amr_print = FALSE)
+      settle(session)
+      expect_equal(plot_canvas(), screen)
+
+      # A reopened plot is on its page ahead of the browser's echo.
+      restore(saved)
+      settle(session)
+      expect_equal(plot_canvas()$width_in * 25.4, 85)
     }
   )
 })

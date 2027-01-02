@@ -83,6 +83,7 @@ box::use(
       ASPECT_MAX,
       PLOT_MAX_PX,
       PLOT_RES,
+      print_status,
       TEXT_SIZE_DEFAULT,
       legibility_note
     ],
@@ -91,6 +92,7 @@ box::use(
     viz_helpers[
       HEX_COLOR_RE,
       label_vars,
+      mirror_print_target,
       point_shapes,
       viz_color,
       field_select,
@@ -109,6 +111,10 @@ box::use(
       distance_issue_lines,
       end_plot_loading,
       PLOT_SETTLE_MS,
+      print_status_line,
+      print_target_defaults,
+      print_target_ids,
+      print_target_panel,
       status_line,
       text_size_slider,
       zoom_viewport,
@@ -517,15 +523,10 @@ HEATMAP_STYLE_DEFAULTS <- list(
 # unreadable hairline, and a legend of long category names did it again.
 TREE_PANEL_IN <- 5.5
 
-# How far the canvas may grow past the tree's own budget before the annotations
-# are simply given less. The engine's, because the axis solve has to know where
-# the canvas stops growing in order to place a physical reserve inside it.
-CANVAS_MAX_FACTOR <- tree_plot$TREE_CANVAS_MAX_FACTOR
-
 # How tall the reader may make a linear tree, as a multiple of its width. The
 # fit reaches here too now (`TIP_ASPECT_MAX` in the engine) — a thousand tips
 # need every inch of it to hold one row per branch. Separate from
-# CANVAS_MAX_FACTOR, which bounds only what the engine adds to the canvas on
+# TREE_CANVAS_MAX_FACTOR, which bounds only what the engine adds to the canvas on
 # its own account; this is the reader, or the fit on their behalf, asking for
 # the page a crowded tree needs. ASPECT_MAX, and PLOT_MAX_PX beside it, are
 # shared with the other fixed-canvas engines (app/logic/viz_fit.R).
@@ -594,6 +595,8 @@ MIRRORED_SELECTS <- c(
   "nj_root_isolate"
 )
 
+PRINT_IDS <- print_target_ids("nj_")
+
 # Everything mirrored, in one list: the fitted sliders, the tip-label switch the
 # fit can turn off, the layout, and those selects.
 #
@@ -609,11 +612,17 @@ MIRRORED_IDS <- c(
   # Generate, Auto-fit and a reset choose it from the tree's shape, exactly as
   # they choose the layout, so it echoes back the same way.
   "nj_branch_lengths",
-  # Auto-fit and Reset both put it back to TEXT_SIZE_DEFAULT, so it echoes
-  # exactly as a fitted slider does.
+  # Reset puts it back to TEXT_SIZE_DEFAULT, so it echoes exactly as a fitted
+  # slider does.
   "nj_text_size",
   MIRRORED_SELECTS
 )
+
+# The choices the fit makes only while the reader has not: once one of these is
+# set by hand it is a constraint the next Auto-fit solves around. What the fit
+# solves *for* (the aspect ratio, the element sizes, the circle opening) is not
+# among them, and is solved again every time.
+PINNABLE_IDS <- c("nj_layout", "nj_branch_lengths", "nj_tiplab_show")
 
 # --- The sidebar's controls, by widget family --------------------------------
 #
@@ -636,6 +645,7 @@ TREE_CONTROLS <- control_families(
     "nj_nodelabel_show",
     "nj_rootedge_show",
     "nj_turned",
+    PRINT_IDS[["on"]],
     # The heatmap block's shared controls. Real sidebar inputs since the style
     # modal was split up, so they reset and restore like any other control
     # rather than riding along inside the panel records.
@@ -657,6 +667,7 @@ TREE_CONTROLS <- control_families(
     "nj_tippoint_size",
     "nj_heatmap_dend"
   ),
+  numerics = unname(PRINT_IDS[-1]),
   radio_groups = "nj_heatmap_element_pos",
   colors = c(
     "nj_color",
@@ -702,6 +713,7 @@ branch_length_choices <- function(has_long) {
 
 TREE_CONTROL_DEFAULTS <- c(
   as.list(FITTED_DEFAULTS),
+  print_target_defaults("nj_"),
   list(
     nj_layout = "rectangular",
     nj_branch_lengths = "scaled",
@@ -1026,7 +1038,8 @@ tree_controls <- function(ns, options_ui = NULL) {
             # every piece of type on the figure together — a second control for
             # this one string could only ask for a size the row cannot hold,
             # which the engine would refuse anyway (`tree_tiplab_drawn`).
-          )
+          ),
+          print_target_panel(ns, "nj_")
         )
       ),
       # Variable mapping -------------------------------------------------------
@@ -1234,8 +1247,9 @@ tree_controls <- function(ns, options_ui = NULL) {
     reset_button_row(
       ns,
       paste(
-        "Re-solve text sizes, element sizes and the aspect ratio for the",
-        "number of isolates currently drawn. Colours and mappings are kept."
+        "Re-solve element sizes and the aspect ratio for the number of",
+        "isolates currently drawn. The text size, the print target, colours,",
+        "mappings and a layout you set yourself are kept."
       )
     )
   )
@@ -1371,10 +1385,28 @@ server <- function(
       }
     }
 
-    # A user drag lands in the same mirror the fit writes to, so the two are
-    # indistinguishable downstream and the last one to happen simply wins.
+    # The printed page the figure is fitted to, if any.
+    print_mirror <- mirror_print_target(input, "nj_")
+
+    # Which of PINNABLE_IDS the reader has set by hand.
+    pinned <- shiny$reactiveVal(character(0))
+
+    # A user drag lands in the same mirror the fit writes to, so the last one to
+    # happen wins. Only the reader's own value differs from the mirror when it
+    # arrives (the fit's was written there before it was sent), which is what
+    # tells a choice to keep from an echo.
     lapply(MIRRORED_IDS, function(id) {
-      shiny$observeEvent(input[[id]], set_fitted(id, input[[id]]))
+      shiny$observeEvent(input[[id]], {
+        value <- input[[id]]
+        if (
+          id %in% PINNABLE_IDS &&
+            !identical(value, "") &&
+            !isTRUE(all.equal(fitted[[id]], value))
+        ) {
+          pinned(union(pinned(), id))
+        }
+        set_fitted(id, value)
+      })
     })
 
     # Whether a plot has been generated for this engine. Drives the preview
@@ -1569,10 +1601,22 @@ server <- function(
     # Leaving the "on" half out is what left a fitted tree with no names on it:
     # the aspect was solved for labels the switch never got told about, so the
     # rows were bought and nothing was set in them until Auto-fit was pressed.
-    refit_layout <- function(tree, notify = FALSE, choose = FALSE) {
+    #
+    # `keep` leaves what the reader has pinned (PINNABLE_IDS) as it is and fits
+    # around it. Generate and a reset start over instead.
+    refit_layout <- function(tree, notify = FALSE, choose = FALSE, keep = TRUE) {
       if (is.null(tree)) {
         return(invisible(NULL))
       }
+      if (!keep) {
+        pinned(character(0))
+      }
+      held <- shiny$isolate(pinned())
+      label_chars <- .label_chars(
+        tree,
+        shiny$isolate(viz_metadata()),
+        shiny$isolate(fitted$nj_tiplab)
+      )
       # Generate, Auto-fit and a reset also choose the layout and the branch
       # mode from the tree's own shape (tree_plot's tree_auto_choices) before
       # fitting to them; a layout switch does not, since that is the reader
@@ -1582,11 +1626,8 @@ server <- function(
         auto <- tree_plot$tree_auto_choices(
           tree,
           plot_width_in(),
-          .label_chars(
-            tree,
-            shiny$isolate(viz_metadata()),
-            shiny$isolate(fitted$nj_tiplab)
-          )
+          label_chars,
+          shiny$isolate(tree_base_opts())$print
         )
         chosen <- c(
           nj_layout = auto$layout,
@@ -1603,7 +1644,15 @@ server <- function(
         branch_choices <- branch_length_choices(
           tree_plot$tree_has_long_branches(tree)
         )
-        fitted_layout(auto$layout)
+        # A pinned mode this tree cannot offer is no longer a choice.
+        if (!shiny$isolate(fitted$nj_branch_lengths) %in% branch_choices) {
+          held <- setdiff(held, "nj_branch_lengths")
+          pinned(held)
+        }
+        for (id in intersect(names(chosen), held)) {
+          chosen[[id]] <- shiny$isolate(fitted[[id]])
+        }
+        fitted_layout(chosen[["nj_layout"]])
         for (id in names(chosen)) {
           updateVirtualSelect(
             inputId = id,
@@ -1619,16 +1668,18 @@ server <- function(
       # Auto-fit) the fit decides both together; otherwise the switch as it
       # stands is the answer, so turning the labels back on by hand gets the
       # height they need rather than the height a label-less tree was given.
-      fit <- tree_plot$tree_auto_layout(
+      #
+      # The heatmap's column names stand in a band that is taken *out of* the
+      # plot's height rather than added to it, so a figure with one needs to be
+      # taller by that much or its rows are squeezed to nothing. tree_fit()
+      # counts it, and solves the page with it on a print target.
+      decide_labels <- notify && !"nj_tiplab_show" %in% held
+      fit <- tree_plot$tree_fit(
         length(tree$tip.label),
-        plot_width_in(),
-        shiny$isolate(fitted$nj_layout),
-        .label_chars(
-          tree,
-          shiny$isolate(viz_metadata()),
-          shiny$isolate(fitted$nj_tiplab)
-        ),
-        labels = if (notify) {
+        shiny$isolate(tree_base_opts()),
+        shiny$isolate(viz_metadata()) %||% data.frame(),
+        label_chars,
+        labels = if (decide_labels) {
           NA
         } else {
           isTRUE(shiny$isolate(fitted$nj_tiplab_show))
@@ -1636,24 +1687,15 @@ server <- function(
       )
       for (id in names(FITTED_DEFAULTS)) {
         value <- fit[[FITTED_FIELDS[[id]]]]
-        # The layout fit sees only the tree, so the two values that depend on
-        # what is drawn *beside* it are solved separately and applied over it.
+        # Depends on what is drawn beside the tree at the size just fitted, so
+        # it is solved separately and applied over the fit.
         if (identical(id, "nj_open_angle")) {
           value <- tree_plot$tree_open_angle(
             shiny$isolate(tree_opts()),
             shiny$isolate(viz_metadata()) %||% data.frame()
           )
         }
-        # The heatmap's column names stand in a band that is taken *out of* the
-        # plot's height rather than added to it, so a figure with one needs to
-        # be taller by that much or its rows are squeezed to nothing. This is
-        # the height counterpart of the width the canvas grows by.
         if (identical(id, "nj_aspect_ratio")) {
-          value <- tree_plot$tree_fitted_aspect(
-            value,
-            shiny$isolate(tree_opts()),
-            length(tree$tip.label)
-          )
           fit_aspect(value)
         }
         # Sent unconditionally. Guarding on `input[[id]]` — "the slider already
@@ -1681,7 +1723,7 @@ server <- function(
       legible <- !crowded_tips(length(tree$tip.label)) &&
         isTRUE(fit$labels_legible)
       shown <- isTRUE(shiny$isolate(fitted$nj_tiplab_show))
-      if (notify && legible != shown) {
+      if (decide_labels && legible != shown) {
         set_fitted("nj_tiplab_show", legible)
         bslib::update_switch("nj_tiplab_show", value = legible)
       }
@@ -1792,6 +1834,27 @@ server <- function(
       ignoreInit = TRUE
     )
 
+    # Going on a print target, off it or to another page is a re-fit. Leaving
+    # one also takes back what an Auto-fit may have chosen for the page, so the
+    # screen fit returns whole, with the reader's own choices still in it.
+    print_mirror$on_change(function(target) {
+      off <- is.null(target)
+      refit_layout(tree_obj(), notify = off, choose = off)
+    })
+
+    # Whether the figure on screen holds its print target, and what it had to
+    # leave off where it does not.
+    print_state <- shiny$reactive({
+      shown <- plot_inputs()
+      shiny$req(shown)
+      md <- shown$metadata %||% data.frame()
+      print_status(
+        shown$opts$print,
+        tree_plot$tree_print_issues(shown$opts, md)
+      )
+    })
+    output$nj_print_ui <- shiny$renderUI(print_status_line(print_state()))
+
     # Fill the pickers as soon as a database is loaded, rather than waiting for
     # a Generate. Until this, every variable picker in this sidebar listed the
     # placeholder names viz_helpers declares them with — "Isolation Date",
@@ -1837,6 +1900,7 @@ server <- function(
       coloring_heatmap(NULL)
 
       apply_controls(session, TREE_CONTROL_DEFAULTS, TREE_CONTROLS)
+      print_mirror$set(TREE_CONTROL_DEFAULTS)
       for (id in MIRRORED_IDS) {
         value <- TREE_CONTROL_DEFAULTS[[id]]
         if (!is.null(value)) {
@@ -1851,7 +1915,7 @@ server <- function(
       # three-hundred-tip tree to aspect 0.6 would hand back a plot no setting
       # in the panel had produced.
       fitted_layout(shiny$isolate(fitted$nj_layout))
-      refit_layout(tree_obj(), notify = TRUE, choose = TRUE)
+      refit_layout(tree_obj(), notify = TRUE, choose = TRUE, keep = FALSE)
     }
 
     on_confirmed_reset(
@@ -1877,8 +1941,10 @@ server <- function(
     # again.
     #
     # Only the geometry: colours, mappings, heatmap panels and every other
-    # deliberate choice are untouched. That is the line between this and
-    # "Reset settings".
+    # deliberate choice are untouched, and so are the layout, the branch mode
+    # and the label switch once the reader has set them (PINNABLE_IDS), the text
+    # size and the print target. They are what is being fitted *to*. That is the
+    # line between this and "Reset settings".
     shiny$observeEvent(input$auto_fit, {
       tree <- tree_obj()
       if (is.null(tree)) {
@@ -1889,16 +1955,6 @@ server <- function(
         return()
       }
       before <- isTRUE(shiny$isolate(fitted$nj_tiplab_show))
-      # Text size is a bias on the fit, so re-solving the fit means dropping
-      # it: leaving a hand-set 160% on top of a freshly fitted layout is not
-      # "the engine's answer for this data", it is the engine's answer with the
-      # reader's old thumb still on the scale.
-      shiny$updateSliderInput(
-        session,
-        "nj_text_size",
-        value = TEXT_SIZE_DEFAULT
-      )
-      set_fitted("nj_text_size", TEXT_SIZE_DEFAULT)
       refit_layout(tree, notify = TRUE, choose = TRUE)
       hidden <- before && !isTRUE(shiny$isolate(fitted$nj_tiplab_show))
       shiny$showNotification(
@@ -2000,7 +2056,15 @@ server <- function(
     # Resolved Tree control values, shared by the live render and the export.
     # Passed through tree_distance_marks() so the canvas reserves room only for
     # the distance read-outs the branch mode can draw.
-    tree_opts <- shiny$reactive(
+    #
+    # On a print target the tree's own width is what the page leaves it
+    # (tree_plot$tree_print_opts()); otherwise these are the base options as
+    # they are.
+    tree_opts <- shiny$reactive(tree_plot$tree_print_opts(
+      tree_base_opts(),
+      viz_metadata() %||% data.frame()
+    ))
+    tree_base_opts <- shiny$reactive(
       tree_plot$tree_distance_marks(list(
         # Layout / rooting.
         root = fitted$nj_root_isolate,
@@ -2062,6 +2126,8 @@ server <- function(
         turned = isTRUE(input$nj_turned),
         # Panel width, for the tip-label reserve (see .tiplab_frac).
         width_in = plot_width_in(),
+        # The printed page, or NULL for the screen.
+        print = print_mirror$target(),
         # Dimensions / legend.
         # Fixed. `as.ggplot()` spends (1 - zoom) of the canvas on a blank
         # border and shifts the plot inside it — compensation for content
@@ -2098,8 +2164,9 @@ server <- function(
     # rows — the row pitch is what makes the tip labels legible, and it must not
     # move because something was added beside them.
     #
-    # Capped at CANVAS_MAX_FACTOR: past that the annotations share what is left
-    # rather than the canvas growing without limit.
+    # Capped at TREE_CANVAS_MAX_FACTOR: past that the annotations share what is left
+    # rather than the canvas growing without limit. On a print target the canvas
+    # is the page instead (rule P1).
     plot_canvas <- shiny$reactive({
       # Read from the same barrier the image is built from, never from the
       # live controls. The canvas is the render's width and height, so a canvas
@@ -2115,106 +2182,15 @@ server <- function(
       # builder solves them (tree_plot$resolve_text_geometry()).
       opts <- tree_plot$resolve_text_geometry(opts, meta)
 
-      # Solved in tree_plot.R, beside the axis split it has to agree with: the
-      # annotations' share is a fraction of the tree's *span*, not of the panel,
-      # so the panel a given annotation set needs is not simply the sum.
-      panel_in <- tree_plot$tree_panel_width_in(opts, md, TREE_PANEL_IN)
-
-      circular <- identical(opts$layout, "circular") ||
-        identical(opts$layout, "inward")
-      # A circular tree is a disc, so its panel is square — and the annotation
-      # rings grow it in *both* directions, not just across. Holding the height
-      # at the budget while the width grew for the rings drew the disc as an
-      # ellipse and put the outer ring off the bottom of the image.
-      #
-      # The image is sized to the disc rather than to the square it is drawn
-      # in: CoordPolar covers four fifths of that square whatever the axis is
-      # doing, and the fifth left over is blank ring on every edge. The builder
-      # pulls the plot margin in by the same amount, which is what lets the
-      # panel keep its full side inside a smaller image.
-      #
-      # The guide box is a column beside the tree, and a column has a height.
-      # Where the guides need more of it than the tree's own aspect gives, the
-      # canvas grows for them — the same rule the width follows, and the only
-      # answer left once the type is already at the print floor. A circular
-      # tree is excluded: its panel has to stay square or the disc is drawn as
-      # an ellipse, so its legend is bounded by the disc.
-      #
-      # Both are `tree_canvas_height_in()` rather than arithmetic here, because
-      # the builder measures every reserve inside the drawing against the same
-      # number and the two must not be able to disagree.
-      #
-      # Provisional on a radial tree — see the same two passes in the builder:
-      # the disc the image is sized to is the *squeezed* panel, and how far the
-      # ceiling squeezes it depends on the guide box beside it.
-      height_in <- if (circular) {
-        tree_plot$tree_image_height_in(opts, panel_in)
-      } else {
-        tree_plot$tree_canvas_height_in(opts, md)
-      }
-
-      # Turned, the tips run along the page's width and the guide box stands
-      # against the tree's depth.
-      turned <- tree_plot$tree_turned(opts)
-      run_in <- height_in
-      if (turned) {
-        height_in <- tree_plot$tree_turned_height_in(opts, md, panel_in)
-      }
-
-      # At the size the guides will really be set at, not the size the constant
-      # declares: the reader's text scale moves them, and a box budgeted at one
-      # size and drawn at another takes the difference out of the tip labels.
-      legend_size <- tree_plot$tree_legend_size(opts, height_in, md)
-
-      # After the height, because how many columns the guides need depends on
-      # it — and so, in turn, does how much width they claim.
-      #
-      # `tree_guide_inputs()` because a mapping is not always drawn: an inward
-      # tree has no room past its tips, so its tile strips and heatmap panels
-      # are left off and take no guide with them. Reserved anyway, they left a
-      # blank column a fifth of the image wide.
-      guides <- tree_plot$tree_guide_inputs(opts)
-      legend_in <- tree_plot$tree_legend_width_in(
-        guides$layers,
-        md,
-        legend_size,
-        TREE_PANEL_IN,
-        guides$heatmaps,
-        height_in,
-        fold_in = opts$legend_fold_in
-      )
-      # How much of the panel the annotations asked for the image can hold. The
-      # builder stashes the same number on `opts` for the axis solve; here it is
-      # what sizes the disc, so the image is the drawing rather than the square
-      # the drawing was requested at.
-      opts$panel_squeeze <- tree_plot$tree_panel_squeeze(
-        opts,
-        panel_in,
-        legend_in
-      )
-      if (circular) {
-        height_in <- tree_plot$tree_image_height_in(opts, panel_in)
-      }
-      # The tree's own width is the panel for a linear layout and the disc for
-      # a radial one, which is the height the image was just sized to.
-      # A turned tree's is its run of tips, which the reader's aspect ratio sets
-      # and no ceiling holds, as for the height of an unturned one.
-      canvas_in <- if (turned) {
-        run_in + legend_in
-      } else {
-        min(
-          tree_plot$tree_image_width_in(opts, panel_in, legend_in),
-          TREE_PANEL_IN * CANVAS_MAX_FACTOR
-        )
-      }
+      # Solved in tree_plot.R, beside the builder it has to agree with.
+      canvas <- tree_plot$tree_canvas_in(opts, md)
 
       list(
-        panel_in = TREE_PANEL_IN,
-        canvas_in = canvas_in,
-        height_in = height_in,
+        canvas_in = canvas$canvas_in,
+        height_in = canvas$height_in,
         # The aspect of the finished image, which is what the export and the
         # thumbnail need — not the tree's own aspect, since the canvas is wider.
-        aspect = height_in / canvas_in
+        aspect = canvas$height_in / canvas$canvas_in
       )
     })
 
@@ -2374,7 +2350,7 @@ server <- function(
             session = session
           )
         } else if (!is.null(tree)) {
-          refit_layout(tree, notify = TRUE, choose = TRUE)
+          refit_layout(tree, notify = TRUE, choose = TRUE, keep = FALSE)
         }
 
         tree_obj(tree)
@@ -3458,6 +3434,10 @@ server <- function(
       # the tip labels, fewer columns for the headers — are both in the sidebar
       # behind the reader.
       note = function() {
+        target <- print_state()
+        if (!is.null(target)) {
+          return(if (!target$ok) target$text)
+        }
         meta <- viz_metadata()
         md <- if (is.null(meta)) data.frame() else meta
         legibility_note(
@@ -3486,7 +3466,8 @@ server <- function(
         .layers = nj_layers(),
         .heatmaps = nj_heatmaps(),
         .clades = nj_clades(),
-        .fit_aspect = fit_aspect()
+        .fit_aspect = fit_aspect(),
+        .pinned = pinned()
       )
     ))
 
@@ -3499,6 +3480,8 @@ server <- function(
       # Whether the saved aspect was the fit's, so the reopened figure widens
       # its columns exactly as the saved one did.
       fit_aspect(vals$.fit_aspect)
+      pinned(as.character(vals$.pinned %||% character(0)))
+      print_mirror$set(vals)
 
       # Put the fitted controls' saved values straight into the mirrors the
       # render reads, so restoring an Analysis redraws the tree once rather than

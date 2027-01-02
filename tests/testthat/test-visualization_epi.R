@@ -805,7 +805,7 @@ test_that("the export is the canvas the curve is drawn on", {
   )
 })
 
-test_that("Auto-fit drops the text size and returns the aspect to the fit", {
+test_that("Auto-fit keeps the text size and returns the aspect to the fit", {
   generate <- reactiveVal(0L)
 
   testServer(
@@ -827,10 +827,46 @@ test_that("Auto-fit drops the text size and returns the aspect to the fit", {
 
       session$setInputs(auto_fit = 1L)
       settle(session)
-      expect_equal(text_size_mirror(), 100)
-      expect_equal(epi_layout()$text_scale, 1)
+      expect_equal(epi_layout()$text_scale, 1.6)
       expect_true(aspect_follows_fit())
       expect_equal(aspect_mirror(), epi_layout()$fitted_aspect)
+    }
+  )
+})
+
+test_that("the print target lays the curve out on the page, and gives the screen back", {
+  generate <- reactiveVal(0L)
+  testServer(
+    visualization_epi$server,
+    args = list(
+      viz_metadata = reactive(meta_fixture()),
+      generate = generate,
+      plot_type = reactiveVal("Epi")
+    ),
+    {
+      set_default_inputs(session)
+      generate(1L)
+      settle(session)
+      screen <- epi_layout()[c("width_in", "height_in")]
+
+      session$setInputs(epi_print = TRUE, epi_print_width = 85)
+      settle(session)
+      expect_equal(epi_layout()$width_in * 25.4, 85)
+      expect_true(print_state()$ok)
+      session$setInputs(auto_fit = 1L)
+      settle(session)
+      expect_equal(epi_layout()$width_in * 25.4, 85)
+      saved <- snapshot()
+
+      session$setInputs(epi_print = FALSE)
+      settle(session)
+      expect_equal(epi_layout()[c("width_in", "height_in")], screen)
+
+      # A reopened plot is laid out on the page it was saved for at once, ahead
+      # of the browser reporting the restored switch.
+      restore(saved)
+      settle(session)
+      expect_equal(epi_layout()$width_in * 25.4, 85)
     }
   )
 })

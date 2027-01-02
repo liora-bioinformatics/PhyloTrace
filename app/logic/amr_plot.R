@@ -964,9 +964,7 @@ AMR_SQUARE_BODY_IN <- 12
 # the fat a small matrix's square cells asked for.
 AMR_ASPECT_FIT_SCALE <- 0.7
 
-# Type sizes, in points. The floor is where a label stops being readable at all;
-# past it the labels are better turned off than shrunk further.
-AMR_FONT_MIN <- viz_fit$MIN_PRINT_PT
+# Largest type the fit sets for a label, in points.
 AMR_FONT_MAX <- 13
 
 # Fraction of the pitch a label's type size may take, leaving the rest as the
@@ -1002,8 +1000,9 @@ AMR_TITLE_GAP_IN <- 0.06
 # this is what keeps that overrun off the label underneath.
 AMR_COL_LABEL_GAP_IN <- 0.08
 
-# Where each label stops being worth drawing at all: the shared print floor,
-# the same one the Tree fits to. Every role follows one rule - fit the type to
+# Where each label stops being worth drawing at all is the shared print floor
+# (`viz_fit$text_floor()`), the same one the Tree fits to, and no role has one of
+# its own. Every role follows one rule - fit the type to
 # the room the label actually has, and only where not even the floor fits,
 # drop the label rather than set it smaller. A floor of its own above the
 # shared one dropped labels that still printed legibly: class titles that fit
@@ -1012,11 +1011,6 @@ AMR_COL_LABEL_GAP_IN <- 0.08
 # class strip and its key for a block title, the class strip's legend heading
 # for an element-type name, nothing at all for a gene name, which the reader
 # can always switch back on).
-AMR_TITLE_MIN_PT <- viz_fit$MIN_PRINT_PT
-AMR_ELEMENT_MIN_PT <- viz_fit$MIN_PRINT_PT
-AMR_COL_MIN_PT <- viz_fit$MIN_PRINT_PT
-AMR_ROW_MIN_PT <- viz_fit$MIN_PRINT_PT
-AMR_ANNO_NAME_MIN_PT <- viz_fit$MIN_PRINT_PT
 
 # Ceiling on the element-type row, and the share of the canvas width that
 # picks a size below it. One label under a whole panel has room to grow far
@@ -1036,8 +1030,8 @@ AMR_STRIP_IN <- 0.16
 
 # A strip's width at a text-size bias: its name grows with the type around it,
 # and never narrower than carries that name at the floor.
-.strip_in <- function(k) {
-  max(AMR_STRIP_IN * k, AMR_ANNO_NAME_MIN_PT / 72 / AMR_LABEL_FILL)
+.strip_in <- function(k, floor = viz_fit$MIN_PRINT_PT) {
+  max(AMR_STRIP_IN * k, floor / 72 / AMR_LABEL_FILL)
 }
 
 # Width the strips gain over their 100% width, which the canvas grows by so
@@ -1088,6 +1082,8 @@ AMR_COL_IN <- 0.135
 #' @param text_scale Numeric. The reader's text-size bias, 1 = fitted.
 #' @param height_in Numeric or NULL. The page's height at the base width, when
 #'   the aspect follows the fit; NULL keeps the columns at their 100% width.
+#' @param print List from `viz_fit$print_target()`, or NULL. The page is then
+#'   the canvas, whatever is on it (rule P1).
 #' @return Numeric inches.
 #' @export
 amr_canvas_width_in <- function(
@@ -1096,8 +1092,12 @@ amr_canvas_width_in <- function(
   n_strips = 0L,
   base_in = AMR_CANVAS_IN,
   text_scale = 1,
-  height_in = NULL
+  height_in = NULL,
+  print = NULL
 ) {
+  if (!is.null(print)) {
+    return(print$width_in)
+  }
   n <- max(as.integer(n_cols %||% 1L), 1L)
   n_strips <- max(as.integer(n_strips %||% 0L), 0L)
   strips <- n_strips * AMR_STRIP_IN
@@ -1105,7 +1105,7 @@ amr_canvas_width_in <- function(
   width_for <- function(cell_in) (n * cell_in + strips) / AMR_BODY_FRAC
   ceiling_in <- base_in * viz_fit$CANVAS_MAX_FACTOR
   bare <- .clamp(width_for(AMR_GRID_MIN_IN), base_in, ceiling_in)
-  floor_cell_in <- AMR_COL_MIN_PT / 72 / AMR_LABEL_FILL
+  floor_cell_in <- viz_fit$MIN_PRINT_PT / 72 / AMR_LABEL_FILL
   if (isFALSE(show_col_names) || width_for(floor_cell_in) > ceiling_in) {
     return(round(bare + extra, 2))
   }
@@ -1199,8 +1199,6 @@ AMR_TITLE_FILL <- 0.85
 # top of the matrix *body* downwards, so the room it really has is short by
 # everything stacked above the body. tree_plot.R solves the same problem the
 # same way — see tree_legend_room().
-AMR_LEGEND_MIN_PT <- viz_fit$MIN_PRINT_PT
-
 .legend_grid_mm <- function(size) max(size * 0.4, 2.5)
 
 .legend_gap_mm <- function(size) max(size * 0.15, 0.6)
@@ -1240,11 +1238,26 @@ AMR_LEGEND_METRIC_SLACK <- 0.08
   AMR_LEGEND_COL_GAP_MM / 25.4 + AMR_LEGEND_METRIC_SLACK * viz_fit$text_width_in(labels, pt)
 }
 
+# Most of a printed page's width one legend key may take; a longer one is cut
+# short, since the page cannot widen for it.
+AMR_KEY_MAX_FRAC <- 0.35
+
+# The guides as a page prints them: no key wider than the page can spare.
+.page_guides <- function(guides, print) {
+  lapply(guides, function(g) {
+    g$max_in <- if (!is.null(print)) AMR_KEY_MAX_FRAC * print$width_in
+    g
+  })
+}
+
 # The keys and title one guide is drawn with at a key budget, by the same call
 # .guide_legend() makes, so the width measured is the width drawn (rule T9).
-.guide_shown <- function(g, keys) {
+.guide_shown <- function(g, keys, pt) {
   if (is.null(g$cols)) {
-    return(list(labels = character(0), title = g$title %||% ""))
+    return(list(
+      labels = character(0),
+      title = viz_fit$shorten(g$title %||% "", pt + 2, g$max_in)
+    ))
   }
   cut <- viz_legend$legend_breaks(
     names(g$cols),
@@ -1253,8 +1266,12 @@ AMR_LEGEND_METRIC_SLACK <- 0.08
     missing = AMR_MISSING_LABEL
   )
   list(
-    labels = cut$breaks,
-    title = viz_legend$legend_title(g$title %||% "", cut$hidden, cut$total)
+    labels = viz_fit$shorten(cut$breaks, pt, g$max_in),
+    title = viz_legend$legend_title(
+      viz_fit$shorten(g$title %||% "", pt + 2, g$max_in),
+      cut$hidden,
+      cut$total
+    )
   )
 }
 
@@ -1276,7 +1293,7 @@ AMR_LEGEND_METRIC_SLACK <- 0.08
         return(key_in + .pt_in(pt) * AMR_CHAR_EM * AMR_LEGEND_EST_CHARS)
       }
       id <- as.character(g$id)
-      shown <- .guide_shown(g, .planned(plan$keys, id, length(g$cols)))
+      shown <- .guide_shown(g, .planned(plan$keys, id, length(g$cols)), pt)
       title_in <- viz_fit$text_width_in(shown$title, pt + 2)
       labels <- if (is.null(g$col_fun)) shown$labels else "0000.0"
       if (!length(labels)) {
@@ -1385,6 +1402,16 @@ AMR_LEGEND_WRAP_GAP_MM <- 4
 
 .pt_in <- function(pt) pt / 72
 
+# The tallest aspect a page `w` inches wide may stand at: the engine's own
+# ceiling, or the printed page where that is shorter.
+.page_aspect_max <- function(ceiling, w, print) {
+  if (is.null(print)) ceiling else min(ceiling, print$height_in / w)
+}
+
+# A solved aspect as the fit reports it. Rounded up, a page that is exactly as
+# tall as the print target allows would be a fraction taller.
+.report_aspect <- function(a, print) if (is.null(print)) round(a, 2) else a
+
 # The room the narrowest pair of neighbouring block titles has between their
 # centres, in inches.
 #
@@ -1425,6 +1452,10 @@ AMR_PREVALENCE_LEGEND_PT <- 9
 
 # Most of the canvas width the bar names may take beside the bars.
 AMR_PREVALENCE_LABEL_FRAC <- 0.35
+
+# How many times that share the names may take before the bars beside them no
+# longer read, which is when a print target counts as missed.
+AMR_PREVALENCE_LABEL_ROOM <- 1.8
 
 # Share of its row a bar name's type may take. Higher than the heatmap's
 # AMR_LABEL_FILL: one name per row with nothing drawn between them, where a
@@ -1473,18 +1504,25 @@ AMR_PREVALENCE_AXIS_GAP_PT <- 2.2
 #' @param width_in Numeric. Canvas width in inches.
 #' @param aspect Numeric, or NULL to fit one.
 #' @param text_scale Numeric. The reader's text-size bias, 1 = fitted.
+#' @param print List from `viz_fit$print_target()`, or NULL. Its page replaces
+#'   `width_in` and bounds the height, and its text size is the floor.
 #' @return A list with `width_in`, `aspect`, `fitted_aspect`, the four type
 #'   sizes (`fontsize_row`, `fontsize_axis`, `fontsize_title`,
-#'   `fontsize_legend`), `legend_nrow`, `bar_width`, `sec_axis`,
-#'   `row_pitch_in`, `legible`, `text_scale` and `min_pt`.
+#'   `fontsize_legend`), `legend_nrow`, `key_max_in` (the widest a key's label
+#'   may be where the key runs from the page's edge), `bar_width`, `sec_axis`,
+#'   `row_pitch_in`, `legible`, `text_scale`, `min_pt`, and `print` and
+#'   `issues`, what its print target could not hold.
 #' @export
 amr_prevalence_layout <- function(
   labels,
   groups = NULL,
   width_in = AMR_CANVAS_IN,
   aspect = NULL,
-  text_scale = 1
+  text_scale = 1,
+  print = NULL
 ) {
+  floor_pt <- viz_fit$text_floor(print)
+  width_in <- print$width_in %||% width_in
   labels <- as.character(labels %||% character(0))
   w <- if (is.null(width_in) || !isTRUE(is.finite(width_in) && width_in > 0)) {
     AMR_CANVAS_IN
@@ -1492,9 +1530,12 @@ amr_prevalence_layout <- function(
     as.numeric(width_in)
   }
   k <- viz_fit$text_scale(text_scale)
-  axis_pt <- AMR_PREVALENCE_AXIS_PT * k
-  title_pt <- AMR_PREVALENCE_TITLE_PT * k
-  legend_pt <- AMR_PREVALENCE_LEGEND_PT * k
+  # Nothing bounds these three but the page, so off a target they follow the
+  # reader's text size under the floor as well, and the export says so.
+  held <- function(pt) if (is.null(print)) pt else max(pt, floor_pt)
+  axis_pt <- held(AMR_PREVALENCE_AXIS_PT * k)
+  title_pt <- held(AMR_PREVALENCE_TITLE_PT * k)
+  legend_pt <- held(AMR_PREVALENCE_LEGEND_PT * k)
   margin_in <- 2 * AMR_PREVALENCE_MARGIN_PT / 72
 
   # The widest name the label column holds, as a type size.
@@ -1502,16 +1543,39 @@ amr_prevalence_layout <- function(
   want_row <- AMR_PREVALENCE_LABEL_PT * k
 
   # The group key runs along the top of the chart, where a reader at the head
-  # of a long one sees it, wrapping to a second row only when its keys need it.
+  # of a long one sees it, wrapping only as far as its keys need: it starts at
+  # the panel, so the bar names beside that come off its room, and ggplot2 sets
+  # each column as wide as its widest key.
   keys <- unique(as.character(groups %||% character(0)))
   key_in <- legend_pt * 1.3 / 72
+  key_max_in <- NULL
   legend_nrow <- if (!length(keys)) {
     0L
   } else {
     per_key <- key_in +
       legend_pt * 1.5 / 72 +
-      vapply(keys, viz_fit$text_width_in, numeric(1), pt = legend_pt)
-    as.integer(min(ceiling(sum(per_key) / max(w - margin_in, 1)), length(keys)))
+      vapply(sort(keys), viz_fit$text_width_in, numeric(1), pt = legend_pt)
+    names_in <- viz_fit$text_width_in(labels, max(min(want_row, width_pt), floor_pt))
+    # On a page where not even one key fits beside the names, the key runs from
+    # the page's own edge, and a label still wider than the page is cut.
+    if (!is.null(print) && max(per_key) > w - margin_in - names_in) {
+      names_in <- 0
+      key_max_in <- w - margin_in - min(per_key - vapply(
+        sort(keys),
+        viz_fit$text_width_in,
+        numeric(1),
+        pt = legend_pt
+      ))
+    }
+    fits <- vapply(
+      seq_along(keys),
+      function(rows) {
+        column <- (seq_along(keys) - 1L) %/% rows
+        sum(tapply(per_key, column, max)) <= w - margin_in - names_in
+      },
+      logical(1)
+    )
+    as.integer(c(which(fits), length(keys))[[1L]])
   }
   legend_in <- if (legend_nrow > 0L) {
     legend_nrow * max(key_in, viz_fit$line_height_in(legend_pt)) + legend_pt * 0.8 / 72
@@ -1527,45 +1591,63 @@ amr_prevalence_layout <- function(
   # no legible size fits the label column, the floor's, since a taller row
   # cannot widen the column.
   fit_pt <- want_row * min(1, sqrt(AMR_PREVALENCE_FULL_BARS / max(length(labels), 1L)))
-  row_in <- max(min(fit_pt, width_pt), AMR_ROW_MIN_PT) / 72 / AMR_PREVALENCE_LABEL_FILL
+  row_in <- max(min(fit_pt, width_pt), floor_pt) / 72 / AMR_PREVALENCE_LABEL_FILL
   fitted_panel <- units * row_in
-  fitted_aspect <- round(
+  aspect_max <- .page_aspect_max(AMR_PREVALENCE_MAX, w, print)
+  fitted_aspect <- .report_aspect(
     .clamp(
       (fitted_panel +
         base_overhead + # nolint: indentation_linter
         (if (sec_axis_for(fitted_panel)) axis_in else 0)) /
         w,
       AMR_PREVALENCE_MIN,
-      AMR_PREVALENCE_MAX
+      aspect_max
     ),
-    2
+    print
   )
   given <- !is.null(aspect) &&
     length(aspect) == 1L &&
     isTRUE(is.finite(aspect) && aspect > 0)
   a <- if (given) as.numeric(aspect) else fitted_aspect
+  if (!is.null(print)) {
+    a <- min(a, aspect_max)
+  }
 
   panel_in <- a * w - base_overhead
   sec_axis <- sec_axis_for(panel_in)
   panel_in <- max(panel_in - (if (sec_axis) axis_in else 0), 0.2)
   pitch <- panel_in / units
-  row_pt <- viz_fit$fit_type(
-    want_row,
-    min(72 * pitch * AMR_PREVALENCE_LABEL_FILL, width_pt),
-    AMR_ROW_MIN_PT
-  )
-  legible <- viz_fit$type_drawn(row_pt, AMR_ROW_MIN_PT)
-  row_pt <- max(row_pt, AMR_ROW_MIN_PT)
+  pitch_pt <- 72 * pitch * AMR_PREVALENCE_LABEL_FILL
+  row_pt <- viz_fit$fit_type(want_row, min(pitch_pt, width_pt), floor_pt)
+  legible <- viz_fit$type_drawn(row_pt, floor_pt)
+  row_pt <- max(row_pt, floor_pt)
 
   list(
     width_in = w,
-    aspect = round(a, 2),
+    aspect = .report_aspect(a, print),
     fitted_aspect = fitted_aspect,
+    print = print,
+    issues = if (!is.null(print)) {
+      c(
+        if (!viz_fit$type_drawn(pitch_pt, floor_pt)) {
+          sprintf("there are too many bars to name at %g pt", floor_pt)
+        },
+        # A name wider than its column takes the bars' room instead, which is
+        # the figure failing only once little of it is left.
+        if (width_pt * AMR_PREVALENCE_LABEL_ROOM < floor_pt) {
+          sprintf("the bar names leave no room for the bars at %g pt", floor_pt)
+        },
+        if (!identical(viz_fit$shorten(keys, legend_pt, key_max_in), keys)) {
+          "the legend's labels are cut short"
+        }
+      )
+    },
     fontsize_row = round(row_pt, 1),
     fontsize_axis = round(axis_pt, 1),
     fontsize_title = round(title_pt, 1),
     fontsize_legend = round(legend_pt, 1),
     legend_nrow = legend_nrow,
+    key_max_in = key_max_in,
     bar_width = round(min(AMR_PREVALENCE_BAR_FILL, AMR_PREVALENCE_BAR_MAX_IN / pitch), 3),
     sec_axis = sec_axis,
     row_pitch_in = round(pitch, 4),
@@ -1619,13 +1701,16 @@ amr_prevalence_layout <- function(
 #' @param floors List or NULL. Internal: the widths the body and the legend
 #'   keep above 100% text size (`body`, `legend`, inches). NULL solves them at
 #'   100% first.
+#' @param print List from `viz_fit$print_target()`, or NULL. Its page bounds
+#'   the height, its text size is the floor of every role, and its line width
+#'   the least of every stroke (rule P1). `width_in` is the page's already.
 #' @return A list of fitted sizes and rotations, plus one legibility verdict
 #'   per text role (`legible` for the isolate names, `cols_legible`,
 #'   `titles_legible`, `elements_legible`, `anno_names_legible`), the isolate
 #'   names decision (`show_row_names`) and the smallest drawn type (`min_pt`).
 #'   A size is never returned below the floor for its role; the verdict is
 #'   what says the floor did not fit, so the builder leaves the label off
-#'   whatever its switch says.
+#'   whatever its switch says. `issues` lists what a print target could not hold.
 #' @export
 amr_auto_layout <- function(
   n_rows,
@@ -1652,9 +1737,15 @@ amr_auto_layout <- function(
   text_scale = 1,
   legend_guides = NULL,
   row_label_text = NULL,
-  floors = NULL
+  floors = NULL,
+  print = NULL
 ) {
   call_args <- as.list(environment())
+  floor_pt <- viz_fit$text_floor(print)
+  # Inches a gene column and an isolate row want for a name worth reading.
+  label_in <- floor_pt / 72 / AMR_LABEL_FILL
+  col_in <- max(AMR_COL_IN, label_in)
+  row_labelled_in <- max(AMR_ROW_IN_LABELLED, label_in)
   n_rows <- max(as.integer(n_rows %||% 1L), 1L)
   n_cols <- max(as.integer(n_cols %||% 1L), 1L)
   w <- if (is.null(width_in) || !is.finite(width_in) || width_in <= 0) {
@@ -1663,8 +1754,11 @@ amr_auto_layout <- function(
     as.numeric(width_in)
   }
   k <- viz_fit$text_scale(text_scale)
-  font_max <- AMR_FONT_MAX * k
-  strip_in <- .strip_in(k)
+  font_max <- max(AMR_FONT_MAX * k, floor_pt)
+  strip_in <- .strip_in(k, floor_pt)
+  aspect_max <- .page_aspect_max(AMR_ASPECT_MAX, w, print)
+  # What the canvas grew by for the strips, which a printed page does not.
+  grown_in <- if (is.null(print)) .strip_extra_in(n_strips, k) else 0
   # Above 100% the body, the isolate names and the legend all want more of the
   # same width, and whichever took it would set another smaller for asking for
   # bigger text (rule T3). So the body and the legend keep at least what they
@@ -1676,13 +1770,14 @@ amr_auto_layout <- function(
   if (is.null(floors)) {
     floors <- list(body = 0, legend = 0)
     if (k > 1) {
-      call_args$text_scale <- 1
-      call_args$floors <- floors
-      call_args$width_in <- min(
-        w - .strip_extra_in(n_strips, k),
-        amr_canvas_width_in(n_cols, show_col_names, n_strips)
+      args_100 <- call_args
+      args_100$text_scale <- 1
+      args_100$floors <- floors
+      args_100$width_in <- min(
+        w - grown_in,
+        amr_canvas_width_in(n_cols, show_col_names, n_strips, print = print)
       )
-      at_100 <- do.call(amr_auto_layout, call_args)
+      at_100 <- do.call(amr_auto_layout, args_100)
       floors <- list(body = at_100$body_width_in, legend = at_100$legend_width_in)
     }
   }
@@ -1733,12 +1828,12 @@ amr_auto_layout <- function(
     # than any cell it could sit over), so their size is the cell width and the
     # room they need is vertical.
     col_room <- 72 * cell_w * AMR_LABEL_FILL
-    cols_legible <- min(col_room, font_max) >= AMR_COL_MIN_PT
-    fontsize_col <- .clamp(col_room, AMR_FONT_MIN, font_max)
+    cols_legible <- viz_fit$type_drawn(min(col_room, font_max), floor_pt)
+    fontsize_col <- .clamp(col_room, floor_pt, font_max)
     fontsize_title <- .clamp(
       fontsize_col + 3 * k,
-      max(8 * k, AMR_TITLE_MIN_PT),
-      16 * k
+      max(8 * k, floor_pt),
+      max(16 * k, floor_pt)
     )
 
     rot <- .title_rotation(block_titles, block_cols, cell_w, fontsize_title)
@@ -1760,8 +1855,8 @@ amr_auto_layout <- function(
     # (see .class_strip_drawn), so the floor below is a floor on what is *drawn*
     # rather than a size anything is squeezed down to — a title set at four
     # points was a smudge that still cost the page a full row.
-    titles_legible <- fontsize_title >= AMR_TITLE_MIN_PT
-    fontsize_title <- max(fontsize_title, AMR_TITLE_MIN_PT)
+    titles_legible <- viz_fit$type_drawn(fontsize_title, floor_pt)
+    fontsize_title <- max(fontsize_title, floor_pt)
 
     # The element-type row. One label under a whole panel, not one per drug-class
     # block — it only ever shared fontsize_title by accident, and that size is
@@ -1775,11 +1870,11 @@ amr_auto_layout <- function(
     elem_cap <- max(
       .clamp(
         w * AMR_ELEMENT_PT_PER_IN,
-        AMR_ELEMENT_MIN_PT,
+        floor_pt,
         AMR_ELEMENT_MAX_PT
       ) *
         k,
-      AMR_ELEMENT_MIN_PT
+      floor_pt
     )
     elem_flat <- .element_fontsize(
       element_titles,
@@ -1788,7 +1883,7 @@ amr_auto_layout <- function(
       elem_cap,
       left_in = left_in
     )
-    elem_rot <- if (elem_flat >= AMR_ELEMENT_MIN_PT) 0 else 90
+    elem_rot <- if (elem_flat >= floor_pt) 0 else 90
     fontsize_element <- if (identical(elem_rot, 0)) {
       elem_flat
     } else {
@@ -1797,8 +1892,8 @@ amr_auto_layout <- function(
       # flat now runs down the page instead, where elem_in reserves for it.
       min(72 * .panel_width(element_cols, body_w) * AMR_TITLE_FILL, elem_cap)
     }
-    elements_legible <- fontsize_element >= AMR_ELEMENT_MIN_PT
-    fontsize_element <- max(fontsize_element, AMR_ELEMENT_MIN_PT)
+    elements_legible <- viz_fit$type_drawn(fontsize_element, floor_pt)
+    fontsize_element <- max(fontsize_element, floor_pt)
 
     # Everything stacked above and below the body: the rotated column labels, the
     # column dendrogram, the block titles, the element-type row and the plot's
@@ -1891,10 +1986,10 @@ amr_auto_layout <- function(
       72 * (w - body_w) * 0.45 / (AMR_CHAR_EM * max(row_label_chars, 1))
     }
     solve_rows <- function(labelled) {
-      row_in <- if (labelled) AMR_ROW_IN_LABELLED else AMR_ROW_IN_PLAIN
+      row_in <- if (labelled) row_labelled_in else AMR_ROW_IN_PLAIN
       row_h <- .clamp(min(square_w, AMR_SQUARE_BODY_IN / n_rows), row_in, AMR_ROW_IN_MAX)
       a <- if (given_aspect) {
-        as.numeric(aspect)
+        if (is.null(print)) as.numeric(aspect) else min(as.numeric(aspect), aspect_max)
       } else {
         raw <- (n_rows * row_h + overhead) / w
         floor_aspect <- (n_rows * row_in + overhead) / w
@@ -1904,7 +1999,7 @@ amr_auto_layout <- function(
             floor_aspect
           ),
           AMR_ASPECT_MIN,
-          AMR_ASPECT_MAX
+          aspect_max
         )
       }
       pitch <- max(a * w - overhead, 0.2) / n_rows
@@ -1920,7 +2015,7 @@ amr_auto_layout <- function(
     # so many rows that a per-isolate label carries nothing - otherwise the
     # switch as it stands, so turning the names on by hand buys their height.
     row_names <- if (length(show_row_names) == 1L && is.na(show_row_names)) {
-      solve_rows(TRUE)$room >= AMR_ROW_MIN_PT && !crowded_tips(n_rows)
+      viz_fit$type_drawn(solve_rows(TRUE)$room, floor_pt) && !crowded_tips(n_rows)
     } else {
       isTRUE(show_row_names)
     }
@@ -1928,8 +2023,8 @@ amr_auto_layout <- function(
     aspect <- rows$aspect
     pitch <- rows$pitch
     row_pt <- rows$room
-    rows_legible <- row_pt >= AMR_ROW_MIN_PT
-    fontsize_row <- .clamp(row_pt, AMR_FONT_MIN, font_max)
+    rows_legible <- viz_fit$type_drawn(row_pt, floor_pt)
+    fontsize_row <- .clamp(row_pt, floor_pt, font_max)
 
     # A mapped variable's name, turned on its side over a strip `strip_in`
     # wide: that width is its line height, and a strip too narrow to carry the
@@ -1937,8 +2032,8 @@ amr_auto_layout <- function(
     # with the same variable name, is what a reader has left to read it from.
     fontsize_anno <- 72 * strip_in * AMR_LABEL_FILL
     anno_names_legible <- n_strips > 0L &&
-      min(fontsize_anno, font_max) >= AMR_ANNO_NAME_MIN_PT
-    fontsize_anno <- .clamp(fontsize_anno, AMR_ANNO_NAME_MIN_PT, font_max)
+      viz_fit$type_drawn(min(fontsize_anno, font_max), floor_pt)
+    fontsize_anno <- .clamp(fontsize_anno, floor_pt, font_max)
 
     # The legend column belongs to the page rather than to the matrix, so its
     # type does not answer to cell_w the way everything above does. What it does
@@ -1964,7 +2059,10 @@ amr_auto_layout <- function(
     legend_h <- max(aspect * w - overhead + col_label_in + elem_in, 1)
     guides <- Filter(
       function(g) !identical(g$kind, "class") || strip_drawn,
-      legend_guides %||% .estimated_guides(block_titles, element_titles, n_strips)
+      .page_guides(
+        legend_guides %||% .estimated_guides(block_titles, element_titles, n_strips),
+        print
+      )
     )
     demand <- setNames(
       vapply(guides, function(g) max(as.integer(g$n %||% 1L), 1L), integer(1)),
@@ -1993,13 +2091,18 @@ amr_auto_layout <- function(
     # for the gene names (amr_canvas_width_in()) that width is theirs, up to
     # their size x k, before the legend's: the legend keeps its own 100% width
     # and grows into what is left.
+    #
+    # A printed page cannot widen for them, so there the names are reserved for
+    # as long as they are wanted: reserved only once they fit, a legend that had
+    # taken their width kept it, and they never got to fit.
     avail_in <- w - left_in - names_in - pads_in - gaps_in
+    names_due <- if (is.null(print)) col_names_drawn else !isFALSE(show_col_names)
     need_in <- max(
-      n_cols * if (col_names_drawn) AMR_COL_IN else AMR_GRID_MIN_IN,
+      n_cols * if (names_due) col_in else AMR_GRID_MIN_IN,
       floors$body,
-      if (k > 1 && col_names_drawn) {
+      if (k > 1 && names_due) {
         min(
-          n_cols * AMR_COL_IN * k,
+          n_cols * max(AMR_COL_IN * k, col_in),
           avail_in - floors$legend * (1 + AMR_LEGEND_METRIC_SLACK)
         )
       } else {
@@ -2054,8 +2157,8 @@ amr_auto_layout <- function(
       single
     }
     legend_fit <- viz_legend$legend_fit(
-      AMR_LEGEND_PT * k,
-      AMR_LEGEND_MIN_PT,
+      max(AMR_LEGEND_PT * k, floor_pt),
+      floor_pt,
       legend_plan_at,
       fits = function(pt, plan) {
         isTRUE(plan$wrap == 1L || plan$fits_wrap) &&
@@ -2065,9 +2168,16 @@ amr_auto_layout <- function(
     fontsize_legend <- legend_fit$size
     legend_plan <- legend_fit$plan
     legend_w <- .wrapped_width_in(guides, legend_plan, fontsize_legend)
+    body_left_in <- w - left_in - names_in - pads_in - gaps_in -
+      legend_w * (1 + AMR_LEGEND_METRIC_SLACK)
+    # Inches of the smaller side of a cell, which every line on the matrix has
+    # to fit between.
+    starved <- body_left_in < w * AMR_BODY_MIN_FRAC
+    cell_in <- min(cell_w, pitch)
+    border_in <- 3 * (print$line_pt %||% 0) / 72
 
     list(
-      aspect = round(aspect, 2),
+      aspect = .report_aspect(aspect, print),
       fontsize_row = round(fontsize_row, 1),
       fontsize_col = round(fontsize_col, 1),
       fontsize_title = round(fontsize_title, 1),
@@ -2087,11 +2197,7 @@ amr_auto_layout <- function(
       # The body these sizes leave once everything beside it is drawn, which
       # the caller solves again against until it is the body they were solved
       # for (the legend's own slack included, as amr_as_ggplot() pads for it).
-      body_width_in = max(
-        w - left_in - names_in - pads_in - gaps_in -
-          legend_w * (1 + AMR_LEGEND_METRIC_SLACK),
-        w * AMR_BODY_MIN_FRAC
-      ),
+      body_width_in = max(body_left_in, w * AMR_BODY_MIN_FRAC),
       # Width of one mapped-variable strip, which .row_annotation() draws at.
       strip_in = round(strip_in, 4),
       # The room the labels were budgeted above, handed to ComplexHeatmap as the
@@ -2113,7 +2219,14 @@ amr_auto_layout <- function(
       # title+dendrogram region it draws by hand (see .class_dend_reserve()) to
       # exactly what this fit already budgeted for it.
       title_in = round(title_in, 3),
-      grid_width = if (min(cell_w, pitch) < AMR_GRID_MIN_IN) 0 else 0.5,
+      # The strokes, in lwd. Borders also come off where the thinnest the print
+      # target allows would take over a third of a cell.
+      grid_width = if (cell_in < max(AMR_GRID_MIN_IN, border_in)) {
+        0
+      } else {
+        viz_fit$stroke(0.5, print, viz_fit$PT_PER_LWD)
+      },
+      dend_width = viz_fit$stroke(1, print, viz_fit$PT_PER_LWD),
       title_rot = rot,
       element_rot = elem_rot,
       # Whether the row labels came out at a size worth drawing. The view uses
@@ -2148,14 +2261,50 @@ amr_auto_layout <- function(
         if (element_row_drawn) fontsize_element,
         if (anno_names_legible) fontsize_anno,
         fontsize_legend
-      )
+      ),
+      print = print,
+      # Whether the matrix, or the gene names wanted under it, go short of width.
+      starved = starved,
+      cramped = starved || (!isFALSE(show_col_names) && !cols_legible),
+      # Whether every guide lists every key it is allowed, in the height it has.
+      legend_whole = all(legend_plan$keys >= legend_plan$cap) &&
+        legend_plan$rows <= legend_plan$room &&
+        isTRUE(legend_plan$wrap == 1L || legend_plan$fits_wrap),
+      issues = if (!is.null(print)) {
+        size <- sprintf("at %g pt", floor_pt)
+        c(
+          if (row_names && !rows_legible) {
+            paste("there is no room for the isolate names", size)
+          },
+          if (!isFALSE(show_col_names) && !cols_legible) {
+            paste("the gene columns are too narrow for their names", size)
+          },
+          if (!isFALSE(show_element_names) && !elements_legible) {
+            paste("a panel is too narrow for its element-type label", size)
+          },
+          if (any(vapply(
+            guides,
+            function(g) any(grepl("\u2026$", unlist(.guide_shown(g, NULL, floor_pt)))),
+            logical(1)
+          ))) {
+            paste("the legend's labels are cut short", size)
+          },
+          if (starved) {
+            paste("the labels and the legend leave no room for the matrix", size)
+          },
+          # Two lines of the minimum width, with as much paper between them.
+          if (72 * cell_in < 2 * print$line_pt) {
+            sprintf("the cells are too small for lines of %g pt", print$line_pt)
+          }
+        )
+      }
     )
   }
   # Started from the share the canvas was sized by (amr_canvas_width_in()),
   # measured against the strips at 100% text size: the canvas grew by their
   # gain at a bigger text size, so it is taken off before the share.
   body_w <- max(
-    (w - .strip_extra_in(n_strips, k)) * AMR_BODY_FRAC - n_strips * AMR_STRIP_IN,
+    (w - grown_in) * AMR_BODY_FRAC - n_strips * AMR_STRIP_IN,
     w * 0.25
   )
   fit <- solve(body_w)
@@ -2166,6 +2315,49 @@ amr_auto_layout <- function(
     body_w <- fit$body_width_in
     fit <- solve(body_w)
   }
+  if (is.null(print)) {
+    return(fit)
+  }
+  # Isolate names nobody asked for make way for the matrix and its gene names.
+  if (fit$cramped && fit$show_row_names && is.na(show_row_names)) {
+    bare <- do.call(
+      amr_auto_layout,
+      utils::modifyList(call_args, list(show_row_names = FALSE), keep.null = TRUE)
+    )
+    if (fit$starved || !bare$cramped) {
+      return(bare)
+    }
+  }
+  # On a printed page the height gives before a key is dropped, and before a
+  # legend folded into columns takes the matrix's width.
+  if (is.null(aspect) && !(fit$legend_whole && !fit$cramped)) {
+    call_args$floors <- floors
+    at_height <- function(h) {
+      call_args$aspect <- h / w
+      do.call(amr_auto_layout, call_args)
+    }
+    roomy <- function(f) f$legend_whole && !f$cramped
+    cures <- roomy(at_height(aspect_max * w))
+    if (!cures && fit$legend_whole) {
+      return(fit)
+    }
+    grown <- viz_legend$legend_page_height(
+      fit$aspect * w,
+      aspect_max * w,
+      function(h) {
+        f <- at_height(h)
+        if (cures) roomy(f) else f$legend_whole
+      }
+    )
+    return(at_height(grown))
+  }
+  if (fit$legend_whole) {
+    return(fit)
+  }
+  fit$issues <- c(
+    fit$issues,
+    sprintf("the legend cannot list every key at %g pt", floor_pt)
+  )
   fit
 }
 
@@ -2338,10 +2530,12 @@ amr_auto_layout <- function(
   cols,
   title,
   legend_gp,
-  ncol = viz_legend$legend_ncol(length(cols), legend_gp$max_rows)
+  ncol = viz_legend$legend_ncol(length(cols), legend_gp$max_rows),
+  labels = names(cols)
 ) {
   ComplexHeatmap$Legend(
     at = names(cols),
+    labels = labels,
     legend_gp = gpar(fill = unname(cols)),
     title = title,
     labels_gp = legend_gp$labels,
@@ -2349,7 +2543,7 @@ amr_auto_layout <- function(
     grid_height = legend_gp$grid,
     grid_width = legend_gp$grid,
     row_gap = legend_gp$row_gap,
-    column_gap = unit(.key_gap_in(names(cols), legend_gp$size), "in"),
+    column_gap = unit(.key_gap_in(labels, legend_gp$size), "in"),
     ncol = ncol
   )
 }
@@ -2572,7 +2766,8 @@ amr_auto_layout <- function(
   dend_cm,
   text_color,
   size,
-  rot
+  rot,
+  dend_width = 1
 ) {
   ComplexHeatmap$decorate_annotation(
     annotation,
@@ -2623,7 +2818,7 @@ amr_auto_layout <- function(
         grid.lines(
           x = unit(c(0.5, 0.5), "npc"),
           y = unit(c(0, dend_cm), "cm"),
-          gp = gpar(col = text_color)
+          gp = gpar(col = text_color, lwd = dend_width)
         )
       } else if (n > 1L && max(heights, 0) > 0 && dend_cm > 0) {
         dend_in <- dend_cm / 2.54
@@ -2643,7 +2838,7 @@ amr_auto_layout <- function(
         ComplexHeatmap$grid.dendrogram(
           dend,
           facing = "bottom",
-          gp = gpar(col = text_color)
+          gp = gpar(col = text_color, lwd = dend_width)
         )
         popViewport()
       }
@@ -2914,7 +3109,12 @@ amr_confidence_palette <- function(absent, partial, strong, present) {
     # this panel to "Pick each" in the Colors tab (see .panel_confidence_palette).
     col = .panel_confidence_palette(opts, elem_label),
     rect_gp = gpar(
-      col = opts$grid_color %||% "#FFFFFF",
+      # A width of 0 is still a hairline in a PDF.
+      col = if (!is.null(opts$print) && isTRUE(opts$grid_width == 0)) {
+        NA
+      } else {
+        opts$grid_color %||% "#FFFFFF"
+      },
       lwd = opts$grid_width %||% 0.5
     ),
     # The element-type row's own size, not the class titles' - those are solved
@@ -2978,8 +3178,14 @@ amr_confidence_palette <- function(absent, partial, strong, present) {
     cluster_column_slices = FALSE,
     row_dend_width = unit(max(dend_cm, 0.1), "cm"),
     column_dend_height = unit(max(dend_cm, 0.1), "cm"),
-    row_dend_gp = gpar(col = opts$dend_color %||% "#000000"),
-    column_dend_gp = gpar(col = opts$dend_color %||% "#000000"),
+    row_dend_gp = gpar(
+      col = opts$dend_color %||% "#000000",
+      lwd = opts$dend_width %||% 1
+    ),
+    column_dend_gp = gpar(
+      col = opts$dend_color %||% "#000000",
+      lwd = opts$dend_width %||% 1
+    ),
     # Which of these draws is decided by .class_strip_drawn, never by a switch
     # of the reader's: grouped by class with room to name them, the columns are
     # already split into blocks, so a title (plus its own dendrogram, taken
@@ -3047,6 +3253,7 @@ amr_confidence_palette <- function(absent, partial, strong, present) {
       counts = vapply(cats, function(g) sum(meta$group == g), integer(1)),
       title_in = opts$title_in %||% 1,
       dend_cm = dend_cm,
+      dend_width = opts$dend_width %||% 1,
       text_color = text_color,
       size = opts$fontsize_title %||% 12,
       rot = opts$title_rot %||% 0
@@ -3205,7 +3412,7 @@ amr_legend_guides <- function(mat, opts = list()) {
   if (!is.null(g$col_fun)) {
     return(ComplexHeatmap$Legend(
       col_fun = g$col_fun,
-      title = g$title,
+      title = viz_fit$shorten(g$title, legend_gp$size + 2, g$max_in),
       labels_gp = legend_gp$labels,
       title_gp = legend_gp$title
     ))
@@ -3223,8 +3430,13 @@ amr_legend_guides <- function(mat, opts = list()) {
   fills <- viz_legend$legend_values(g$cols, cut$breaks)[cut$breaks]
   .discrete_legend(
     fills,
-    viz_legend$legend_title(g$title, cut$hidden, cut$total),
+    viz_legend$legend_title(
+      viz_fit$shorten(g$title, legend_gp$size + 2, g$max_in),
+      cut$hidden,
+      cut$total
+    ),
     legend_gp,
+    labels = viz_fit$shorten(names(fills), legend_gp$size, g$max_in),
     ncol = .planned(
       opts$legend_ncol,
       g$id,
@@ -3296,7 +3508,7 @@ build_amr_heatmap <- function(mat, opts = list()) {
   # as text over each block.
   guides <- Filter(
     function(g) !identical(g$kind, "class") || .class_strip_drawn(opts),
-    amr_legend_guides(mat, opts)
+    .page_guides(amr_legend_guides(mat, opts), opts$print)
   )
   extra_legends <- .pack_legends(
     lapply(guides, .guide_legend, opts = opts, legend_gp = legend_gp),
@@ -3477,7 +3689,8 @@ amr_as_ggplot <- function(
             d$dend_cm,
             d$text_color,
             d$size,
-            d$rot
+            d$rot,
+            d$dend_width
           )
         }
       }
@@ -3518,13 +3731,21 @@ build_amr_prevalence <- function(df, opts = list()) {
   cols <- amr_palette(cats, amr_bar_scale_fit(o$bar_scale, length(cats)))
 
   df$item <- factor(df$item, levels = rev(df$item))
+  counts <- .count_axis(df, o)
 
   ggplot(df, aes(x = .data$item, y = .data$n, fill = .data$group)) +
     geom_col(width = o$bar_width) +
     coord_flip() +
-    scale_fill_manual(values = cols, name = NULL, drop = FALSE) +
+    scale_fill_manual(
+      values = cols,
+      breaks = cats,
+      labels = viz_fit$shorten(cats, o$fontsize_legend, o$key_max_in),
+      name = NULL,
+      drop = FALSE
+    ) +
     scale_x_discrete(expand = expansion(add = AMR_PREVALENCE_END_ROWS)) +
     scale_y_continuous(
+      breaks = counts$breaks,
       expand = expansion(mult = c(0, 0.05)),
       sec.axis = if (isTRUE(o$sec_axis)) dup_axis(name = NULL) else waiver()
     ) +
@@ -3537,7 +3758,11 @@ build_amr_prevalence <- function(df, opts = list()) {
         sprintf("Isolates (of %d)", n_iso)
       }
     ) +
-    theme_minimal(base_size = o$fontsize_title) +
+    theme_minimal(
+      base_size = o$fontsize_title,
+      # ggplot2's own default, held to the print target's thinnest line.
+      base_line_size = viz_fit$stroke(o$fontsize_title / 22, o$print)
+    ) +
     theme(
       text = element_text(colour = text_color),
       axis.text.y = element_text(colour = text_color, size = o$fontsize_row),
@@ -3546,16 +3771,48 @@ build_amr_prevalence <- function(df, opts = list()) {
       axis.title = element_text(colour = text_color, size = o$fontsize_title),
       legend.position = if (o$legend_nrow > 0L) "top" else "none",
       legend.justification = "left",
+      legend.location = if (is.null(o$key_max_in)) "panel" else "plot",
       legend.text = element_text(colour = text_color, size = o$fontsize_legend),
       legend.key.size = unit(o$fontsize_legend * 1.3, "pt"),
       legend.margin = margin(0, 0, 0, 0),
       legend.box.spacing = unit(o$fontsize_legend * 0.8, "pt"),
       panel.grid.major.y = element_blank(),
       panel.grid.minor = element_blank(),
-      plot.margin = margin(margin_pt, margin_pt, margin_pt, margin_pt, "pt"),
+      plot.margin = margin(margin_pt, margin_pt + counts$right_pt, margin_pt, margin_pt, "pt"),
       plot.background = element_rect(fill = background, colour = NA),
       panel.background = element_rect(fill = background, colour = NA)
     )
+}
+
+# The prevalence chart's count axis on a page: whole numbers, as many as stand
+# clear of each other, and the room the last one takes past the panel. Off a
+# target it is ggplot2's own.
+.count_axis <- function(df, o) {
+  top <- max(df$n, 0) * 1.05
+  if (is.null(o$print) || top <= 0) {
+    return(list(breaks = waiver(), right_pt = 0))
+  }
+  wide <- function(x) viz_fit$text_width_in(format(x, trim = TRUE), o$fontsize_axis)
+  panel_in <- max(
+    o$width_in -
+      2 * AMR_PREVALENCE_MARGIN_PT / 72 -
+      viz_fit$text_width_in(levels(df$item), o$fontsize_row) -
+      AMR_PREVALENCE_AXIS_GAP_PT / 72,
+    0.2
+  )
+  for (n in 5:1) {
+    breaks <- unique(round(pretty(c(0, top), n)))
+    breaks <- breaks[breaks <= top]
+    # Every number is allowed the widest one's room, and a space.
+    if (min(diff(breaks), top) / top * panel_in >= wide(breaks) + wide(0)) {
+      break
+    }
+  }
+  last <- max(breaks)
+  list(
+    breaks = breaks,
+    right_pt = 72 * max(wide(last) / 2 - (top - last) / top * panel_in, 0)
+  )
 }
 
 # --- Export Utilities --------------------------------------------------------

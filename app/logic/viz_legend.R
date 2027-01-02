@@ -426,3 +426,22 @@ legend_fit <- function(want, floor, plan_at, fits = function(size, plan) TRUE) {
   }
   list(size = size, plan = plan_at(size), complete = isTRUE(complete(size)))
 }
+
+#' The height a page grows to so its legend can list every key.
+#'
+#' The one order every engine gives way in on a print target (rule P1): the
+#' page grows before a key is trimmed. The shortest height between `height` and
+#' `max_height` at which the legend is whole at the smallest type allowed, or
+#' `max_height` where it is whole at none: what is still missing there is
+#' trimmed by `legend_fit()` and reported.
+#'
+#' @param height Numeric. Height the drawing asks for.
+#' @param max_height Numeric. Tallest the page may stand.
+#' @param whole Function of one height, TRUE where every key is listed.
+#' @return Numeric height.
+#' @export
+legend_page_height <- function(height, max_height, whole) {
+  # The smallest height that fits is the largest negative one. Seven halvings
+  # of a page settle it within 2 mm, and each one lays the whole figure out.
+  -largest_fitting(-height, function(h) whole(-h), floor = -max_height, steps = 7L)
+}

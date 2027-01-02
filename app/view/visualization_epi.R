@@ -80,7 +80,13 @@ box::use(
     viz_export[canvas_export, canvas_image, render_canvas_png, render_canvas_png_panel],
   app /
     logic /
-    viz_fit[ASPECT_MAX, TEXT_SIZE_DEFAULT, legibility_note, text_scale_percent],
+    viz_fit[
+      ASPECT_MAX,
+      TEXT_SIZE_DEFAULT,
+      legibility_note,
+      print_status,
+      text_scale_percent,
+    ],
   app /
     logic /
     viz_helpers[
@@ -92,8 +98,13 @@ box::use(
       field_select,
       fit_hint,
       granularity_select,
+      mirror_print_target,
       on_confirmed_reset,
       plot_loading_overlay,
+      print_status_line,
+      print_target_defaults,
+      print_target_ids,
+      print_target_panel,
       reset_button_row,
       scale_select,
       suitable_scale_categories,
@@ -201,10 +212,12 @@ EPI_CONTROLS <- control_families(
     "epi_show_moving_avg",
     "epi_label_ends",
     "epi_show_x_label",
-    "epi_zoom_axis"
+    "epi_zoom_axis",
+    print_target_ids("epi_")[["on"]]
   ),
   pickers = c("epi_plot_mode", "epi_moving_avg_align", "epi_anno_type"),
   sliders = c("epi_aspect_ratio", "epi_text_size", "epi_moving_avg_window"),
+  numerics = unname(print_target_ids("epi_")[-1]),
   texts = "epi_anno_label",
   dates = c("epi_anno_start", "epi_anno_end"),
   colors = c(
@@ -223,7 +236,7 @@ EPI_CONTROLS <- control_families(
 # and a reset that left a stale label and last year's date behind is a reset
 # that did not happen.
 epi_control_defaults <- function() {
-  list(
+  c(print_target_defaults("epi_"), list(
     epi_plot_mode = PLOT_MODE_DEFAULT,
     epi_show_cumulative = FALSE,
     epi_show_moving_avg = FALSE,
@@ -245,7 +258,7 @@ epi_control_defaults <- function() {
     epi_cumulative_color = CUMULATIVE_COLOR_DEFAULT,
     epi_moving_avg_color = MOVING_AVG_COLOR_DEFAULT,
     epi_anno_color = ANNO_COLOR_DEFAULT
-  )
+  ))
 }
 
 # --- Epi control tabs --------------------------------------------------------
@@ -369,7 +382,8 @@ epi_controls <- function(ns) {
             # Every piece of type on the curve: axis numbers and titles, the
             # legend, the annotation and end-of-line labels.
             text_size_slider(ns, "epi_text_size")
-          )
+          ),
+          print_target_panel(ns, "epi_")
         )
       ),
       # Time — the same date-range slider, Interval buttons and Play/step
@@ -581,9 +595,9 @@ epi_controls <- function(ns) {
     reset_button_row(
       ns,
       paste(
-        "Re-fit the interval, the aspect ratio and the text sizes to the data",
-        "on screen, and rewind the window to all of it. Colours, mappings and",
-        "annotations are kept."
+        "Re-fit the interval and the aspect ratio to the data on screen, and",
+        "rewind the window to all of it. The text size, the print target,",
+        "colours, mappings and annotations are kept."
       )
     )
   )
@@ -775,16 +789,15 @@ server <- function(
       }
     })
 
+    # The printed page the curve is laid out on, if any. Going on it, off it or
+    # to another page fits the aspect again.
+    print_mirror <- mirror_print_target(input, "epi_")
+    print_mirror$on_change(function(target) refit_aspect())
+
     # Writes an aspect to the slider and to the mirror the plot reads.
     set_aspect <- function(value) {
       shiny$updateSliderInput(session, "epi_aspect_ratio", value = value)
       aspect_mirror(value)
-    }
-
-    # Writes a text size to the slider and to the mirror the plot reads.
-    set_text_size <- function(value) {
-      shiny$updateSliderInput(session, "epi_text_size", value = value)
-      text_size_mirror(value)
     }
 
     # Puts the fitted aspect back: the curve takes it at once (see plot_source),
@@ -1309,6 +1322,7 @@ server <- function(
       shiny$updateDateInput(session, "epi_anno_start", value = d$start)
       shiny$updateDateInput(session, "epi_anno_end", value = d$end)
       text_size_mirror(TEXT_SIZE_DEFAULT)
+      print_mirror$set(epi_control_defaults())
       # Back to the axis the data opens on.
       restore_date_field(first_dated_field(
         shiny$isolate(viz_metadata()),
@@ -1360,14 +1374,12 @@ server <- function(
       }
       restore_window <<- NULL
       refit_interval()
-      # Text size is a bias on the fit, so re-solving the fit drops it: a
-      # hand-set 160% left on a freshly fitted layout is not the engine's
-      # answer for this data.
-      set_text_size(TEXT_SIZE_DEFAULT)
+      # The text size and the print target are what the fit is made for, and
+      # stay as the reader set them.
       refit_aspect()
       shiny$showNotification(
         sprintf(
-          "Interval, aspect ratio and text sizes fitted to this data (%s).",
+          "Interval and aspect ratio fitted to this data (%s).",
           names(epi_plot$EPI_INTERVALS)[
             match(fitted_interval(), epi_plot$EPI_INTERVALS)
           ]
@@ -2145,6 +2157,7 @@ server <- function(
         moving_avg_color = input$epi_moving_avg_color %||%
           MOVING_AVG_COLOR_DEFAULT,
         annos = annotations(),
+        print = print_mirror$target(),
         reveal_from = win_start_date(),
         reveal_to = win_end_date()
       )
@@ -2249,6 +2262,13 @@ server <- function(
       )
     })
 
+    # Whether the curve holds its print target, and what it left off for it.
+    print_state <- shiny$reactive({
+      lay <- epi_layout()
+      print_status(lay$print, lay$issues)
+    })
+    output$epi_print_ui <- shiny$renderUI(print_status_line(print_state()))
+
     # The plot output element is kept mounted so each Generate re-renders the
     # *same* output. The "press Generate" prompt is an overlay toggled
     # separately.
@@ -2326,6 +2346,10 @@ server <- function(
       canvas = epi_layout,
       plot = epi_ggplot,
       note = function() {
+        target <- print_state()
+        if (!is.null(target)) {
+          return(if (!target$ok) target$text)
+        }
         legibility_note(
           epi_layout()$min_pt,
           "Raise the text size or the aspect ratio."
@@ -2430,6 +2454,7 @@ server <- function(
       if (!is.null(vals$epi_text_size)) {
         text_size_mirror(vals$epi_text_size)
       }
+      print_mirror$set(vals)
 
       # Interval is renderUI-owned too (interval_ui fits it to the data), so it
       # takes the same treatment as the two below rather than an update.

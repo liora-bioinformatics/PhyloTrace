@@ -5,7 +5,7 @@
 
 box::use(
   shiny,
-  bslib[tooltip, update_switch],
+  bslib[accordion_panel, input_switch, tooltip, update_switch],
   RColorBrewer[brewer.pal, brewer.pal.info],
   grDevices[colorRampPalette],
   stats[setNames],
@@ -38,7 +38,15 @@ box::use(
   app / logic / field_profile[profile_description],
   app /
     logic /
-    viz_fit[TEXT_SIZE_DEFAULT, TEXT_SIZE_MAX, TEXT_SIZE_MIN, TEXT_SIZE_STEP],
+    viz_fit[
+      PRINT_DEFAULTS,
+      PRINT_RANGE,
+      print_target,
+      TEXT_SIZE_DEFAULT,
+      TEXT_SIZE_MAX,
+      TEXT_SIZE_MIN,
+      TEXT_SIZE_STEP
+    ],
 )
 
 #' A Colour as the Colour Pickers Write It
@@ -1061,6 +1069,160 @@ text_size_slider <- function(ns, id) {
     step = TEXT_SIZE_STEP,
     post = "%",
     ticks = FALSE
+  )
+}
+
+# --- The print target ---------------------------------------------------------
+
+# The four controls behind a print target, by the setting each carries. Ids are
+# the engine's own prefix in front of these.
+PRINT_FIELDS <- c(
+  on = "print",
+  width_mm = "print_width",
+  line_pt = "print_line",
+  text_pt = "print_text"
+)
+
+#' Control Ids of One Engine's Print Target
+#'
+#' The switch first, then the three numbers, so a catalogue files the first
+#' under `switches` and the rest under `numerics`.
+#'
+#' @param prefix Character. The engine's input prefix, such as `"nj_"`.
+#' @return Character vector of four ids, named by setting.
+#' @export
+print_target_ids <- function(prefix) {
+  setNames(paste0(prefix, PRINT_FIELDS), names(PRINT_FIELDS))
+}
+
+#' Coded Defaults of One Engine's Print Target
+#'
+#' @param prefix Character. The engine's input prefix.
+#' @return Named list for the engine's `*_CONTROL_DEFAULTS`.
+#' @export
+print_target_defaults <- function(prefix) {
+  setNames(c(list(on = FALSE), PRINT_DEFAULTS), print_target_ids(prefix))
+}
+
+#' The Print Target the Reader Has Set
+#'
+#' @param vals Inputs, mirrors or a named list holding the four controls.
+#' @param prefix Character. The engine's input prefix.
+#' @return List from `viz_fit$print_target()`, or NULL when switched off.
+#' @export
+read_print_target <- function(vals, prefix) {
+  ids <- print_target_ids(prefix)
+  print_target(
+    vals[[ids[["on"]]]],
+    vals[[ids[["width_mm"]]]],
+    vals[[ids[["line_pt"]]]],
+    vals[[ids[["text_pt"]]]]
+  )
+}
+
+#' Mirror One Engine's Print Target
+#'
+#' The four controls as the engine reads them, never `input` directly: a value
+#' the server sends comes back from the browser a flush later, and a figure
+#' restored with a target would be drawn for the screen first.
+#'
+#' @param input Shiny input object.
+#' @param prefix Character. The engine's input prefix.
+#' @return A list: `target`, a reactive of the target or NULL; `set(vals)`,
+#'   which takes the values a reset or a restore sends; and `on_change(fn)`,
+#'   which runs `fn(target)` when the *reader* changes the target. `set()` does
+#'   not count, since a reset and a restore settle the layout themselves.
+#' @export
+mirror_print_target <- function(input, prefix) {
+  ids <- print_target_ids(prefix)
+  held <- do.call(shiny$reactiveValues, print_target_defaults(prefix))
+  write <- function(id, value) {
+    if (!is.null(value) && !isTRUE(all.equal(shiny$isolate(held[[id]]), value))) {
+      held[[id]] <- value
+    }
+  }
+  lapply(unname(ids), function(id) {
+    shiny$observeEvent(input[[id]], write(id, input[[id]]))
+  })
+  target <- shiny$reactive(read_print_target(held, prefix))
+  settled <- NULL
+  list(
+    target = target,
+    set = function(vals) {
+      for (id in ids) {
+        write(id, vals[[id]])
+      }
+      settled <<- shiny$isolate(read_print_target(held, prefix))
+    },
+    on_change = function(fn) {
+      shiny$observeEvent(
+        target(),
+        {
+          if (!identical(settled, target())) {
+            settled <<- target()
+            fn(target())
+          }
+        },
+        ignoreNULL = FALSE,
+        ignoreInit = TRUE
+      )
+    }
+  )
+}
+
+#' The Print Target's Sidebar Section
+#'
+#' Plot options rather than an export dialog: the figure is re-fitted to the
+#' page as they change, so what is judged on screen is what is printed.
+#'
+#' @param ns Function. Module namespace function (`session$ns`).
+#' @param prefix Character. The engine's input prefix.
+#' @return An `accordion_panel()`. Its status line is the engine's
+#'   `output$<prefix>print_ui`, from `print_status_line()`.
+#' @export
+print_target_panel <- function(ns, prefix) {
+  ids <- print_target_ids(prefix)
+  number <- function(field, label, step) {
+    shiny$numericInput(
+      ns(ids[[field]]),
+      label,
+      PRINT_DEFAULTS[[field]],
+      min = PRINT_RANGE[[field]][[1]],
+      max = PRINT_RANGE[[field]][[2]],
+      step = step,
+      width = "100%",
+      # Every accepted value is a re-fit, so a number is read once it is typed.
+      updateOn = "blur"
+    )
+  }
+  accordion_panel(
+    "Print target",
+    icon = shiny$icon("print"),
+    input_switch(ns(ids[["on"]]), "Fit to a printed page", FALSE),
+    shiny$conditionalPanel(
+      sprintf("input['%s']", ids[["on"]]),
+      ns = ns,
+      number("width_mm", "Width (mm)", 5),
+      number("line_pt", "Minimum line width (pt)", 0.1),
+      number("text_pt", "Minimum text size (pt)", 0.5),
+      shiny$uiOutput(ns(paste0(prefix, "print_ui")))
+    )
+  )
+}
+
+#' The Line Under a Print Target Saying What Does Not Fit
+#'
+#' @param status List from `viz_fit$print_status()`, or NULL.
+#' @return A `<div>`, or NULL for a figure that fits.
+#' @export
+print_status_line <- function(status) {
+  if (is.null(status$text)) {
+    return(NULL)
+  }
+  shiny$div(
+    class = "text-danger small mb-2",
+    role = "status",
+    status$text
   )
 }
 

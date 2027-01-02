@@ -314,6 +314,46 @@ TIP_SIZE_FLOOR <- 1.2 # Minimum text size for legibility flag
 
 .clamp <- viz_fit$clamp
 
+# The smallest isolate, branch and caption label worth setting, in millimetres
+# before the design scale: this module's own floor on screen, the print
+# target's text size on paper (rule P1).
+.tip_floor_mm <- function(print = NULL) {
+  if (is.null(print)) TIP_SIZE_FLOOR else print$text_pt / viz_fit$PT_PER_MM
+}
+.tip_floor <- function(opts) .tip_floor_mm(opts$print) * .scale_of(opts)
+
+# The same for the labels of the header band, before the design scale: the
+# functions that fit them take the scale on its own.
+.header_floor <- function(opts) {
+  if (is.null(opts$print)) HEADER_SIZE_MIN else .tip_floor_mm(opts$print)
+}
+
+# Type that answers to no slot (the distance axis, the scale bar, the node
+# numbers), held to the print target.
+.furniture_size <- function(opts, size) {
+  size <- size * .type_of(opts)
+  if (is.null(opts$print)) size else max(size, .tip_floor(opts))
+}
+
+# A linewidth at this plot's scale, held to the print target's minimum.
+.stroke <- function(opts, width) {
+  viz_fit$stroke(width, opts$print) * .scale_of(opts)
+}
+
+# The tree's own stroke, as every dendrogram and mark on the figure draws it.
+.branch_stroke <- function(opts, n_tip) {
+  .stroke(opts, opts$branch_width %||% tree_branch_width(n_tip))
+}
+
+# The most inches the canvas may stand along the tree's depth, which is the
+# page's width unless the tree is turned.
+.depth_max_in <- function(opts) {
+  if (is.null(opts$print)) {
+    return((opts$width_in %||% 5.5) * TREE_CANVAS_MAX_FACTOR)
+  }
+  if (tree_turned(opts)) opts$print$height_in else opts$print$width_in
+}
+
 #' Largest tip label a layout can carry, in millimetres.
 #'
 #' The one solve behind both halves of the tip-label rule. `tree_auto_layout()`
@@ -427,6 +467,11 @@ tree_tiplab_room <- function(
 #'   decides how much height a row is worth buying. `NA`, the default, lets the
 #'   fit answer it from the room the labels would have.
 #'
+#' @param print List from `viz_fit$print_target()`, or NULL. The page's height
+#'   and smallest type bound the fit.
+#' @param band_in Numeric. Inches of a printed page's height already taken by
+#'   the annotations' headers (`tree_band_in()`).
+#' @param turned Logical. Whether the tips run across the page.
 #' @return List of calculated display parameters and legibility flags.
 #' @export
 tree_auto_layout <- function(
@@ -434,7 +479,10 @@ tree_auto_layout <- function(
   width_in = 5.5,
   layout = "rectangular",
   label_chars = 20,
-  labels = NA
+  labels = NA,
+  print = NULL,
+  band_in = 0,
+  turned = FALSE
 ) {
   n <- max(as.integer(n_tip %||% 1L), 1L)
   w <- if (is.null(width_in) || !is.finite(width_in) || width_in <= 0) {
@@ -445,25 +493,41 @@ tree_auto_layout <- function(
   chars <- max(as.numeric(label_chars %||% 1), 1)
 
   circular <- layout %in% .circular_layouts
-  linear_aspect <- function(row_in) {
-    .clamp(n * row_in / w, TIP_ASPECT_MIN, TIP_ASPECT_MAX)
+  floor_mm <- .tip_floor_mm(print)
+  # Inches the tips may run to: a printed page stops them, and the headers
+  # stand in the same height.
+  run_max <- if (is.null(print)) {
+    Inf
+  } else {
+    max((if (turned) print$width_in else print$height_in) - band_in, 1)
   }
+  linear_aspect <- function(row_in) {
+    # Turned on paper, the tips take the page's width whatever their number.
+    run <- if (is.null(print) || !turned) min(n * row_in, run_max) else run_max
+    .clamp(run / w, TIP_ASPECT_MIN, TIP_ASPECT_MAX)
+  }
+  # A row deep enough for the smallest type allowed, which a print target may
+  # raise past the pitch the screen fit is calibrated to.
+  row_in <- max(TIP_ROW_IN, 1.05 * floor_mm / (25.4 * TIP_ROW_FILL * TIP_USABLE))
   # A circular panel is square: the tree is a disc, so its height is its width.
-  aspect <- if (circular) 1 else linear_aspect(TIP_ROW_IN)
+  aspect <- if (circular) 1 else linear_aspect(row_in)
 
-  size <- tree_tiplab_room(n, w, layout, chars, aspect)
+  # On paper the labels may take all the axis can spare them rather than the
+  # share that looks best, since the alternative is no labels.
+  label_frac <- if (!is.null(print) && !circular) TIP_LABEL_AXIS_MAX
+  size <- tree_tiplab_room(n, w, layout, chars, aspect, label_frac)
   # Whether the labels earn the height the pitch above was buying for them.
   # Both halves of the view's own rule, so the aspect it applies and the labels
   # it draws are decided by the same test (see `refit_layout()`) — unless the
   # caller has already settled it, which is a switch the reader set by hand.
   wanted <- if (is.na(labels)) {
-    size >= TIP_SIZE_FLOOR && !crowded_tips(n)
+    size >= floor_mm && !crowded_tips(n)
   } else {
     isTRUE(labels)
   }
   if (!circular && !wanted) {
     aspect <- linear_aspect(TIP_ROW_BARE_IN)
-    size <- tree_tiplab_room(n, w, layout, chars, aspect)
+    size <- tree_tiplab_room(n, w, layout, chars, aspect, label_frac)
   }
   by_row <- tree_tiplab_room(n, w, layout, chars, aspect, row_only = TRUE)
 
@@ -492,7 +556,7 @@ tree_auto_layout <- function(
     # Thinner as the branches multiply, so they stay separate lines rather
     # than filling in.
     branch_width = tree_branch_width(n),
-    labels_legible = size >= TIP_SIZE_FLOOR
+    labels_legible = size >= floor_mm
   )
 }
 
@@ -606,6 +670,13 @@ AXIS_TARGET_TICKS <- 6L
 # stayed readable.
 AXIS_LABEL_SIZE <- 2.9
 
+# Points a ggplot2 point `stroke` of 1 draws: an lwd of 96 / 25.4 / 2.
+POINT_STROKE_PT <- 96 / 25.4 / 2 * viz_fit$PT_PER_LWD
+
+# The stroke of the distance axis, the scale bar and the root edge: ggplot2's
+# own default, named so a print target can thicken it.
+AXIS_LINE_WIDTH <- 0.5
+
 # Type size for the internal node numbers, in millimetres — ggplot2's own text
 # default, so node view looks the same as it always did at text scale 1.
 NODE_LABEL_SIZE <- 3.88
@@ -631,6 +702,24 @@ tree_axis_breaks <- function(max_x, n = AXIS_TARGET_TICKS) {
   breaks[breaks >= 0 & breaks <= max_x * 1.001]
 }
 
+# The ticks an axis has room to label. On screen the tree is always wide enough
+# for the full count; on a page (`opts$axis_span_in`, `tree_print_opts()`) the
+# count comes down until the numbers stand clear of each other.
+.axis_breaks <- function(opts, max_x) {
+  breaks <- tree_axis_breaks(max_x)
+  n <- AXIS_TARGET_TICKS
+  while (!is.null(opts$axis_span_in) && n > 1L && length(breaks) > 1L) {
+    chars <- max(nchar(tree_branch_format(breaks, tree_branch_digits(breaks[breaks > 0]))))
+    need_in <- 1.2 * chars * TIP_CHAR_EM * .furniture_size(opts, AXIS_LABEL_SIZE) / 25.4
+    if (breaks[[2L]] / max_x * opts$axis_span_in >= need_in) {
+      break
+    }
+    n <- n - 1L
+    breaks <- tree_axis_breaks(max_x, n)
+  }
+  breaks
+}
+
 #' A ticked, labelled axis under the tree, to the same scale as the branches
 #'
 #' @param opts List. Resolved tree options.
@@ -641,7 +730,7 @@ tree_axis_layer <- function(opts, max_x, y0) {
   if (!isTRUE(opts$axis_show)) {
     return(NULL)
   }
-  breaks <- tree_axis_breaks(max_x)
+  breaks <- .axis_breaks(opts, max_x)
   if (!length(breaks)) {
     return(NULL)
   }
@@ -668,7 +757,8 @@ tree_axis_layer <- function(opts, max_x, y0) {
         yend = .data[["yend"]]
       ),
       inherit.aes = FALSE,
-      color = opts$line_color
+      color = opts$line_color,
+      linewidth = viz_fit$stroke(AXIS_LINE_WIDTH, opts$print)
     )
   }
 
@@ -683,7 +773,7 @@ tree_axis_layer <- function(opts, max_x, y0) {
         label = .data[["label"]]
       ),
       inherit.aes = FALSE,
-      size = AXIS_LABEL_SIZE * .type_of(opts),
+      size = .furniture_size(opts, AXIS_LABEL_SIZE),
       angle = if (tree_turned(opts)) 90 else 0,
       hjust = if (tree_turned(opts)) 1 else 0.5,
       vjust = if (tree_turned(opts)) 0.5 else 1,
@@ -851,7 +941,7 @@ tree_branch_format <- function(x, digits) {
 .branch_label_size <- function(opts) {
   max(
     .branch_size(opts) * BRANCH_ABOVE_SHRINK,
-    TIP_SIZE_FLOOR * .scale_of(opts)
+    .tip_floor(opts)
   )
 }
 
@@ -1383,12 +1473,13 @@ tree_distance_marks <- function(opts) {
 #' @param tree An ape `phylo` object.
 #' @param width_in Numeric. Tree-and-labels budget, in inches.
 #' @param label_chars Numeric. Characters in the longest isolate label.
+#' @param print List from `viz_fit$print_target()`, or NULL.
 #' @return List of `layout` and `branch_mode`.
 #' @export
-tree_auto_choices <- function(tree, width_in = 5.5, label_chars = 20) {
+tree_auto_choices <- function(tree, width_in = 5.5, label_chars = 20, print = NULL) {
   n <- length(tree$tip.label)
   w <- if (isTRUE(is.finite(width_in) && width_in > 0)) width_in else 5.5
-  linear <- tree_auto_layout(n, w, "rectangular", label_chars)
+  linear <- tree_auto_layout(n, w, "rectangular", label_chars, print = print)
 
   len <- tree$edge.length
   drawn <- tree
@@ -1617,8 +1708,13 @@ tree_min_type_pt <- function(opts, md, panel_in = NULL) {
   mm <- numeric(0)
   if (annotation_total(opts) > 0) {
     header <- function(col_in) {
-      size <- .fitted_type(want, col_in * 25.4 * HEADER_FILL, scale)
-      if (.header_drawn(size, scale)) size else numeric(0)
+      size <- .fitted_type(
+        want,
+        col_in * 25.4 * HEADER_FILL,
+        scale,
+        .header_floor(opts)
+      )
+      if (.header_drawn(size, scale, .header_floor(opts))) size else numeric(0)
     }
     if (.n_tiles(opts) > 0) {
       mm <- c(mm, header(.tile_col_in(opts)))
@@ -1737,8 +1833,8 @@ TEXT_SCALE_DEFAULT <- viz_fit$TEXT_SCALE_DEFAULT
 # size the slot can hold, and HEADER_SIZE_MIN * scale the smallest worth
 # reading. When `room` falls under that floor the result is `room` itself —
 # below the floor, which is exactly what `.header_drawn()` tests for.
-.fitted_type <- function(want, room, scale) {
-  lo <- HEADER_SIZE_MIN * scale
+.fitted_type <- function(want, room, scale, floor = HEADER_SIZE_MIN) {
+  lo <- floor * scale
   if (!is.finite(room)) {
     return(lo)
   }
@@ -1746,8 +1842,10 @@ TEXT_SCALE_DEFAULT <- viz_fit$TEXT_SCALE_DEFAULT
 }
 
 # Whether a slot-fitted label is worth drawing at the size it came out at.
-.header_drawn <- function(size, scale) {
-  isTRUE(is.finite(size) && size >= HEADER_SIZE_MIN * scale)
+.header_drawn <- function(size, scale, floor = HEADER_SIZE_MIN) {
+  # The tolerance matters only on a print target, whose columns are made just
+  # wide enough for the floor.
+  isTRUE(is.finite(size) && size >= floor * scale - 1e-6)
 }
 
 #' The mappings and heatmap panels this layout will actually draw a guide for.
@@ -1814,16 +1912,17 @@ tree_guide_inputs <- function(opts) {
   )
 }
 
+# The guide a layer is keyed by: the one it shares, or its own.
+.guide_of <- function(layer, guides) {
+  Find(function(g) layer$field %in% g$guide_fields, guides) %||% layer
+}
+
 # The colour scale one mapping layer is drawn in. Layers sharing a scale are
 # all coloured from the same pooled levels, and only one draws the guide: the
 # first that holds every level, since ggplot2 leaves out the key of a level the
 # layer drawing the guide does not have.
 .layer_scale <- function(layer, md, aesthetic, opts, plan, max_rows) {
-  guide <- Find(
-    function(g) layer$field %in% g$guide_fields,
-    tree_guide_inputs(opts)$layers
-  ) %||%
-    layer
+  guide <- .guide_of(layer, tree_guide_inputs(opts)$layers)
   id <- legend_guide_id("layer", guide)
   values <- .guide_values(guide, md)
   drawn_by <- Find(
@@ -1877,6 +1976,10 @@ tree_guide_inputs <- function(opts) {
 #' @export
 tree_legend_size <- function(opts, height_in = NULL, md = NULL) {
   size <- (opts$legend_size %||% 10) * .text_of(opts)
+  floor_pt <- viz_fit$text_floor(opts$print) * .scale_of(opts)
+  if (!is.null(opts$print)) {
+    size <- max(size, floor_pt)
+  }
   if (!isTRUE(is.finite(height_in) && height_in > 0)) {
     return(size)
   }
@@ -1896,7 +1999,7 @@ tree_legend_size <- function(opts, height_in = NULL, md = NULL) {
       fold_in
     )
   }
-  viz_legend$legend_fit(size, MIN_PRINT_PT * scale, plan_at)$size
+  viz_legend$legend_fit(size, floor_pt, plan_at)$size
 }
 
 #' Inches of height the guide box will stand in.
@@ -1936,6 +2039,36 @@ tree_legend_height_in <- function(opts, height_in = NULL, md = NULL) {
     .legend_row_in(size, scale) *
     LEGEND_HEIGHT_SAFETY +
     PLOT_MARGIN_IN * scale
+}
+
+# Whether the guides list every key they are allowed at the smallest type, on a
+# page `height_in` tall.
+.legend_whole <- function(opts, md, height_in) .legend_whole_at(opts, md)(height_in)
+
+# The same as a function of the height alone, for a search over heights: only
+# the whole rows a height has room for matter, so each count is planned once.
+.legend_whole_at <- function(opts, md) {
+  guides <- tree_guide_inputs(opts)
+  scale <- .scale_of(opts)
+  size <- viz_fit$text_floor(opts$print) * scale
+  fold_in <- tree_legend_fold_in(opts, md)
+  known <- logical(0)
+  function(height_in) {
+    room <- as.character(tree_legend_room(size, height_in, scale))
+    if (is.na(known[room])) {
+      plan <- tree_legend_plan(
+        guides$layers,
+        guides$heatmaps,
+        size,
+        height_in,
+        scale,
+        md,
+        fold_in
+      )
+      known[[room]] <<- all(plan$keys >= plan$cap) && plan$rows <= plan$room
+    }
+    known[[room]]
+  }
 }
 
 # Share of a square panel that a radial layout's drawing actually covers.
@@ -1978,9 +2111,44 @@ tree_turned <- function(opts) {
 #' @return Numeric inches.
 #' @export
 tree_turned_height_in <- function(opts, md, panel_in) {
-  cap <- (opts$width_in %||% 5.5) * TREE_CANVAS_MAX_FACTOR
+  cap <- .depth_max_in(opts)
   depth <- min(panel_in, cap)
+  if (!is.null(opts$print)) {
+    return(viz_legend$legend_page_height(
+      depth,
+      cap,
+      .legend_whole_at(opts, md)
+    ))
+  }
   max(depth, min(tree_legend_height_in(opts, depth, md), cap))
+}
+
+# Inches the guide box takes of a turned tree's page.
+.turned_legend_in <- function(opts, md) {
+  base <- opts$width_in %||% 5.5
+  depth <- tree_turned_height_in(opts, md, tree_panel_width_in(opts, md, base))
+  tree_guide_box_in(opts, md, depth)
+}
+
+#' Inches of page width the guide box takes beside a drawing.
+#'
+#' @param opts List. Resolved tree options.
+#' @param md Data frame or NULL. Tip metadata.
+#' @param height_in Numeric. Height the box stands in.
+#' @return Numeric inches.
+#' @export
+tree_guide_box_in <- function(opts, md, height_in) {
+  guides <- tree_guide_inputs(opts)
+  tree_legend_width_in(
+    guides$layers,
+    md,
+    tree_legend_size(opts, height_in, md),
+    .legend_base_in(opts),
+    guides$heatmaps,
+    height_in,
+    .scale_of(opts),
+    tree_legend_fold_in(opts, md)
+  )
 }
 
 # The finished plot turned a quarter clockwise, its guide box left upright
@@ -2075,7 +2243,19 @@ tree_canvas_height_in <- function(opts, md = NULL) {
   # Turned, the guide box stands against the tree's depth, not its tips
   # (`tree_turned_height_in()`).
   if (tree_turned(opts)) {
-    return(want)
+    if (is.null(opts$print)) {
+      return(want)
+    }
+    # On paper the tips take what the guide box leaves of the page's width.
+    return(max(opts$print$width_in - .turned_legend_in(opts, md), 1))
+  }
+  # A printed page grows for its keys up to its height and no further.
+  if (!is.null(opts$print)) {
+    return(viz_legend$legend_page_height(
+      min(want, opts$print$height_in),
+      opts$print$height_in,
+      .legend_whole_at(opts, md)
+    ))
   }
   max(want, min(tree_legend_height_in(opts, want, md), base * TREE_CANVAS_MAX_FACTOR))
 }
@@ -2102,6 +2282,23 @@ tree_image_height_in <- function(opts, panel_in) {
   }
   .drawn_panel_in(opts, panel_in) * COORD_POLAR_FRAC +
     PLOT_MARGIN_IN * .scale_of(opts)
+}
+
+# Height of the page a disc is drawn on: the disc's own on screen. A printed page
+# grows past it for the keys beside it, as a linear tree's does, and for the
+# variable names, which hang from the disc's middle.
+.radial_page_in <- function(opts, md, disc_in) {
+  if (is.null(opts$print) || !.is_circular(opts) || !.has_guides(opts)) {
+    return(disc_in)
+  }
+  most_in <- max(opts$print$height_in, disc_in)
+  size <- .header_type_most(opts)
+  names_in <- 2 * (.header_stack_mm(opts, size) + size / 2) / 25.4
+  viz_legend$legend_page_height(
+    min(max(disc_in, names_in), most_in),
+    most_in,
+    .legend_whole_at(opts, md)
+  )
 }
 
 #' Width the image stands at, for a panel of a given side.
@@ -2167,6 +2364,11 @@ tree_plot_margin_in <- function(opts, panel_in) {
 # gap that keeps neighbouring headers apart.
 HEADER_FILL <- 0.78
 
+# Share of that room a column on a page may fall short by and still be named. It
+# is made just wide enough for the page's smallest type (`.col_floor_in()`), and
+# the root's stub and the margins take a few percent of it back.
+HEADER_KEEP <- 0.9
+
 # The reserve is expansion on the axis it is measured in, so adding it pushes
 # the rows closer together — this is that compression, and doubles as the gap
 # that keeps the topmost header off the panel edge.
@@ -2194,6 +2396,10 @@ CLASS_LABEL_GAP_ROWS <- 0.45
 # Share of a run's width a bracket spans, leaving the rest as the gap that
 # tells one run from the next.
 CLASS_BRACKET_FILL <- 0.86
+# The stroke ggplot2 borders a tile with.
+CELL_BORDER_WIDTH <- 0.2
+# The stroke the brackets are drawn with.
+CLASS_BRACKET_WIDTH <- 0.3
 # Most of the panel's height the whole band may take, brackets and names
 # together. The class names are shrunk to keep the band inside this
 # (`.class_name_size()`), rather than the band being clamped and the names
@@ -2316,9 +2522,10 @@ ELEMENT_POS_DEFAULT <- "top"
   panel_in,
   scale,
   floor_size = HEADER_SIZE_MIN * scale,
-  text = 1
+  text = 1,
+  floor = 0
 ) {
-  lo <- floor_size
+  lo <- max(floor_size, floor * scale)
   hi <- max(HEADER_SIZE_MAX * scale * text, lo)
   chars <- suppressWarnings(max(nchar(label %||% ""), 1L))
   if (
@@ -2478,10 +2685,21 @@ HEATMAP_COL_IN <- HEADER_SIZE_MAX / HEADER_FILL / 25.4
 # A tile strip is already wide enough for a header at 160% and widens only
 # past that.
 .heat_col_in <- function(opts) {
-  HEATMAP_COL_IN * .column_gain(opts, "heat") * .scale_of(opts)
+  max(HEATMAP_COL_IN * .column_gain(opts, "heat"), .col_floor_in(opts)) *
+    .scale_of(opts)
 }
 .tile_col_in <- function(opts) {
-  max(TILE_COL_IN, HEATMAP_COL_IN * .column_gain(opts, "tile")) * .scale_of(opts)
+  max(
+    TILE_COL_IN,
+    HEATMAP_COL_IN * .column_gain(opts, "tile"),
+    .col_floor_in(opts)
+  ) *
+    .scale_of(opts)
+}
+
+# The narrowest column that carries a header at the print target's text size.
+.col_floor_in <- function(opts) {
+  if (is.null(opts$print)) 0 else .header_floor(opts) / HEADER_FILL / 25.4
 }
 
 # The text-size gain one kind of column is drawn at, from `tree_column_gain()`
@@ -2537,6 +2755,26 @@ ANNOTATION_SPAN_MAX_CIRC <- 1.0
 # beside it, and where the last heatmap column went missing.
 ANNOTATION_SLACK <- 0.02
 
+# The gain each kind of column takes at text gain `t`: only columns with a
+# header to grow for.
+.gained_columns <- function(opts, t) {
+  shown <- tree_annotations_drawn(opts)
+  tiles <- shown && .n_tiles(opts) > 0L
+  c(
+    heat = if (shown && .heat_named(opts)) t else 1,
+    tile = if (tiles) t else 1
+  )
+}
+
+# Whether any heatmap panel is asked to name its columns.
+.heat_named <- function(opts) {
+  any(vapply(
+    opts$heatmaps %||% list(),
+    function(h) length(h$cols) > 0L && !isFALSE(h$show_gene_names),
+    logical(1)
+  ))
+}
+
 #' How far the annotation columns widen for the reader's text size.
 #'
 #' A column header is set on its side across the column, so a text size over
@@ -2553,8 +2791,10 @@ ANNOTATION_SLACK <- 0.02
 #' linear layout (rings grow a radial panel in both directions alike), an
 #' aspect that is the fit's rather than the reader's (`opts$aspect_fitted`,
 #' G4, since a held ratio would grow the height with the width), and headers
-#' that are wanted. Heatmap columns whose gene names are switched off keep
-#' their width.
+#' that are wanted. On a print target the bound is the page instead of the
+#' stage, and a held aspect no longer matters (P1): the tree's own width has
+#' already been solved to leave the columns this room (`tree_print_opts()`).
+#' Heatmap columns whose gene names are switched off keep their width.
 #'
 #' @param opts List. Resolved tree options.
 #' @param md Data frame or NULL. Tip metadata.
@@ -2562,21 +2802,14 @@ ANNOTATION_SLACK <- 0.02
 #' @export
 tree_column_gain <- function(opts, md = NULL) {
   k <- .text_of(opts)
-  shown <- tree_annotations_drawn(opts)
-  heat_names <- shown && any(vapply(
-    opts$heatmaps %||% list(),
-    function(h) length(h$cols) > 0L && !isFALSE(h$show_gene_names),
-    logical(1)
-  ))
-  tiles <- shown && .n_tiles(opts) > 0L
-  # The gain each kind of column takes at text gain `t`: only columns with a
-  # header to grow for.
-  gain_at <- function(t) c(heat = if (heat_names) t else 1, tile = if (tiles) t else 1)
+  gain_at <- function(t) .gained_columns(opts, t)
   if (
     k <= 1 ||
       .is_circular(opts) ||
-      !isTRUE(opts$aspect_fitted) ||
-      !(heat_names || tiles)
+      # A held aspect grows the height with the width, except on a print target,
+      # where the page's height is its own.
+      !(isTRUE(opts$aspect_fitted) || !is.null(opts$print)) ||
+      all(gain_at(k) == 1)
   ) {
     return(gain_at(1))
   }
@@ -2592,7 +2825,7 @@ tree_column_gain <- function(opts, md = NULL) {
     guides$layers,
     md,
     tree_legend_size(opts, height_in, md),
-    base,
+    .legend_base_in(opts),
     guides$heatmaps,
     height_in,
     .scale_of(opts),
@@ -2610,13 +2843,15 @@ tree_column_gain <- function(opts, md = NULL) {
     legend_in <- 0
   }
   limit <- min(
-    base * TREE_CANVAS_MAX_FACTOR,
+    .depth_max_in(opts),
     max(
       width_at(1),
-      if (turned) {
+      if (!turned) {
+        viz_fit$page_width_in(height_in, opts$print)
+      } else if (is.null(opts$print)) {
         height_in * viz_fit$STAGE_ASPECT
       } else {
-        height_in / viz_fit$STAGE_ASPECT
+        opts$print$height_in
       }
     )
   )
@@ -2642,8 +2877,15 @@ resolve_text_geometry <- function(opts, md = NULL) {
   opts$band_extra_in <- NULL
   opts$legend_fold_in <- tree_legend_fold_in(opts, md)
   opts$column_gain <- tree_column_gain(opts, md)
-  if (isTRUE(opts$aspect_fitted)) {
-    opts$band_extra_in <- tree_band_extra_in(opts, md)
+  extra <- if (isTRUE(opts$aspect_fitted)) tree_band_extra_in(opts, md)
+  # A printed page has only so much height to add.
+  spare <- if (is.null(opts$print)) {
+    Inf
+  } else {
+    opts$print$height_in - (opts$width_in %||% 5.5) * (opts$aspect %||% 1)
+  }
+  if (!is.null(extra) && extra <= max(spare, 0)) {
+    opts$band_extra_in <- extra
   } else {
     opts$header_text <- tree_header_text(opts, md)
   }
@@ -2895,7 +3137,7 @@ TIPLAB_ROOM_SLACK_MM <- 0.05
 
 .tiplab_size <- function(opts, md) {
   room <- .tiplab_room(opts, md) + TIPLAB_ROOM_SLACK_MM
-  floor_mm <- TIP_SIZE_FLOOR * .scale_of(opts)
+  floor_mm <- .tip_floor(opts)
   # Never past the room, never under what can be read. Where the room itself is
   # under the floor the two rules cannot both hold and the labels are left off
   # instead (`tree_tiplab_drawn()`), so the floor wins here without consequence.
@@ -2922,7 +3164,7 @@ tree_tiplab_drawn <- function(opts, md) {
     return(FALSE)
   }
   room <- .tiplab_room(opts, md) + TIPLAB_ROOM_SLACK_MM
-  isTRUE(!is.finite(room) || room >= TIP_SIZE_FLOOR * .scale_of(opts))
+  isTRUE(!is.finite(room) || room >= .tip_floor(opts))
 }
 
 .tiplab_frac <- function(opts, md) {
@@ -3090,6 +3332,10 @@ LEGEND_FOLD_MAX <- 3L
 # and no value behind it. Budgeting for the smaller of the two is what listed
 # a four-level scale as "2 of 4 shown" beside a figure with room for forty.
 .layer_demand <- function(layer, md = NULL) {
+  # Counted once by `tree_print_opts()`, which asks for it at every size it tries.
+  if (!is.null(layer$demand)) {
+    return(layer$demand)
+  }
   field <- layer$field %||% NA_character_
   if (
     !is.null(md) &&
@@ -3182,6 +3428,16 @@ tree_legend_plan <- function(
   }
   room <- tree_legend_room(legend_size, height_in, scale) - extra
   plan <- viz_legend$legend_plan(demand, room)
+  if (isTRUE(fold_in < 0)) {
+    # One column a guide, with every key: a page too short for it has too many
+    # rows and is not whole.
+    plan$keys <- plan$cap
+    plan$ncol[] <- 1L
+    plan$rows <- as.integer(sum(
+      viz_legend$legend_guide_rows(plan$cap, plan$demand, plan$ncol)
+    ))
+    return(with_titles(plan))
+  }
   if (
     !isTRUE(is.finite(fold_in) && fold_in > 0) ||
       (all(plan$keys >= plan$cap) && plan$rows <= plan$room)
@@ -3459,6 +3715,16 @@ tree_legend_width_in <- function(
   box * LEGEND_SAFETY
 }
 
+# The width `tree_legend_width_in()` caps its estimate against: the tree's own on
+# screen. A page is narrower than the box may be, so there the box is counted
+# whole and the tree solved beside it.
+.legend_base_in <- function(opts) {
+  if (is.null(opts$print)) {
+    return(opts$width_in %||% 5.5)
+  }
+  opts$print$width_in / LEGEND_MAX_FRAC
+}
+
 # Inches one key column of each guide takes, named by guide id.
 #
 # The estimate uses the same mean character advance the tip-label reserve is
@@ -3534,8 +3800,12 @@ tree_legend_width_in <- function(
 #' @export
 tree_legend_fold_in <- function(opts, md = NULL) {
   held <- suppressWarnings(as.numeric(opts$legend_fold_in %||% NA_real_))
-  if (length(held) == 1L && isTRUE(is.finite(held) && held >= 0)) {
+  if (length(held) == 1L && isTRUE(is.finite(held))) {
     return(held)
+  }
+  # Below 0: one column a guide, whatever height that takes (`tree_print_opts()`).
+  if (isFALSE(opts$legend_folds)) {
+    return(-1)
   }
   base <- suppressWarnings(as.numeric(opts$width_in %||% 5.5))
   if (length(base) != 1L || !isTRUE(is.finite(base) && base > 0)) {
@@ -3549,7 +3819,7 @@ tree_legend_fold_in <- function(opts, md = NULL) {
   opts$column_gain <- NULL
   opts$panel_squeeze <- NULL
   panel_in <- tree_panel_width_in(opts, md, base)
-  beside <- base * TREE_CANVAS_MAX_FACTOR - tree_image_width_in(opts, panel_in, 0)
+  beside <- .depth_max_in(opts) - tree_image_width_in(opts, panel_in, 0)
   max(min(beside, LEGEND_MAX_FRAC * base), 0)
 }
 
@@ -3749,13 +4019,12 @@ tree_panel_width_in <- function(opts, md, panel_in) {
 #' @return Numeric factor in (0, 1].
 #' @export
 tree_panel_squeeze <- function(opts, panel_in, legend_in = 0) {
-  base <- opts$width_in %||% 5.5
   leg <- suppressWarnings(as.numeric(legend_in %||% 0))
   if (length(leg) != 1L || !is.finite(leg) || leg < 0) {
     leg <- 0
   }
   # Turned, the guide box is beside the tips and costs the panel nothing.
-  room <- base * TREE_CANVAS_MAX_FACTOR - if (tree_turned(opts)) 0 else leg
+  room <- .depth_max_in(opts) - if (tree_turned(opts)) 0 else leg
   # A disc costs less width than its panel: the image is sized to the drawing
   # rather than to the square it is drawn in, so an inch of panel buys
   # `COORD_POLAR_FRAC` of an inch of image, plus the half-ring the guides need
@@ -3903,8 +4172,51 @@ heatmap_header_frac <- function(
     return(0.02)
   }
 
+  # On a page an element label stands clear above every other name, as data: the
+  # scale already reaches it, and only its own line is left to reserve.
+  if (
+    !is.null(opts$print) &&
+      .element_label_above(opts) &&
+      isTRUE(is.finite(height_in) && height_in > 0)
+  ) {
+    line_mm <- 1.2 * .header_type_most(opts)
+    return(.clamp(line_mm / max(25.4 * height_in - line_mm, line_mm), 0.02, HEADER_FRAC_MAX))
+  }
+
   squeeze <- .annotation_squeeze(opts)
   width_in <- tree_axis_in(opts, panel_in %||% opts$width_in %||% 5.5)
+  # Without one, the names take the inches they measure, as the class names below
+  # do (`heatmap_class_frac()`): the fit has added both to the height.
+  if (!is.null(opts$print) && isTRUE(is.finite(height_in) && height_in > 0)) {
+    spans <- c(
+      if (length(tiles)) .tile_span(opts),
+      if (.heat_named(opts)) .heat_span(opts)
+    )
+    size <- if (!length(spans)) {
+      0
+    } else if (is.null(tree_span) || !is.finite(axis_units)) {
+      .header_type_most(opts)
+    } else {
+      tree_header_size(
+        max(spans) * squeeze * tree_span,
+        axis_units,
+        width_in,
+        .scale_of(opts),
+        .header_text_of(opts),
+        .header_floor(opts)
+      )
+    }
+    n <- max(as.integer(n_tip %||% 1L), 1L)
+    runs <- .class_band_runs(opts)
+    opts$header_frac <- 0
+    below <- heatmap_class_frac(opts, n, runs, size, height_in)
+    below <- below / (1 + below)
+    axis <- .axis_frac(opts, n, runs, size, height_in)
+    # Half a line of air over the longest name.
+    need_mm <- .header_stack_mm(opts, size) + size / 2
+    above <- .clamp(need_mm / (25.4 * height_in), 0, 0.8 - below)
+    return(max(above * (1 + axis * (1 - below)) / (1 - below - above), 0.02))
+  }
   # Rows one header character claims, at the size that header is drawn. Without
   # a solved axis — a circular layout — the headers take the cap, so the
   # reserve does too.
@@ -3917,7 +4229,8 @@ heatmap_header_frac <- function(
         axis_units,
         width_in,
         .scale_of(opts),
-        .header_text_of(opts)
+        .header_text_of(opts),
+        .header_floor(opts)
       )
     }
     HEADER_CHAR_ROWS * size / (HEADER_SIZE_MAX * .scale_of(opts))
@@ -3952,9 +4265,11 @@ heatmap_header_frac <- function(
           axis_units,
           width_in,
           .scale_of(opts),
-          .header_text_of(opts)
+          .header_text_of(opts),
+          .header_floor(opts)
         ),
-        text = .header_text_of(opts)
+        text = .header_text_of(opts),
+        floor = if (is.null(opts$print)) 0 else .header_floor(opts)
       )
     }
     ELEMENT_LABEL_GAP_ROWS + .element_label_rows(size)
@@ -3986,12 +4301,13 @@ heatmap_header_frac <- function(
     axis_units,
     width_in,
     .scale_of(opts),
-    .header_text_of(opts)
+    .header_text_of(opts),
+    .header_floor(opts)
   )
   tile_rows <- if (
     !is.null(tree_span) &&
       is.finite(axis_units) &&
-      !tree_header_drawn(tile_header, .scale_of(opts))
+      !tree_header_drawn(tile_header, .scale_of(opts), .header_floor(opts))
   ) {
     numeric(0)
   } else {
@@ -4152,7 +4468,8 @@ tree_open_angle <- function(opts, md, panel_in = NULL) {
       axis,
       axis_in,
       .scale_of(opts),
-      .header_text_of(opts)
+      .header_text_of(opts),
+      .header_floor(opts)
     )
     arc <- max(chars, 1L) * TIP_CHAR_EM * size / 25.4
     r_in <- axis_in * radius / axis
@@ -4366,7 +4683,7 @@ AXIS_FRAC_MAX <- 0.2
   }
   # Turned, the numbers are set upright and reach out by their length instead.
   lines <- if (tree_turned(opts)) AXIS_TURNED_CHARS * TIP_CHAR_EM else 1
-  AXIS_LABEL_SIZE * .type_of(opts) * lines
+  .furniture_size(opts, AXIS_LABEL_SIZE) * lines
 }
 
 # Characters the axis numbers of a turned tree are given room for.
@@ -4406,14 +4723,21 @@ AXIS_TURNED_CHARS <- 5
 # header reserve sized only for column names could both come up short and
 # clip the value off the top edge.
 .branch_break_top_frac <- function(opts, tree_data, n_tip, height_in = NULL) {
-  if (!any(.branch_broken(tree_data))) {
+  # On a page an element label above the gene names is already higher than both.
+  if (!is.null(opts$print) && .element_label_above(opts)) {
+    return(0)
+  }
+  # On a few isolates an unbroken branch's number reaches past the flat reserve
+  # too, and a printed page may not lose it.
+  broken <- any(.branch_broken(tree_data))
+  if (!broken && (is.null(opts$print) || !isTRUE(opts$branch_show))) {
     return(0)
   }
   row_mm <- opts$row_mm
   if (!isTRUE(is.finite(row_mm) && row_mm > 0)) {
     row_mm <- 25.4 * TIP_ROW_IN
   }
-  reach_rows <- .break_rise_rows(opts) +
+  reach_rows <- (if (broken) .break_rise_rows(opts) else 0) +
     (1 - BRANCH_VJUST) * .branch_label_size(opts) / row_mm
   n <- max(as.integer(n_tip %||% 1L), 1L)
   .clamp(reach_rows / .y_span_rows(opts, n), 0, AXIS_FRAC_MAX)
@@ -4475,6 +4799,16 @@ AXIS_TURNED_CHARS <- 5
       )
     )
   }
+  # A page has no inches to spare on names shorter than their letters' count, and
+  # its element label clears the variable names as well.
+  if (!is.null(opts$print) && isTRUE(is.finite(size))) {
+    tile <- Filter(function(l) identical(l$aesthetic, "tile"), opts$layers %||% list())
+    names <- c(
+      unlist(lapply(drawn, function(h) h$labels %||% h$cols)),
+      vapply(tile, function(l) as.character(l$title %||% l$field), character(1))
+    )
+    return(72 * viz_fit$text_width_in(names, size))
+  }
   chars <- suppressWarnings(max(chars))
   if (!isTRUE(is.finite(size)) || !is.finite(chars) || chars <= 0) {
     return(0)
@@ -4507,7 +4841,8 @@ AXIS_TURNED_CHARS <- 5
   .fitted_type(
     HEADER_SIZE_MAX * .header_type_of(opts),
     col_in * squeeze * 25.4 * HEADER_FILL,
-    .scale_of(opts)
+    .scale_of(opts),
+    .header_floor(opts)
   )
 }
 
@@ -4553,7 +4888,13 @@ tree_band_in <- function(opts, n_tip) {
       opts,
       n,
       .class_band_runs(opts),
-      .class_name_size(size, n, .class_band_runs(opts), .scale_of(opts))
+      .class_name_size(
+        size,
+        n,
+        .class_band_runs(opts),
+        .scale_of(opts),
+        opts$print
+      )
     ) *
       25.4 *
       TIP_ROW_IN
@@ -4581,9 +4922,439 @@ tree_fitted_aspect <- function(aspect, opts, n_tip) {
   opts$text_scale <- 1
   opts$column_gain <- NULL
   opts$header_text <- NULL
-  round(
-    .clamp(a + tree_band_in(opts, n_tip) / w, TIP_ASPECT_MIN, TIP_ASPECT_MAX),
-    1
+  a <- a + tree_band_in(opts, n_tip) / w
+  if (!is.null(opts$print) && !tree_turned(opts)) {
+    # Rounded up to the slider's step where the page's height is what stops it,
+    # so the canvas is cut to the page rather than left short of it.
+    page <- opts$print$height_in / w
+    if (a >= page - 0.05) {
+      return(.clamp(ceiling(page * 10) / 10, TIP_ASPECT_MIN, TIP_ASPECT_MAX))
+    }
+  }
+  round(.clamp(a, TIP_ASPECT_MIN, TIP_ASPECT_MAX), 1)
+}
+
+# --- The page ----------------------------------------------------------------
+
+#' The finished image's size, in inches.
+#'
+#' The tree keeps its own budget (`opts$width_in`) and the annotations and the
+#' guide box are added around it, up to the canvas ceiling (G2) or the printed
+#' page (P1).
+#'
+#' @param opts List. Tree options through `resolve_text_geometry()`.
+#' @param md Data frame. Tip metadata.
+#' @return list(canvas_in, height_in, want_in), `want_in` being the width asked
+#'   for before the ceiling.
+#' @export
+tree_canvas_in <- function(opts, md) {
+  base <- opts$width_in %||% 5.5
+  panel_in <- tree_panel_width_in(opts, md, base)
+  circular <- .is_circular(opts)
+  # A circular tree is a disc, so its panel is square, and the annotation rings
+  # grow it in both directions. The image is sized to the disc rather than to
+  # the square it is drawn in (`tree_image_height_in()`); a linear tree's
+  # height also holds the guide box.
+  #
+  # Provisional on a radial tree, as in the builder: the disc is the *squeezed*
+  # panel, and how far the ceiling squeezes it depends on the guide box.
+  height_in <- if (circular) {
+    .radial_page_in(opts, md, tree_image_height_in(opts, panel_in))
+  } else {
+    tree_canvas_height_in(opts, md)
+  }
+  # Turned, the tips run along the page's width and the guide box stands
+  # against the tree's depth.
+  turned <- tree_turned(opts)
+  run_in <- height_in
+  if (turned) {
+    height_in <- tree_turned_height_in(opts, md, panel_in)
+  }
+  # After the height, because how many columns the guides need depends on it,
+  # and so does the width they claim.
+  legend_in <- tree_guide_box_in(opts, md, height_in)
+  width_in <- function() {
+    if (turned) run_in + legend_in else tree_image_width_in(opts, panel_in, legend_in)
+  }
+  opts$panel_squeeze <- NULL
+  want_in <- width_in()
+  # How much of the panel the annotations asked for the image can hold; the
+  # builder stashes the same number on `opts` for the axis solve.
+  opts$panel_squeeze <- tree_panel_squeeze(opts, panel_in, legend_in)
+  if (circular) {
+    height_in <- .radial_page_in(opts, md, tree_image_height_in(opts, panel_in))
+  }
+  list(
+    canvas_in = if (!is.null(opts$print)) {
+      opts$print$width_in
+    } else if (turned) {
+      # The run of tips is set by the reader's aspect ratio and no ceiling
+      # holds it, as for the height of an unturned tree.
+      width_in()
+    } else {
+      min(width_in(), .depth_max_in(opts))
+    },
+    height_in = height_in,
+    want_in = want_in
+  )
+}
+
+# Least of the page's width a printed tree and its labels are drawn across.
+# Under it the annotations are squeezed instead, and the figure says so.
+PRINT_TREE_MIN <- 0.2
+
+# Share of the page's width under which the branches alone are too narrow to read.
+PRINT_TREE_CRUSHED <- 0.1
+
+# Share of the page's width a tree should keep beside a guide box of several
+# columns. Under it the keys stand in one column on a taller page instead.
+PRINT_TREE_SHARE <- 0.5
+
+#' Options for a tree drawn to a print target.
+#'
+#' On screen the tree keeps a fixed budget and the canvas grows around it. On
+#' paper the canvas is fixed, so the budget is what is solved: the widest the
+#' tree and its labels can be while the annotations, at the width their headers
+#' need, and the guide box still fit the page beside them. Where that leaves the
+#' tree little of the width, the keys are stacked rather than folded: the page's
+#' height gives before the tree does.
+#'
+#' @param opts List. Resolved tree options, with `opts$print` set or NULL.
+#' @param md Data frame. Tip metadata.
+#' @return `opts`, with `width_in` solved; unchanged without a print target.
+#' @export
+tree_print_opts <- function(opts, md) {
+  page <- opts$print
+  if (is.null(page)) {
+    return(opts)
+  }
+  # Inches of the page's width the tips or the tree and its labels have, less
+  # what the rest runs over it by.
+  across <- function(o) {
+    if (tree_turned(o)) {
+      return(tree_canvas_height_in(o, md))
+    }
+    o$width_in - max(tree_canvas_in(o, md)$want_in - page$width_in, 0)
+  }
+  # Counted over the whole guide: a layer sharing one may hold fewer of its
+  # levels than the others.
+  guides <- tree_guide_inputs(opts)$layers
+  opts$layers <- lapply(opts$layers, function(l) {
+    l$demand <- .layer_demand(.guide_of(l, guides), md)
+    l
+  })
+  out <- .print_width(opts, md)
+  if (.has_guides(opts) && across(out) < PRINT_TREE_SHARE * page$width_in) {
+    opts$legend_folds <- FALSE
+    stacked <- .print_width(opts, md)
+    if (
+      across(stacked) > across(out) &&
+        .legend_whole(stacked, md, tree_canvas_in(stacked, md)$height_in)
+    ) {
+      out <- stacked
+    }
+  }
+  if (!tree_turned(out)) {
+    out$axis_span_in <- .tree_span_in(
+      resolve_annotation_widths(resolve_text_geometry(out, md), md),
+      md
+    )
+  }
+  # Class names set side by side under a panel need a line of type each.
+  if (!.is_circular(out)) {
+    col_mm <- 25.4 * .heat_col_drawn_in(out, md)
+    for (i in seq_along(out$heatmaps)) {
+      h <- out$heatmaps[[i]]
+      runs <- heatmap_class_runs(h, h$labels %||% h$cols)
+      pitch <- diff((runs$from + runs$to) / 2)
+      if (length(pitch) && min(pitch) * col_mm < .tip_floor_mm(page)) {
+        out$heatmaps[[i]]$show_class_names <- FALSE
+        out$class_names_off <- TRUE
+      }
+    }
+    out$row_mm <- .page_row_mm(out, md)
+  }
+  out
+}
+
+# Millimetres each row of a linear tree gets on its page. Settled here, before
+# anything is drawn, so that whether the isolate labels fit has one answer for
+# the fit, the drawing and the status.
+.page_row_mm <- function(opts, md) {
+  opts$row_mm <- NULL
+  opts <- resolve_annotation_widths(resolve_text_geometry(opts, md), md)
+  n <- nrow(md)
+  run_in <- tree_canvas_height_in(opts, md)
+  panel_in <- tree_panel_width_in(opts, md, opts$width_in)
+  axis_in <- tree_axis_in(opts, panel_in)
+  span_in <- opts$width_in * (1 - .tiplab_budget_frac(opts, md))
+  runs <- .class_band_runs(opts)
+  size <- tree_header_size(
+    .heat_span(opts) * .annotation_squeeze(opts) * span_in,
+    axis_in,
+    axis_in,
+    .scale_of(opts),
+    .header_text_of(opts),
+    .header_floor(opts)
+  )
+  opts$header_frac <- heatmap_header_frac(opts, n, span_in, axis_in, panel_in, run_in)
+  .drawn_tip_pitch(
+    opts,
+    n,
+    run_in,
+    opts$header_frac,
+    heatmap_class_frac(opts, n, runs, size, run_in),
+    runs,
+    size,
+    .header_stack_mm(opts, size)
+  )
+}
+
+# Inches one heatmap column of a linear tree is drawn across on a page.
+.heat_col_drawn_in <- function(opts, md) {
+  opts <- resolve_annotation_widths(resolve_text_geometry(opts, md), md)
+  .heat_span(opts) * .annotation_squeeze(opts) * .tree_span_in(opts, md)
+}
+
+# `opts` with the widest tree the page holds beside everything else on it.
+.print_width <- function(opts, md) {
+  page <- opts$print
+  turned <- tree_turned(opts)
+  depth_max <- .depth_max_in(opts)
+  k <- .text_of(opts)
+  fits <- function(w) {
+    opts$width_in <- w
+    opts$legend_fold_in <- tree_legend_fold_in(opts, md)
+    # The columns at the whole text-size gain: what they need is taken from the
+    # tree's span, which is the trade a fixed page leaves.
+    if (k > 1 && !.is_circular(opts)) {
+      opts$column_gain <- .gained_columns(opts, k)
+    }
+    if (turned) {
+      return(tree_panel_width_in(opts, md, w) <= depth_max)
+    }
+    canvas <- tree_canvas_in(opts, md)
+    canvas$want_in <= page$width_in &&
+      (!.is_circular(opts) || canvas$height_in <= page$height_in)
+  }
+  widest <- if (turned) {
+    # A turned tree's depth is the page's height: as deep as the aspect ratio
+    # makes it, never past the page.
+    min(page$width_in / max(opts$aspect %||% 1, 0.1), depth_max)
+  } else if (.is_circular(opts)) {
+    page$width_in / COORD_POLAR_FRAC
+  } else {
+    page$width_in
+  }
+  opts$width_in <- viz_fit$largest_fitting(
+    widest,
+    fits,
+    floor = min(PRINT_TREE_MIN * page$width_in, widest),
+    # Half a millimetre of a full page's width.
+    steps = 8L
+  )
+  # Still too wide with the tree at its narrowest: a long caption is cut before
+  # the annotation columns lose their names.
+  over_in <- if (turned) {
+    tree_panel_width_in(opts, md, opts$width_in) - depth_max
+  } else {
+    (tree_canvas_in(opts, md)$want_in - page$width_in) *
+      if (.is_circular(opts)) TREE_RADIAL_FRAC else 1
+  }
+  clade_in <- .clade_edge_in(opts)
+  if (is.null(opts$clade_cap_in) && clade_in > 0 && over_in > 0) {
+    text_mm <- CLADE_KEEP_EM * .tip_floor(opts) * CLADE_TEXT_SLACK
+    keep_in <- (.clade_gaps_mm(opts) + text_mm) / 25.4
+    opts$clade_cap_in <- max(clade_in - over_in, min(keep_in, clade_in))
+    return(.print_width(opts, md))
+  }
+  opts
+}
+
+# Inches one tree span is drawn across on the page: what the axis the builder
+# solves (`.tiplab_xlim()`) leaves it of the panel the page has room for. The
+# guide box and a highlight's caption are set in points and keep their width, so
+# what a page is short of comes out of this.
+.tree_span_in <- function(opts, md) {
+  panel_in <- tree_panel_width_in(opts, md, opts$width_in)
+  opts$panel_squeeze <- tree_panel_squeeze(
+    opts,
+    panel_in,
+    tree_guide_box_in(opts, md, tree_canvas_in(opts, md)$height_in)
+  )
+  one <- data.frame(x = c(0, 1))
+  limit <- .tiplab_xlim(opts, md, one, 1, annotation_total(opts))$limit
+  tree_axis_in(opts, panel_in) * opts$panel_squeeze / limit
+}
+
+#' The layout fitted to the data, the annotations and the page together.
+#'
+#' `tree_auto_layout()` with its aspect corrected for the header band
+#' (`tree_fitted_aspect()`). On a print target the tree's width and its height
+#' depend on each other through the guide box, so the two are settled in turn.
+#'
+#' @param n_tip Integer. Number of tips.
+#' @param opts List. Tree options, before `tree_print_opts()`.
+#' @param md Data frame. Tip metadata.
+#' @param label_chars Numeric. Characters in the longest isolate label.
+#' @param labels Logical, as for `tree_auto_layout()`.
+#' @return `tree_auto_layout()`'s list.
+#' @export
+tree_fit <- function(n_tip, opts, md, label_chars = 20, labels = NA) {
+  turned <- tree_turned(opts)
+  solve <- function(width_in) {
+    opts$width_in <- width_in
+    fit <- tree_auto_layout(
+      n_tip,
+      width_in,
+      opts$layout %||% "rectangular",
+      label_chars,
+      labels,
+      opts$print,
+      if (is.null(opts$print)) 0 else tree_band_in(opts, n_tip),
+      turned
+    )
+    fit$aspect <- tree_fitted_aspect(fit$aspect, opts, n_tip)
+    fit
+  }
+  fit <- solve(opts$width_in)
+  # A turned tree keeps the depth it has on screen: its tips, not its depth,
+  # are what the page's width is for.
+  if (!is.null(opts$print) && !turned) {
+    for (pass in 1:2) {
+      opts$aspect <- fit$aspect
+      opts$tiplab_show <- if (is.na(labels)) fit$labels_legible else labels
+      fit <- solve(tree_print_opts(opts, md)$width_in)
+    }
+  }
+  if (is.null(opts$print)) {
+    return(fit)
+  }
+  wanted <- if (is.na(labels)) fit$labels_legible && !crowded_tips(n_tip) else labels
+  if (!isTRUE(wanted)) {
+    return(fit)
+  }
+  opts$tiplab_show <- TRUE
+  if (!turned && !.is_circular(opts)) {
+    # The headers over the annotations can leave the rows a little short of a
+    # label's height, and the page's height gives before the labels do.
+    for (pass in 1:4) {
+      opts$aspect <- fit$aspect
+      out <- tree_print_opts(opts, md)
+      if (
+        tree_tiplab_drawn(out, md) ||
+          tree_canvas_in(out, md)$height_in >= opts$print$height_in - 0.05
+      ) {
+        break
+      }
+      short <- .tip_floor(out) / (TIP_ROW_FILL * out$row_mm)
+      fit$aspect <- .clamp(
+        ceiling(10 * fit$aspect * max(short, 1)) / 10 + 0.1,
+        TIP_ASPECT_MIN,
+        TIP_ASPECT_MAX
+      )
+    }
+  }
+  if (!is.na(labels)) {
+    return(fit)
+  }
+  # Isolate names nobody asked for are the first thing a page does without: a
+  # mapped variable's name, its keys and the tree itself come before them.
+  issues <- function(f, show) {
+    opts$aspect <- f$aspect
+    opts$tiplab_show <- show
+    tree_print_issues(tree_print_opts(opts, md), md)
+  }
+  short <- issues(fit, TRUE)
+  if (length(short)) {
+    bare <- tree_fit(n_tip, opts, md, label_chars, labels = FALSE)
+    bare$labels_legible <- FALSE
+    if (length(setdiff(short, issues(bare, FALSE)))) {
+      return(bare)
+    }
+  }
+  fit
+}
+
+#' What a print target's limits leave off the figure.
+#'
+#' @param opts List. Options from `tree_print_opts()`.
+#' @param md Data frame. Tip metadata.
+#' @return Character vector in the reader's words; empty when everything asked
+#'   for is drawn within the limits, or without a target.
+#' @export
+tree_print_issues <- function(opts, md) {
+  page <- opts$print
+  if (is.null(page) || !isTRUE(nrow(md) > 0L)) {
+    return(character(0))
+  }
+  opts <- resolve_annotation_widths(resolve_text_geometry(opts, md), md)
+  canvas <- tree_canvas_in(opts, md)
+  n <- nrow(md)
+  size <- sprintf("at %g pt", page$text_pt)
+  tree_in <- .tree_span_in(opts, md)
+  # Millimetres of page each tip is left, along the rows or round the rim.
+  row_mm <- if (.is_circular(opts)) 25.4 * 2 * pi * tree_in / n else opts$row_mm
+  # Whether the branches themselves are left next to none of the page's width.
+  crushed <- if (.is_circular(opts)) {
+    canvas$want_in > page$width_in + 1e-3
+  } else {
+    span_in <- if (tree_turned(opts)) {
+      tree_canvas_height_in(opts, md) - tree_band_in(opts, n)
+    } else {
+      opts$axis_span_in %||% Inf
+    }
+    span_in < PRINT_TREE_CRUSHED * page$width_in
+  }
+  drawn <- tree_annotations_drawn(opts)
+  # The narrowest column with a name over it, as the page leaves it.
+  header_in <- min(
+    if (drawn && .n_tiles(opts) > 0L) .tile_span(opts),
+    if (drawn && .heat_named(opts)) .heat_span(opts),
+    Inf
+  ) *
+    .annotation_squeeze(opts) *
+    tree_in
+  c(
+    if (isTRUE(opts$tiplab_show) && !tree_tiplab_drawn(opts, md)) {
+      paste("there is no room for the isolate labels", size)
+    },
+    if (
+      is.finite(header_in) &&
+        !.header_drawn(
+          tree_header_size(
+            header_in,
+            1,
+            1,
+            .scale_of(opts),
+            floor = .header_floor(opts)
+          ),
+          .scale_of(opts),
+          .header_floor(opts)
+        )
+    ) {
+      paste("the annotation columns are too narrow for their names", size)
+    },
+    if (crushed) {
+      paste("the annotations and the legend leave the tree no room", size)
+    },
+    if (any(vapply(
+      .clade_captions(opts),
+      function(x) .clade_caption_text(opts, x$label) != x$label,
+      logical(1)
+    ))) {
+      paste("a highlight's caption is too long for the page", size)
+    },
+    if (isTRUE(opts$class_names_off)) {
+      paste("the drug classes under the heatmap are too close for their names", size)
+    },
+    if (.has_guides(opts) && !.legend_whole(opts, md, canvas$height_in)) {
+      paste("the legend cannot list every key", size)
+    },
+    # Two lines of the minimum width, with as much paper between them.
+    if (row_mm / 25.4 * 72 < 2 * page$line_pt) {
+      sprintf("branches of %g pt run into each other", page$line_pt)
+    }
   )
 }
 
@@ -4618,10 +5389,16 @@ tree_fitted_aspect <- function(aspect, opts, n_tip) {
   }
   # The stack, the clear line over it, and the label's own line — all three sit
   # above the last tip in the range ggplot trains on.
-  extra <- (header_mm +
-    ELEMENT_LABEL_GAP_ROWS * 25.4 * TIP_ROW_IN + # nolint: indentation_linter
-    (size %||% HEADER_SIZE_MAX)) /
-    row_mm
+  lift_mm <- header_mm + .element_label_lift_mm(opts)
+  # A page's type does not shrink with its rows, and a few isolates under long
+  # gene names put that one pass far enough out to set the label on the names.
+  # The rows are whatever those inches leave of the height; the label's own line
+  # is the expansion above them (`heatmap_header_frac()`).
+  if (!is.null(opts$print)) {
+    panel_mm <- .drawn_row_mm(height_in, 1, top_frac, bottom_frac)
+    return(max(panel_mm - lift_mm, 0.1 * panel_mm) / span)
+  }
+  extra <- (lift_mm + (size %||% HEADER_SIZE_MAX)) / row_mm
   .drawn_row_mm(height_in, span + extra, top_frac, bottom_frac)
 }
 
@@ -4647,6 +5424,18 @@ tree_fitted_aspect <- function(aspect, opts, n_tip) {
     open <- 0
   }
   25.4 * 2 * pi * r_in * (1 - .clamp(open, 0, 359) / 360) / n
+}
+
+# Millimetres an element-type label's middle stands over the names below it. On
+# a page that includes half its own height, which outgrows the gap there.
+.element_label_lift_mm <- function(opts) {
+  ELEMENT_LABEL_GAP_ROWS * 25.4 * TIP_ROW_IN +
+    if (is.null(opts$print)) 0 else 0.55 * .header_type_most(opts)
+}
+
+# The largest a header is set at on a page, in millimetres.
+.header_type_most <- function(opts) {
+  max(HEADER_SIZE_MAX * .header_text_of(opts), .header_floor(opts)) * .scale_of(opts)
 }
 
 # Whether any panel puts its element-type label above its column names.
@@ -4725,6 +5514,14 @@ heatmap_class_frac <- function(
     return(0.02)
   }
   rows <- band - drawn
+  # On a page the names stop shrinking at its minimum, so the band takes the
+  # inches they need: the fit has added them to the height (`tree_band_in()`).
+  # A share of the finished page rather than of the nominal pitch, which a band
+  # this deep makes shallower, beside the share the headers above take.
+  if (!is.null(opts$print) && isTRUE(is.finite(height_in) && height_in > 0)) {
+    share <- .clamp(rows * TIP_ROW_IN / height_in, 0, 0.6)
+    return(max((1 + (opts$header_frac %||% HEADER_FRAC_MAX)) * share / (1 - share), 0.02))
+  }
   # The same pitch correction the header reserve makes: these rows are a
   # physical depth of type, and a shorter row means more of them.
   if (isTRUE(is.finite(height_in) && height_in > 0)) {
@@ -4746,9 +5543,15 @@ heatmap_class_frac <- function(
 #' @param n_tip Integer. Number of tips.
 #' @param runs List of class-run frames, one per drawn panel.
 #' @param scale Numeric. The plot's design scale, for the floor.
+#' @param print List from `viz_fit$print_target()`, or NULL.
 #' @return Numeric type size, never larger than `size`.
 #' @export
-.class_name_size <- function(size, n_tip, runs, scale = 1) {
+.class_name_size <- function(size, n_tip, runs, scale = 1, print = NULL) {
+  if (!is.null(print)) {
+    # Never under the print target: a band too shallow for its names there
+    # overhangs, where on screen they would shrink.
+    size <- max(size, .tip_floor_mm(print) * scale)
+  }
   runs <- Filter(function(r) nrow(r) > 0L, runs %||% list())
   if (!length(runs) || !is.finite(size) || size <= 0) {
     return(size)
@@ -4764,7 +5567,8 @@ heatmap_class_frac <- function(
   n <- max(as.integer(n_tip %||% 1L), 1L)
   gaps <- CLASS_GAP_ROWS + CLASS_TICK_ROWS + CLASS_LABEL_GAP_ROWS
   budget <- CLASS_FRAC_MAX * n - gaps
-  floor_size <- HEADER_SIZE_MIN * scale
+  floor_size <- (if (is.null(print)) HEADER_SIZE_MIN else .tip_floor_mm(print)) *
+    scale
   if (budget <= 0 || !is.finite(chars) || chars <= 0) {
     return(min(size, floor_size))
   }
@@ -4822,7 +5626,14 @@ heatmap_class_frac <- function(
 # `centres` are the drawn columns' x positions, so a run's bracket spans from
 # the first column's centre to the last's — widened by half a column either
 # side so it reads as covering them rather than as joining them.
-.heatmap_class_layers <- function(runs, centres, cell, size, colour) {
+.heatmap_class_layers <- function(
+  runs,
+  centres,
+  cell,
+  size,
+  colour,
+  linewidth = CLASS_BRACKET_WIDTH
+) {
   if (!nrow(runs) || !length(centres)) {
     return(NULL)
   }
@@ -4847,7 +5658,7 @@ heatmap_class_frac <- function(
     stringsAsFactors = FALSE
   )
 
-  seg <- function(d, width = 0.3) {
+  seg <- function(d) {
     geom_segment(
       data = d,
       mapping = aes(
@@ -4858,7 +5669,7 @@ heatmap_class_frac <- function(
       ),
       inherit.aes = FALSE,
       colour = colour,
-      linewidth = width
+      linewidth = linewidth
     )
   }
   out <- list(
@@ -4900,6 +5711,7 @@ heatmap_class_frac <- function(
 #' @param panel_in Numeric. Physical width of the panel, in inches.
 #' @param scale Numeric. The plot's design scale.
 #' @param text Numeric. The reader's text-size bias.
+#' @param floor Numeric. Smallest size worth setting, before `scale`.
 #' @return Numeric ggplot2 text size.
 #' @export
 tree_header_size <- function(
@@ -4907,23 +5719,30 @@ tree_header_size <- function(
   axis_units,
   panel_in,
   scale = 1,
-  text = 1
+  text = 1,
+  floor = HEADER_SIZE_MIN
 ) {
   if (!is.finite(col_units) || !is.finite(axis_units) || axis_units <= 0) {
-    return(HEADER_SIZE_MIN * scale)
+    return(floor * scale)
   }
   col_mm <- 25.4 * panel_in * col_units / axis_units
-  .fitted_type(HEADER_SIZE_MAX * scale * text, col_mm * HEADER_FILL, scale)
+  room <- col_mm * HEADER_FILL
+  # Any floor but the screen's is a page's.
+  if (floor != HEADER_SIZE_MIN && room >= HEADER_KEEP * floor * scale) {
+    room <- max(room, floor * scale)
+  }
+  .fitted_type(HEADER_SIZE_MAX * scale * text, room, scale, floor)
 }
 
 #' Whether an annotation header is worth drawing at the size it fits at.
 #'
 #' @param size Numeric. A `tree_header_size()` result.
 #' @param scale Numeric. The plot's design scale.
+#' @param floor Numeric. Smallest size worth setting, before `scale`.
 #' @return TRUE when the header is drawn.
 #' @export
-tree_header_drawn <- function(size, scale = 1) {
-  .header_drawn(size, scale)
+tree_header_drawn <- function(size, scale = 1, floor = HEADER_SIZE_MIN) {
+  .header_drawn(size, scale, floor)
 }
 
 # Panels whose columns cannot carry a legible gene name lose the names.
@@ -4946,9 +5765,10 @@ tree_header_drawn <- function(size, scale = 1) {
     axis_units,
     axis_in,
     scale,
-    .header_text_of(opts)
+    .header_text_of(opts),
+    .header_floor(opts)
   )
-  drawn <- tree_header_drawn(size, scale)
+  drawn <- tree_header_drawn(size, scale, .header_floor(opts))
   lapply(opts$heatmaps %||% list(), function(h) {
     h$show_gene_names <- !isFALSE(h$show_gene_names) && drawn
     h
@@ -5276,7 +6096,7 @@ tree_header_drawn <- function(size, scale = 1) {
   if (.is_circular(opts) || !isTRUE(opts$axis_show)) {
     return(0)
   }
-  breaks <- tree_axis_breaks(max_x)
+  breaks <- .axis_breaks(opts, max_x)
   if (!length(breaks)) {
     return(0)
   }
@@ -5284,7 +6104,7 @@ tree_header_drawn <- function(size, scale = 1) {
     breaks[[length(breaks)]],
     tree_branch_digits(breaks[breaks > 0])
   )
-  0.5 * nchar(label) * TIP_CHAR_EM * AXIS_LABEL_SIZE * .type_of(opts) / 25.4
+  0.5 * nchar(label) * TIP_CHAR_EM * .furniture_size(opts, AXIS_LABEL_SIZE) / 25.4
 }
 
 # Solves x-axis plot range ensuring tip labels and heatmaps fit without clipping
@@ -5429,6 +6249,11 @@ LEGEND_LABEL_WRAP <- 22L
     function(s) {
       if (is.na(s)) {
         return(MISSING_LABEL)
+      }
+      # A short, tidy label wraps to itself. The fits ask for every label many
+      # times over, and strwrap() is most of what that costs.
+      if (nchar(s) < LEGEND_LABEL_WRAP - 1L && !grepl("^ | $|  |[\t\n]", s)) {
+        return(s)
       }
       paste(strwrap(s, width = LEGEND_LABEL_WRAP), collapse = "\n")
     },
@@ -5731,9 +6556,10 @@ tree_tiplab_layer <- function(opts, md, layer = NULL, offset = 0) {
     # At the tree's own stroke, lightened. ggtree's default is a constant, so
     # the one part of the drawing that is not fitted to the tip count was the
     # part there is most of.
-    linesize = (opts$branch_width %||% tree_branch_width(nrow(md))) *
-      LEADER_WIDTH_FRAC *
-      .scale_of(opts),
+    linesize = .stroke(
+      opts,
+      (opts$branch_width %||% tree_branch_width(nrow(md))) * LEADER_WIDTH_FRAC
+    ),
     geom = "text"
   )
 
@@ -5941,8 +6767,7 @@ tree_branch_break_layers <- function(opts, tree_data, span_x, span_in, geom = NU
   ny <- k / mm_y
   rise_mm <- .break_rise_mm(opts)
 
-  branch_lw <- (opts$branch_width %||% tree_branch_width(sum(tree_data$isTip))) *
-    scale
+  branch_lw <- .branch_stroke(opts, sum(tree_data$isTip))
   end_x <- c(x - half_gap * ux, x + half_gap * ux)
   end_y <- c(y - half_gap * uy, y + half_gap * uy)
   stroke_x <- rep(rise_mm * nx + half_gap * BREAK_LEAN * ux, length.out = length(x))
@@ -6004,6 +6829,10 @@ tree_tippoint_layer <- function(opts, color_layer = NULL, shape_layer = NULL) {
     alpha = opts$tippoint_alpha,
     size = opts$tippoint_size
   )
+  # An open shape is drawn with a line.
+  if (!is.null(opts$print)) {
+    params$stroke <- viz_fit$stroke(0.5, opts$print, POINT_STROKE_PT)
+  }
   if (length(aes_list)) {
     params$mapping <- do.call(aes, aes_list)
   }
@@ -6062,6 +6891,10 @@ CLADE_BAR_EXTEND <- 0.5
 # — it is the ceiling past which a long caption is set smaller, and then elided,
 # instead of the figure growing wider without end.
 CLADE_LABEL_CAP <- 0.3
+
+# Ems of a caption a printed page always keeps, about ten characters. What is
+# longer gives way to the annotation columns (`.print_width()`).
+CLADE_KEEP_EM <- 5
 
 # Safety factor on the caption column, for the same reason X_EXPANSION is one
 # on the tip-label reserve: the right of the axis carries no ggplot2 expansion
@@ -6157,8 +6990,13 @@ CLADE_PALETTE <- c(
 # Against the figure's own width, not `tree_budget_in()`. That one is the
 # *radius* on a circular tree, and a caption set along the outside of the disc
 # is on the page rather than on the radius — capping it against a radius left
-# every circular caption at the legibility floor.
+# every circular caption at the legibility floor. On a print target the figure
+# is the page: the budget there is only what the annotations leave the tree, and
+# a share of that cut a four-letter caption to its first letter.
 .clade_cap_in <- function(opts) {
+  if (!is.null(opts$print)) {
+    return(opts$clade_cap_in %||% (CLADE_LABEL_CAP * .depth_max_in(opts)))
+  }
   budget <- tree_budget_in(opts)
   if (.is_circular(opts)) {
     budget <- budget / TREE_RADIAL_FRAC
@@ -6175,7 +7013,7 @@ CLADE_PALETTE <- c(
 # widening the figure for a caption nobody could read at the end of it.
 .clade_max_em <- function(opts) {
   room_mm <- max(.clade_cap_in(opts) * 25.4 - .clade_gaps_mm(opts), 0)
-  floor_mm <- TIP_SIZE_FLOOR * .scale_of(opts)
+  floor_mm <- .tip_floor(opts)
   max(room_mm / (floor_mm * CLADE_TEXT_SLACK), 1)
 }
 
@@ -6212,7 +7050,7 @@ CLADE_PALETTE <- c(
   if (!ems) {
     return(want)
   }
-  floor_mm <- TIP_SIZE_FLOOR * .scale_of(opts)
+  floor_mm <- .tip_floor(opts)
   room_mm <- max(.clade_cap_in(opts) * 25.4 - .clade_gaps_mm(opts), 0)
   fits <- room_mm / (ems * CLADE_TEXT_SLACK)
   .clamp(want, floor_mm, max(fits, floor_mm))
@@ -6544,13 +7382,14 @@ tree_tile_layers <- function(
         axis_units,
         axis_in,
         .scale_of(opts),
-        .header_text_of(opts)
+        .header_text_of(opts),
+        .header_floor(opts)
       )
     }
     # A strip too narrow to carry its variable's name legibly carries none: the
     # colours still mean what the guide says they mean, and a smear of type
     # above them says nothing at all.
-    if (!tree_header_drawn(header_size, .scale_of(opts))) {
+    if (!tree_header_drawn(header_size, .scale_of(opts), .header_floor(opts))) {
       return(layers)
     }
     layers <- c(
@@ -6801,7 +7640,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   image_height_in <- if (tree_turned(opts)) {
     tree_turned_height_in(opts, md, panel_in)
   } else {
-    tree_image_height_in(opts, plot_height_in)
+    .radial_page_in(opts, md, tree_image_height_in(opts, plot_height_in))
   }
   # How tall any one guide may run before its keys wrap into another column.
   #
@@ -6832,7 +7671,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       guides$layers,
       md,
       legend_size,
-      opts$width_in %||% 5.5,
+      .legend_base_in(opts),
       guides$heatmaps,
       image_height_in,
       scale,
@@ -6841,8 +7680,12 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   )
   # The disc as it will really be drawn, now that the squeeze is known.
   circular <- .is_circular(opts)
+  # A page taller than it, for the keys, is blank above and below the disc.
+  margins_in <- tree_plot_margin_in(opts, panel_in)
   if (circular) {
-    image_height_in <- tree_image_height_in(opts, plot_height_in)
+    disc_in <- tree_image_height_in(opts, plot_height_in)
+    image_height_in <- .radial_page_in(opts, md, disc_in)
+    margins_in <- margins_in + c(1, 0, 1, 0) * (image_height_in - disc_in) / 2
   }
   # One solve for the whole guide box: what each guide may list, and where it
   # stacks. Read back by id as each scale is built, so a guide's key budget and
@@ -6913,7 +7756,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       # branches stay separate lines rather than filling in. Solved here, not
       # read off `opts`: there is no sidebar control for branch width, so
       # nothing in the view carries the fitted value onto it.
-      linewidth = (opts$branch_width %||% tree_branch_width(nrow(md))) * scale,
+      linewidth = .branch_stroke(opts, nrow(md)),
       layout = layout,
       ladderize = TRUE,
       xlim = inward_xlim
@@ -7019,25 +7862,30 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       fit$limit - suppressWarnings(min(tree_data$x, na.rm = TRUE)),
       axis_in,
       scale,
-      text
+      text,
+      .header_floor(opts)
     )
-    opts$row_mm <- .drawn_tip_pitch(
+    opts$header_frac <- heatmap_header_frac(
       opts,
       n_tip,
-      plot_height_in,
-      heatmap_header_frac(
+      tree_span,
+      fit$limit - suppressWarnings(min(tree_data$x, na.rm = TRUE)),
+      panel_in,
+      plot_height_in
+    )
+    # A page's rows were settled with its width (`tree_print_opts()`).
+    if (is.null(opts$print) || is.null(opts$row_mm)) {
+      opts$row_mm <- .drawn_tip_pitch(
         opts,
         n_tip,
-        tree_span,
-        fit$limit - suppressWarnings(min(tree_data$x, na.rm = TRUE)),
-        panel_in,
-        plot_height_in
-      ),
-      heatmap_class_frac(opts, n_tip, band_runs, band_type, plot_height_in),
-      band_runs,
-      band_type,
-      .header_stack_mm(opts, band_type)
-    )
+        plot_height_in,
+        opts$header_frac,
+        heatmap_class_frac(opts, n_tip, band_runs, band_type, plot_height_in),
+        band_runs,
+        band_type,
+        .header_stack_mm(opts, band_type)
+      )
+    }
     if (!tree_tiplab_drawn(opts, md)) {
       opts$tiplab_show <- FALSE
     }
@@ -7061,6 +7909,11 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   # data units into its width on the page — and so into a type size that fits
   # it.
   axis_units <- fit$limit - (tree_min_x - open_centre)
+
+  # The size a header is set at over a column `cell` units wide.
+  header_size_at <- function(cell) {
+    tree_header_size(cell, axis_units, axis_in, scale, text, .header_floor(opts))
+  }
 
   # Now the axis is solved, how much of a column's name fits on it is knowable.
   opts$heatmaps <- .resolve_header_visibility(
@@ -7165,7 +8018,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     if (isTRUE(opts$nodelabel_show)) {
       list(geom_nodelab(
         aes(label = .data[["node"]]),
-        size = NODE_LABEL_SIZE * .type_of(opts)
+        size = .furniture_size(opts, NODE_LABEL_SIZE)
       ))
     },
     tree_tile_layers(
@@ -7192,7 +8045,10 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   # and ggplot drops it with a "removed 1 row" warning — it was never drawn
   # there, so this only stops it being asked for.
   if (isTRUE(opts$rootedge_show) && !identical(opts$layout, "inward")) {
-    p <- p + geom_rootedge(rootedge = max_x * 0.05)
+    p <- p + geom_rootedge(
+      rootedge = max_x * 0.05,
+      linewidth = viz_fit$stroke(AXIS_LINE_WIDTH, opts$print)
+    )
   }
   if (isTRUE(opts$treescale_show) && !circular) {
     p <- p +
@@ -7201,7 +8057,8 @@ build_tree_ggtree <- function(tree, metadata, opts) {
         y = -1,
         width = tree_nice_width(max_x * 0.1),
         color = opts$line_color,
-        fontsize = AXIS_LABEL_SIZE * .type_of(opts)
+        linesize = viz_fit$stroke(AXIS_LINE_WIDTH, opts$print),
+        fontsize = .furniture_size(opts, AXIS_LABEL_SIZE)
       )
   }
   if (!circular) {
@@ -7318,7 +8175,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     theme(
       plot.margin = do.call(
         margin,
-        c(as.list(tree_plot_margin_in(opts, panel_in)), list(unit = "in"))
+        c(as.list(margins_in), list(unit = "in"))
       ),
       # One rule for both layouts. A circular tree used to put its guides
       # underneath, which took the room out of a panel that has to stay square
@@ -7425,8 +8282,22 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       colnames_offset_y = .heatmap_name_offset(opts, sum(tree_data$isTip)),
       # Fitted to the column, not fixed: thirty gene names at a fixed size
       # overprint each other into a smear.
-      font.size = tree_header_size(cell, axis_units, axis_in, scale, text)
+      font.size = header_size_at(cell)
     )
+
+    if (!is.null(opts$print)) {
+      # The white gaps between the cells are lines too; gheatmap() has no
+      # argument for their width.
+      tiles <- which(vapply(
+        p$layers,
+        function(l) inherits(l$geom, "GeomTile"),
+        logical(1)
+      ))
+      p$layers[[max(tiles)]]$aes_params$linewidth <- viz_fit$stroke(
+        CELL_BORDER_WIDTH,
+        opts$print
+      )
+    }
 
     # gheatmap installs a default fill scale of its own, so replacing it is the
     # intended move — but ggplot2 announces every replacement, and this one is
@@ -7508,10 +8379,14 @@ build_tree_ggtree <- function(tree, metadata, opts) {
     if (!isFALSE(pan$show_gene_names)) {
       header_mm_max <- max(
         header_mm_max,
-        HEADER_ROW_PACK *
-          suppressWarnings(max(nchar(names(frame)), 1L)) *
-          TIP_CHAR_EM *
-          tree_header_size(cell, axis_units, axis_in, scale, text)
+        if (is.null(opts$print)) {
+          HEADER_ROW_PACK *
+            suppressWarnings(max(nchar(names(frame)), 1L)) *
+            TIP_CHAR_EM *
+            header_size_at(cell)
+        } else {
+          0
+        }
       )
     }
 
@@ -7532,8 +8407,9 @@ build_tree_ggtree <- function(tree, metadata, opts) {
             axis_in,
             scale,
             # Never smaller than this panel's own gene names.
-            floor_size = tree_header_size(cell, axis_units, axis_in, scale, text),
-            text = text
+            floor_size = header_size_at(cell),
+            text = text,
+            floor = if (is.null(opts$print)) 0 else .header_floor(opts)
           )
         ))
       )
@@ -7550,7 +8426,7 @@ build_tree_ggtree <- function(tree, metadata, opts) {
           cell = cell,
           # Set vertically, so what has to fit across is the type height against
           # one column — the same constraint the column names answer to above.
-          size = tree_header_size(cell, axis_units, axis_in, scale, text)
+          size = header_size_at(cell)
         ))
       )
     }
@@ -7577,11 +8453,13 @@ build_tree_ggtree <- function(tree, metadata, opts) {
         # The tree's own stroke, so the two dendrograms on the figure are one
         # drawing — thinner only where this panel's columns are packed tighter
         # than the tips are.
-        min(
-          (opts$branch_width %||% tree_branch_width(sum(tree_data$isTip))),
-          tree_branch_width(ncol(frame))
-        ) *
-          scale
+        .stroke(
+          opts,
+          min(
+            opts$branch_width %||% tree_branch_width(sum(tree_data$isTip)),
+            tree_branch_width(ncol(frame))
+          )
+        )
       )) {
         p <- suppressMessages(p + layer)
       }
@@ -7598,7 +8476,8 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       min(vapply(class_layers, function(l) l$size, numeric(1))),
       sum(tree_data$isTip),
       class_runs,
-      .scale_of(opts)
+      .scale_of(opts),
+      opts$print
     )
   } else {
     NULL
@@ -7609,7 +8488,8 @@ build_tree_ggtree <- function(tree, metadata, opts) {
       l$centres,
       l$cell,
       band_size,
-      opts$line_color %||% "#000000"
+      opts$line_color %||% "#000000",
+      viz_fit$stroke(CLASS_BRACKET_WIDTH, opts$print)
     )) {
       p <- p + layer
     }
@@ -7624,6 +8504,23 @@ build_tree_ggtree <- function(tree, metadata, opts) {
   # are the very ones set on the scale below, asked for here first.
   if (length(element_specs$top) || length(element_specs$bottom)) {
     n_tip_drawn <- sum(tree_data$isTip)
+    if (!is.null(opts$print)) {
+      # Every name the labels have to clear, whichever column it stands over.
+      cells <- c(
+        if (length(opts$heatmaps)) .heat_span(opts),
+        if (.n_tiles(opts) > 0) .tile_span(opts)
+      )
+      header_mm_max <- .header_stack_mm(
+        opts,
+        header_size_at(max(cells) * .annotation_squeeze(opts) * tree_span)
+      )
+      # A label wider than the last panel would run off the page beside it.
+      element_specs$top <- lapply(element_specs$top, function(s) {
+        half_in <- 72 * viz_fit$text_width_in(s$label, s$size) / 25.4 / 2 * 1.1
+        s$x <- min(s$x, fit$limit - half_in * axis_units / axis_in)
+        s
+      })
+    }
     band_rows <- .bottom_band_rows(opts, n_tip_drawn, class_runs, band_size)
     # The pitch the tip labels were fitted to, so the label clears the stack it
     # is meant to clear. Taken at the nominal pitch it landed *inside* the gene
@@ -7658,7 +8555,11 @@ build_tree_ggtree <- function(tree, metadata, opts) {
         element_specs$top,
         .header_y(opts, n_tip_drawn) +
           header_mm_max / row_mm +
-          ELEMENT_LABEL_GAP_ROWS * nudge,
+          if (is.null(opts$print)) {
+            ELEMENT_LABEL_GAP_ROWS * nudge
+          } else {
+            .element_label_lift_mm(opts) / row_mm
+          },
         opts$line_color %||% "#000000"
       )) {
         p <- p + layer

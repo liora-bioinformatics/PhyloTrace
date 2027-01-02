@@ -4,6 +4,7 @@ box::use(
     expect_equal,
     expect_false,
     expect_gt,
+    expect_gte,
     expect_identical,
     expect_match,
     expect_setequal,
@@ -961,17 +962,27 @@ test_that("Auto-fit re-solves the geometry and leaves the rest alone", {
     set_mst_inputs(session)
     generate(1L)
     settle(session)
-    fit <- isolate(fitted$mst_node_label_fontsize)
+    fit <- isolate(fitted$mst_edge_length_scale)
 
-    session$setInputs(mst_node_label_fontsize = 30, mst_color_node = "#FF0000")
+    session$setInputs(
+      mst_edge_length_scale = 50,
+      mst_node_label_fontsize = 30,
+      mst_color_node = "#FF0000"
+    )
     settle(session)
-    expect_equal(isolate(fitted$mst_node_label_fontsize), 30)
+    expect_equal(isolate(fitted$mst_edge_length_scale), 50)
 
     session$setInputs(auto_fit = 1)
     settle(session)
     # Nothing about the tree or the canvas changed, so the geometry re-solves
     # to exactly what it was the first time.
-    expect_equal(isolate(fitted$mst_node_label_fontsize), fit)
+    expect_equal(isolate(fitted$mst_edge_length_scale), fit)
+    # What the reader asked the drawing to be is fitted to, not overruled.
+    expect_equal(isolate(fitted$mst_node_label_fontsize), 30)
+    session$setInputs(mst_length_mode = "uniform")
+    session$setInputs(auto_fit = 2)
+    settle(session)
+    expect_identical(isolate(fitted$mst_length_mode), "uniform")
     # A colour is a deliberate choice, left alone.
     expect_equal(isolate(input$mst_color_node), "#FF0000")
   })
@@ -1088,5 +1099,35 @@ test_that("a reopened network keeps its saved geometry on its redraw", {
     generate(2L)
     settle(session)
     expect_true(fitted$mst_show_label)
+  })
+})
+
+test_that("the print target draws the MST for the page, and gives the screen back", {
+  dir <- local_tempdir()
+  db <- fixture_db(dir)
+  generate <- reactiveVal(0L)
+  testServer(visualization_mst$server, args = args_for(db, generate), {
+    set_mst_inputs(session)
+    generate(1L)
+    settle(session)
+    screen <- frames()
+
+    session$setInputs(mst_print = TRUE, mst_print_width = 85, mst_print_line = 1)
+    settle(session)
+    expect_gte(frames()$edges$width[[1]] / frames()$page$unit, 1)
+    expect_false(is.null(print_state()))
+    # Every size follows from the framing, which only a rebuild can change.
+    expect_identical(shell_built()$page$print, print_mirror$target())
+    saved <- snapshot()
+
+    session$setInputs(mst_print = FALSE)
+    settle(session)
+    expect_equal(frames(), screen)
+    expect_true(is.null(print_state()))
+
+    # A reopened plot is on its page ahead of the browser's echo.
+    restore(saved)
+    settle(session)
+    expect_equal(mst_opts()$print$width_in * 25.4, 85)
   })
 })
