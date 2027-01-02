@@ -1342,6 +1342,31 @@ test_that("the region is one path at the fixed opacity", {
   expect_identical(count(bare, "ctx.fill()"), 0L)
 })
 
+test_that("a filled cluster's key is the colour its region comes out as", {
+  drawn <- function(...) {
+    fr <- mst_plot$mst_frames(
+      demo_graph(),
+      demo_meta(),
+      base_opts(show_clusters = TRUE, cluster_threshold = 5, ...)
+    )
+    keys <- Filter(function(i) identical(i$kind, "key"), fr$legend)
+    list(
+      region = grDevices::col2rgb(unname(fr$cluster_colors)),
+      key = grDevices::col2rgb(vapply(keys, function(k) k$color, ""))
+    )
+  }
+  over <- function(region, canvas) {
+    a <- impl$MST_CLUSTER_OPACITY
+    region * a + as.vector(grDevices::col2rgb(canvas)) * (1 - a)
+  }
+  dark <- drawn(background = "#102030", transparent = FALSE)
+  expect_gt(ncol(dark$key), 0L)
+  expect_true(all(abs(dark$key - over(dark$region, "#102030")) <= 1))
+  # A transparent canvas ignores the colour picked for it and counts as white.
+  clear <- drawn(background = "#102030", transparent = TRUE)
+  expect_true(all(abs(clear$key - over(clear$region, "#ffffff")) <= 1))
+})
+
 test_that("an outlined cluster is stroked in the edge colour, not filled", {
   opts <- base_opts(
     show_clusters = TRUE, cluster_threshold = 5, cluster_style = "outline",
@@ -1352,6 +1377,7 @@ test_that("an outlined cluster is stroked in the edge colour, not filled", {
   expect_true(all(fr$cluster_colors == "#123456"))
   keys <- Filter(function(i) identical(i$kind, "key"), fr$legend)
   expect_true(all(vapply(keys, function(k) k$shape, "") == "outline"))
+  expect_true(all(vapply(keys, function(k) k$color, "") == "#123456"))
   hook <- mst_plot$build_mst_visnetwork(
     demo_graph(), demo_meta(), opts, fr
   )$x$events$beforeDrawing

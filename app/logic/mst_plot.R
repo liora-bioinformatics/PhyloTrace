@@ -42,6 +42,7 @@
 #    branches crossed and 110 times a node sat on a foreign branch.
 
 box::use(
+  grDevices[colorRamp, rgb],
   htmltools[htmlEscape],
   htmlwidgets[JS, sizingPolicy],
   stats[median, quantile, setNames],
@@ -2634,7 +2635,7 @@ MST_LEGEND_LABEL_CHARS <- 36L
 #'   `shapes`, and `counts`, the isolates per level that rank the keys a
 #'   trimmed legend keeps).
 #' @param clusters Cluster table from `mst_clusters()`, or NULL.
-#' @param cluster_colors Named colours per cluster.
+#' @param cluster_colors Named colours per cluster, as they look on the canvas.
 #' @param threshold Cluster threshold, for the section header.
 #' @param scaled Logical. Node size encodes the isolate count.
 #' @param unclustered Isolates in no cluster, or NULL to leave it unsaid.
@@ -4154,6 +4155,7 @@ mst_page_height_in <- function(opts) {
   # -- cluster regions
   clusters <- NULL
   cluster_colors <- character(0)
+  key_colors <- character(0)
   blobs <- list()
   if (isTRUE(opts$show_clusters) && !is.null(found) && nrow(found$table)) {
     clusters <- found
@@ -4168,6 +4170,25 @@ mst_page_height_in <- function(opts) {
       tree_level_colors(
         clusters$table$cluster,
         opts$cluster_col_scale %||% "viridis"
+      )
+    }
+    # A filled region is translucent and its key is not, so the key takes the
+    # colour the region comes out as on the canvas. A transparent canvas has no
+    # colour of its own and counts as white, as it does for the label halos.
+    key_colors <- if (identical(opts$cluster_style, "outline")) {
+      cluster_colors
+    } else {
+      canvas <- if (isTRUE(opts$transparent)) {
+        "#ffffff"
+      } else {
+        opts$background %||% "#ffffff"
+      }
+      vapply(
+        cluster_colors,
+        function(col) {
+          rgb(colorRamp(c(canvas, col))(MST_CLUSTER_OPACITY), maxColorValue = 255)
+        },
+        character(1)
       )
     }
     blobs <- mst_cluster_blobs(
@@ -4363,7 +4384,7 @@ mst_page_height_in <- function(opts) {
       } else {
         clusters$table
       },
-      cluster_colors,
+      key_colors,
       opts$cluster_threshold,
       isTRUE(opts$scale_nodes) && max(counts) > 1L,
       # Isolates, not nodes: a node the threshold left out of every cluster may
