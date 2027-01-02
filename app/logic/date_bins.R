@@ -225,7 +225,8 @@ is_binned <- function(granularity) {
 #' be a fabricated answer.
 #'
 #' @param dates Vector of dates or date-like character strings.
-#' @param interval String; target bin width ("day", "week", "month", "year").
+#' @param interval String; target bin width ("day", "week", "month", "quarter",
+#'   "year"). Quarters are calendar quarters, starting in January.
 #' @return Date vector floored to interval bounds.
 #' @export
 floor_date_bin <- function(dates, interval = "day") {
@@ -236,6 +237,14 @@ floor_date_bin <- function(dates, interval = "day") {
     day = d,
     week = d - (as.numeric(format(d, "%u")) - 1),
     month = as.Date(format(d, "%Y-%m-01")),
+    quarter = {
+      m <- as.integer(format(d, "%m"))
+      as.Date(ifelse(
+        is.na(d),
+        NA_character_,
+        sprintf("%s-%02d-01", format(d, "%Y"), m - (m - 1L) %% 3L)
+      ))
+    },
     year = as.Date(format(d, "%Y-01-01")),
     stop("Unknown interval: ", interval, call. = FALSE)
   )

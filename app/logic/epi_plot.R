@@ -80,11 +80,26 @@ EPI_DATE_FIELD <- "sample_collection_date"
 #' @export
 EPI_X_TITLE <- "Date of collection"
 
+#' Titles of the count axes. Isolates, not cases: one patient can contribute
+#' several isolates, and an environmental isolate is no case at all.
+#' @export
+EPI_Y_TITLE <- "Isolates"
+
+#' @rdname EPI_Y_TITLE
+#' @export
+EPI_CUMULATIVE_TITLE <- "Cumulative isolates"
+
 # --- Date Binning Configuration ----------------------------------------------
 
 #' Supported time aggregation intervals ordered by fine-to-coarse granularity.
 #' @export
-EPI_INTERVALS <- c(Day = "day", Week = "week", Month = "month", Year = "year")
+EPI_INTERVALS <- c(
+  Day = "day",
+  Week = "week",
+  Month = "month",
+  Quarter = "quarter",
+  Year = "year"
+)
 
 #' Maximum target threshold for rendered bars before recommending coarser bins.
 #' @export
@@ -107,6 +122,7 @@ bin_width_days <- function(interval) {
     day = 1,
     week = 7,
     month = 30.4,
+    quarter = 91.3,
     year = 365.25,
     1
   )
@@ -142,6 +158,23 @@ exact_bin_widths <- function(dates, interval) {
   ceiling(span / bin_width_days(interval)) + 1
 }
 
+#' Intervals a Date Column Can Be Binned By
+#'
+#' Nothing finer than the column is recorded at: a bare year has no quarter, a
+#' year-month no week.
+#'
+#' @param dates Vector of collection dates.
+#' @return Named subset of `EPI_INTERVALS`, fine to coarse.
+#' @export
+epi_intervals <- function(dates) {
+  switch(
+    date_precision(dates),
+    year = EPI_INTERVALS["Year"],
+    month = EPI_INTERVALS[c("Month", "Quarter", "Year")],
+    EPI_INTERVALS
+  )
+}
+
 #' Determine Optimal Default Binning Interval
 #'
 #' Evaluates intervals from finest to coarsest to select the highest-resolution
@@ -152,20 +185,12 @@ exact_bin_widths <- function(dates, interval) {
 #' @return String representing selected interval name.
 #' @export
 epi_default_interval <- function(dates, max_bars = EPI_MAX_BARS) {
-  # Bare years (or months) cannot be split finer, however few bars that would make.
-  precision <- date_precision(dates)
-  if (identical(precision, "year")) {
-    return("year")
-  }
   d <- parse_dates(dates)
   d <- d[!is.na(d)]
   if (!length(d)) {
     return(EPI_INTERVAL_FALLBACK)
   }
-  intervals <- unname(EPI_INTERVALS)
-  if (identical(precision, "month")) {
-    intervals <- c("month", "year")
-  }
+  intervals <- unname(epi_intervals(dates))
   # Pick the finest interval that fits within max_bars limit
   for (iv in intervals) {
     if (isTRUE(.n_slots(d, iv) <= max_bars)) {
@@ -228,7 +253,7 @@ epi_strata_levels <- function(x) {
 #' @param meta Data frame of isolate metadata.
 #' @param date_field Column name holding collection dates.
 #' @param stratify_by Character vector of metadata columns for grouping.
-#' @param interval Time step unit for grouping ("day", "week", "month", "year").
+#' @param interval Time step unit for grouping ("day", "week", "month", "quarter", "year").
 #' @return Data frame with `date_bin`, `stratum`, and `count` columns.
 #' @export
 build_epi_data <- function(
@@ -1285,7 +1310,7 @@ epi_layout <- function(binned, opts = list()) {
   n_y <- as.integer(floor(data_h / (viz_fit$line_height_in(axis_pt) * 1.8)))
   n_y <- max(if (is.null(print)) 2L else 1L, min(6L, n_y))
 
-  y_title <- if (identical(mode, "cumulative")) "Cumulative cases" else "Number of cases"
+  y_title <- if (identical(mode, "cumulative")) EPI_CUMULATIVE_TITLE else EPI_Y_TITLE
   title_room <- function(label, length_in) {
     72 * length_in / max(viz_fit$string_em(label), 1)
   }
@@ -1294,7 +1319,7 @@ epi_layout <- function(binned, opts = list()) {
   y_title_pt <- viz_fit$fit_type(title_want, title_room(y_title, panel_h), floor_pt)
   sec_title_pt <- viz_fit$fit_type(
     title_want,
-    title_room("Cumulative cases", panel_h),
+    title_room(EPI_CUMULATIVE_TITLE, panel_h),
     floor_pt
   )
   x_title_drawn <- x_title_on && viz_fit$type_drawn(x_title_pt, floor_pt)
@@ -1573,6 +1598,7 @@ epi_layout <- function(binned, opts = list()) {
     day = "%d %b %Y",
     week = "%d %b %Y",
     month = "%b %Y",
+    quarter = "%b %Y",
     year = "%Y",
     "%b %Y"
   )
@@ -1872,7 +1898,7 @@ build_epi_ggplot <- function(binned, opts = list()) {
   if (!is.null(cum_totals)) {
     y_scale_args$sec.axis <- sec_axis(
       ~ . * cum_scale,
-      name = if (is.null(lay$sec_title_pt)) NULL else "Cumulative cases"
+      name = if (is.null(lay$sec_title_pt)) NULL else EPI_CUMULATIVE_TITLE
     )
   }
 
@@ -1921,9 +1947,9 @@ build_epi_ggplot <- function(binned, opts = list()) {
       y = if (is.null(lay$y_title_pt)) {
         NULL
       } else if (identical(mode, "cumulative")) {
-        "Cumulative cases"
+        EPI_CUMULATIVE_TITLE
       } else {
-        "Number of cases"
+        EPI_Y_TITLE
       }
     ) +
     guides(

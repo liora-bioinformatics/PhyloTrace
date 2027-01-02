@@ -46,7 +46,6 @@ box::use(
   app /
     logic /
     date_bins[
-      available_granularities,
       bin_date_values,
       first_dated_field,
       timeline_fields
@@ -899,10 +898,7 @@ server <- function(
     })
 
     # Intervals the plotted date supports: a Year variable offers only "Year".
-    allowed_intervals <- shiny$reactive({
-      allowed <- available_granularities(date_values())
-      epi_plot$EPI_INTERVALS[epi_plot$EPI_INTERVALS %in% allowed]
-    })
+    allowed_intervals <- shiny$reactive(epi_plot$epi_intervals(date_values()))
 
     # The interval to bin by: the picked one if the plotted date supports it.
     # Switching to a Year variable reaches here before the rebuilt buttons do,
