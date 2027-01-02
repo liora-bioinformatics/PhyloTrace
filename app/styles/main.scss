@@ -6616,10 +6616,14 @@ html .shiny-bound-output[id^="app-typing-"] {
     max-height: none !important;
 }
 
+// Half the window, less the control and the menu's own search box and padding,
+// so the menu always fits either above or below its control. Any taller and
+// one in a centred dialog fits neither way and runs off the window (PB-146).
+//
 // The import wizard is exempt: its pickers set `size`, and their exact row
 // count is kept (see `.table-import-modal` below).
 .bootstrap-select .dropdown-menu .inner:not(.table-import-modal *) {
-    max-height: min(24rem, 60vh) !important;
+    max-height: min(24rem, 50vh - 6rem) !important;
     overflow-y: auto !important;
 }
 
