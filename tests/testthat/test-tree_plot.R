@@ -4946,3 +4946,18 @@ test_that("a long legend title is given the width it is set at", {
   }
   expect_gt(width("Ast Piperacillin Tazobactam,"), width("Ast Piperacillin"))
 })
+
+test_that("a mapping's scale runs backwards, and takes the colours picked for it", {
+  impl <- attr(tree_plot, "namespace")
+  scale <- function(values, palette = "viridis", ...) {
+    impl$tree_scale(values, palette, "fill", layer = list(...))
+  }
+  ends <- function(s) s$palette(c(0, 1))
+  for (p in c("viridis", "Blues")) {
+    expect_identical(ends(scale(1:9, p, reverse = TRUE)), rev(ends(scale(1:9, p))))
+  }
+  s <- scale(c("R", "S", "I", NA), "Set1", colors = list(R = "#D7191C"))
+  cols <- s$palette(4)
+  expect_identical(cols[["R"]], "#D7191C")
+  expect_identical(cols[[tree_plot$MISSING_LABEL]], tree_plot$MISSING_COLOR)
+})

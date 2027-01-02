@@ -630,6 +630,9 @@ assign_mapping_layer <- function(
     # parse it before it reaches a continuous scale. The one place a declared
     # type changes what is drawn.
     transform = if (profile$type %in% DATE_TYPES) "as_date",
+    # Whether the palette runs backwards. `colors`, the colour picked for each
+    # value, is added beside it only once some were picked.
+    reverse = FALSE,
     # Calendar interval a date is grouped by, NULL for none. A raw collection
     # date is near-unique per isolate, so it only becomes a usable grouping
     # once the user coarsens it.
@@ -641,25 +644,74 @@ assign_mapping_layer <- function(
   )
 }
 
-# What two layers must have in common to share a scale: the set of values they
-# colour, blanks aside. NA for a layer that cannot share one — a shape carries
-# no colour, and a continuum has no set of values to match.
-.share_key <- function(layer, values) {
+#' The values one layer colours, blanks aside.
+#'
+#' @param layer A layer record.
+#' @param values The variable's raw column values.
+#' @return Sorted character vector, or NULL for a layer without a set of values:
+#'   a shape carries no colour, and a continuum has a ramp.
+#' @export
+layer_levels <- function(layer, values) {
   if (
     !isTRUE(layer$aesthetic %in% COLOR_AESTHETICS) ||
       isTRUE(layer$continuous) ||
       is.null(values)
   ) {
-    return(NA_character_)
+    return(NULL)
   }
   if (identical(layer$transform, "as_date")) {
     values <- bin_date_values(values, layer$granularity)
   }
   if (is.numeric(values) || inherits(values, "Date")) {
-    return(NA_character_)
+    return(NULL)
   }
   v <- trimws(as.character(values))
-  v <- sort(unique(v[!is.na(v) & nzchar(v)]))
+  sort(unique(v[!is.na(v) & nzchar(v)]))
+}
+
+#' A palette's colours as one layer draws them: reversed, and with the colours
+#' picked for single values in their place.
+#'
+#' @param cols Named character vector, one colour per level.
+#' @param layer A layer record.
+#' @param reserved Labels of the missing-value level, which keeps its colour.
+#' @return `cols`, updated.
+#' @export
+styled_colors <- function(cols, layer, reserved = NULL) {
+  real <- !names(cols) %in% reserved
+  if (isTRUE(layer$reverse)) {
+    cols[real] <- rev(cols[real])
+  }
+  at <- match(trimws(names(cols)), names(layer$colors))
+  picked <- real & !is.na(at)
+  if (any(picked)) {
+    cols[picked] <- unlist(layer$colors[at[picked]], use.names = FALSE)
+  }
+  cols
+}
+
+# Everything that decides the colours a layer is drawn in, as one string to
+# compare by.
+.scale_key <- function(layer) {
+  picked <- unlist(layer$colors)
+  paste(
+    c(layer$palette %||% "", isTRUE(layer$reverse), rbind(names(picked), picked)),
+    collapse = "\x1d"
+  )
+}
+
+# One layer, drawn in the colours of another.
+.take_scale <- function(layer, from) {
+  layer$palette <- from$palette
+  layer$reverse <- isTRUE(from$reverse)
+  layer$colors <- from$colors
+  layer
+}
+
+# What two layers must have in common to share a scale: the set of values they
+# colour. NA for a layer that cannot share one.
+.share_key <- function(layer, values) {
+  v <- layer_levels(layer, values)
   if (length(v)) paste(v, collapse = "\x1f") else NA_character_
 }
 
@@ -686,19 +738,20 @@ layer_share_peers <- function(layers, id, values) {
     function(p) {
       isTRUE(layers[[i]]$share) &&
         isTRUE(layers[[p]]$share) &&
-        identical(layers[[p]]$palette, layers[[i]]$palette)
+        identical(.scale_key(layers[[p]]), .scale_key(layers[[i]]))
     },
     all
   )
   list(all = all, shared = as.integer(shared))
 }
 
-#' Carry one edited layer's sharing choice and palette over to its group.
+#' Carry one edited layer's sharing choice and colours over to its group.
 #'
-#' A palette picked for a layer that shares is picked for the whole group. A
-#' layer joining a group without a palette picked takes the group's, and one
-#' leaving it without a palette picked is given a free one, since two separate
-#' scales in the same colours is what the palette rule exists to prevent.
+#' Colours (the palette, its direction, those picked for single values) chosen
+#' for a layer that shares are chosen for the whole group. A layer joining a
+#' group without choosing any takes the group's, and one leaving it without
+#' choosing any is given a free palette, since two separate scales in the same
+#' colours is what the palette rule exists to prevent.
 #'
 #' @param before,layers List of layer records before and after the edit.
 #' @param id Id of the edited layer.
@@ -712,7 +765,7 @@ settle_layer_sharing <- function(before, layers, id, share, values) {
     return(layers)
   }
   was <- layer_share_peers(before, id, values)$shared
-  picked <- !identical(before[[i]]$palette, layers[[i]]$palette)
+  picked <- !identical(.scale_key(before[[i]]), .scale_key(layers[[i]]))
   peers <- layer_share_peers(layers, id, values)$all
   joining <- isTRUE(share) && !length(was)
   # Written only where the switch was moved: a layer whose only peer opted out
@@ -732,10 +785,10 @@ settle_layer_sharing <- function(before, layers, id, share, values) {
   }
   if (length(group)) {
     from <- if (joining && !picked) group[[1]] else i
-    palette <- layers[[from]]$palette
+    scale <- layers[[from]]
     for (p in c(i, group)) {
-      if (!identical(layers[[p]]$palette, palette)) {
-        layers[[p]]$palette <- palette
+      if (!identical(.scale_key(layers[[p]]), .scale_key(scale))) {
+        layers[[p]] <- .take_scale(layers[[p]], scale)
         # Chosen for this layer too, so it must outlast the group: left
         # automatic, it would be re-picked once the edited layer went.
         layers[[p]]$auto <- FALSE
@@ -744,6 +797,7 @@ settle_layer_sharing <- function(before, layers, id, share, values) {
   } else if (length(was) && !picked && !is.null(layers[[i]]$palette)) {
     taken <- vapply(layers[-i], function(l) l$palette %||% "", character(1))
     layers[[i]]$palette <- next_palette(layers[[i]]$family, taken)
+    layers[[i]]$colors <- NULL
   }
   layers
 }
@@ -764,13 +818,9 @@ with_legend_keys <- function(layers, values) {
   keys <- .share_keys(layers, values)
   share <- !is.na(keys) &
     vapply(layers, function(l) isTRUE(l$share), logical(1))
-  # The palette is part of the key: layers that match but were coloured apart
+  # The colours are part of the key: layers that match but were coloured apart
   # cannot be read off one legend.
-  keys <- paste(
-    keys,
-    vapply(layers, function(l) l$palette %||% "", character(1)),
-    sep = "\x1e"
-  )
+  keys <- paste(keys, vapply(layers, .scale_key, character(1)), sep = "\x1e")
   for (i in which(share)) {
     if (sum(share & keys == keys[[i]]) > 1L) {
       layers[[i]]$legend_key <- paste0("G", match(keys[[i]], keys))
@@ -798,7 +848,12 @@ set_layer_granularity <- function(layer, granularity, values) {
     return(layer)
   }
   binned <- is_binned(granularity)
+  was <- layer$granularity
   layer$granularity <- if (binned) as.character(granularity)
+  # Colours are picked for the intervals' names, which another grouping changes.
+  if (!identical(was, layer$granularity)) {
+    layer$colors <- NULL
+  }
   layer$continuous <- !binned
   layer$n_levels <- as.integer(binned_levels(values, layer$granularity))
   if (!is.null(layer$palette)) {
@@ -873,6 +928,11 @@ rebalance_layers <- function(layers, profiles, medium = "tree", values = NULL,
     # rather than frozen wherever it was moved to.
     fresh <- .layer(prof, aesthetic, settled, l$id, granularity = l$granularity)
     fresh$share <- l$share %||% fresh$share
+    # The palette is the engine's to re-pick; the rest only the user sets.
+    if (!is.null(fresh$palette)) {
+      fresh$reverse <- isTRUE(l$reverse)
+      fresh$colors <- l$colors
+    }
     if (isTRUE(fresh$share)) {
       key <- .share_key(fresh, values[[l$field]])
       same <- Filter(
@@ -884,7 +944,7 @@ rebalance_layers <- function(layers, profiles, medium = "tree", values = NULL,
         settled
       )
       if (length(same)) {
-        fresh$palette <- same[[1]]$palette
+        fresh <- .take_scale(fresh, same[[1]])
       }
     }
     out[[i]] <- fresh
@@ -925,6 +985,13 @@ normalize_layer_records <- function(x, defaults) {
         v <- row[[f]]
         # A JSON null arrives as NULL or NA — keep the default for those.
         if (is.null(v) || (!is.list(v) && length(v) == 1L && is.na(v))) {
+          next
+        }
+        # A JSON object, such as the colour picked for each value: a data frame
+        # where several records hold one, with NA for another record's names.
+        if (is.list(v) && !is.null(names(v))) {
+          v <- Filter(function(x) !is.null(x) && !anyNA(x), as.list(v))
+          rec[[f]] <- if (length(v)) v
           next
         }
         rec[[f]] <- if (is.list(v) && length(v) == 1L) {

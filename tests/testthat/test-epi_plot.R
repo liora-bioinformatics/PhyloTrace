@@ -1677,3 +1677,23 @@ test_that("a column of bare years plots by year and spans whole years", {
   monthly <- epi_plot$build_epi_data(meta, "year", character(), "month")
   expect_identical(attr(monthly, "dropped"), 3L)
 })
+
+test_that("bars take the colours picked for the mapped variable's values", {
+  binned <- data.frame(
+    date_bin = as.Date(rep("2023-01-02", 3)),
+    stratum = c("R", "S", epi_plot$EPI_UNKNOWN_LABEL),
+    count = 1L,
+    stringsAsFactors = FALSE
+  )
+  fills <- function(...) {
+    p <- epi_plot$build_epi_ggplot(
+      binned,
+      list(mode = "stacked", interval = "week", col_scale = "Set1", col_layer = list(...))
+    )
+    p$scales$get_scales("fill")$palette(3)
+  }
+  got <- fills(colors = list(R = "#D7191C"))
+  expect_identical(got[["R"]], "#D7191C")
+  expect_identical(got[-1], fills()[-1])
+  expect_identical(unname(fills(reverse = TRUE)), unname(fills()[c(2, 1, 3)]))
+})

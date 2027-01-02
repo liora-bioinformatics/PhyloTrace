@@ -121,8 +121,10 @@ box::use(
     ],
   app / logic / viz_layers[
     layer_cards,
+    layer_color_controls,
     layer_defaults,
     normalize_layers,
+    read_layer_colors,
     reorder_layers,
     share_switch
   ],
@@ -2544,7 +2546,7 @@ server <- function(
 
       shiny$showModal(shiny$modalDialog(
         title = paste("Mapping:", l$title),
-        size = "s",
+        size = "m",
         easyClose = TRUE,
         if (is_date_profile(prof)) {
           granularity_select(
@@ -2580,11 +2582,18 @@ server <- function(
           )
         },
         if (l$aesthetic %in% COLOR_AESTHETICS) {
-          scale_select(
+          layer_color_controls(
             ns,
-            "nj_layer_palette",
+            "nj_layer",
+            l,
+            layers,
+            viz_metadata(),
             categories = cats,
-            selected = l$palette
+            drawn = tree_plot$tree_level_colors(
+              levels(tree_plot$mapped_values(shown)),
+              l$palette
+            ),
+            reserved = tree_plot$MISSING_LABEL
           )
         },
         share_switch(ns, "nj_layer_share", layers, l$id, viz_metadata()),
@@ -2602,11 +2611,16 @@ server <- function(
         if (!identical(l$id, id)) {
           return(l)
         }
+        # The dialog had colour controls only for a layer that has a colour.
+        had_color <- l$aesthetic %in% COLOR_AESTHETICS
         l$aesthetic <- input$nj_layer_aesthetic %||% l$aesthetic
-        if (l$aesthetic %in% COLOR_AESTHETICS) {
-          l$palette <- input$nj_layer_palette %||% l$palette
-        } else {
+        if (!l$aesthetic %in% COLOR_AESTHETICS) {
           l$palette <- NULL
+          l$colors <- NULL
+        } else if (had_color) {
+          l <- read_layer_colors(input, "nj_layer", l, viz_metadata())
+        } else {
+          l$palette <- input$nj_layer_palette %||% l$palette
         }
         l <- set_layer_granularity(
           l,

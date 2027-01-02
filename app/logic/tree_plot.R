@@ -72,7 +72,7 @@ box::use(
   app / logic / date_bins[bin_date_values],
   app / logic / field_labels[field_labels_for],
   app / logic / logging[or_log],
-  app / logic / mapping_engine[crowded_tips],
+  app / logic / mapping_engine[crowded_tips, styled_colors],
   app / logic / viz_fit,
   app / logic / viz_legend,
 )
@@ -1938,7 +1938,8 @@ tree_guide_inputs <- function(opts) {
     max_rows = max_rows,
     max_keys = .plan_keys(plan, id),
     order = .plan_order(plan, id),
-    ncol = .plan_ncol(plan, id)
+    ncol = .plan_ncol(plan, id),
+    layer = layer
   )
   if (!identical(layer$field, drawn_by)) {
     out$guide <- "none"
@@ -6352,9 +6353,11 @@ tree_scale <- function(
   max_rows = LEGEND_MAX_ROWS,
   max_keys = tree_legend_max_keys(max_rows),
   order = 99L,
-  ncol = NULL
+  ncol = NULL,
+  layer = NULL
 ) {
   numeric <- is.numeric(values) || inherits(values, "Date")
+  reverse <- isTRUE(layer$reverse)
   viridis_pal <- is.null(palette) || palette %in% .viridis_scales
   opt <- if (is.null(palette) || !viridis_pal) "viridis" else palette
 
@@ -6370,7 +6373,11 @@ tree_scale <- function(
     bar <- guide_colourbar(order = order)
     return(
       if (viridis_pal) {
-        ramp <- viridis(GRADIENT_STEPS, option = opt)
+        ramp <- viridis(
+          GRADIENT_STEPS,
+          option = opt,
+          direction = if (reverse) -1 else 1
+        )
         if (fill) {
           scale_fill_gradientn(
             colours = ramp,
@@ -6391,6 +6398,7 @@ tree_scale <- function(
       } else if (fill) {
         scale_fill_distiller(
           palette = palette,
+          direction = if (reverse) 1 else -1,
           transform = transform,
           name = name,
           guide = bar,
@@ -6399,6 +6407,7 @@ tree_scale <- function(
       } else {
         scale_color_distiller(
           palette = palette,
+          direction = if (reverse) 1 else -1,
           transform = transform,
           name = name,
           guide = bar,
@@ -6409,7 +6418,11 @@ tree_scale <- function(
   }
 
   values <- mapped_values(values)
-  cols <- tree_level_colors(levels(values), palette)
+  cols <- styled_colors(
+    tree_level_colors(levels(values), palette),
+    layer,
+    MISSING_LABEL
+  )
   keys <- tree_legend_breaks(names(cols), values, max_keys)
   guide <- guide_legend(
     ncol = ncol %||% tree_legend_ncol(length(keys$breaks), max_rows),

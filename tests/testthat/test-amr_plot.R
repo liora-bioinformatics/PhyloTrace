@@ -2216,3 +2216,18 @@ test_that("a screen of one drug class draws no class strip", {
   expect_null(ht@top_annotation)
   expect_length(.legend_titles(ht, "Resistance"), 0L)
 })
+
+test_that("a strip takes the colours picked for its values", {
+  strip <- environment(amr_plot$build_amr_heatmap)$.strip_spec
+  mat <- matrix(1, 3, 1, dimnames = list(c("a", "b", "c"), "g"))
+  layer <- list(
+    field = "x", label = "X", palette = "Set1",
+    values = c(a = "R", b = "S", c = ""), colors = list(R = "#D7191C")
+  )
+  plain <- strip(layer[names(layer) != "colors"], mat)$col
+  got <- strip(layer, mat)$col
+  expect_identical(got[["R"]], "#D7191C")
+  expect_identical(got[-1], plain[-1])
+  layer <- c(layer[names(layer) != "colors"], reverse = TRUE)
+  expect_identical(unname(strip(layer, mat)$col), unname(plain[c(2, 1, 3)]))
+})

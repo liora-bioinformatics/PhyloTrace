@@ -95,6 +95,7 @@ box::use(
       max_layers,
       rebalance_layers,
       set_layer_granularity,
+      styled_colors,
     ],
   app / logic / logging[or_log],
   app / logic / proj_data[ensure_proj_data],
@@ -115,10 +116,12 @@ box::use(
       drop_layer,
       find_layer,
       layer_cards,
+      layer_color_controls,
       layer_defaults,
       layer_has_field,
       layer_id_source,
       normalize_layers,
+      read_layer_colors,
     ],
 )
 
@@ -1532,7 +1535,12 @@ layer_palette <- function(layer, vals) {
     num <- convert(vals)
     if (any(!is.na(num))) {
       return(list(
-        pal = leaflet$colorNumeric(palette, domain = num, na.color = NA_COLOR),
+        pal = leaflet$colorNumeric(
+          palette,
+          domain = num,
+          na.color = NA_COLOR,
+          reverse = isTRUE(layer$reverse)
+        ),
         values = num,
         type = if (is_date) "Date" else "Numeric",
         convert = convert
@@ -1544,13 +1552,22 @@ layer_palette <- function(layer, vals) {
   # colours needs expanding up front -- see resolve_qualitative_palette() --
   # since colorFactor() only calls brewer.pal() (and warns) the first time the
   # palette function it returns is actually invoked to colour real values.
-  n <- length(unique(vals[!is.na(vals)]))
+  levels <- sort(unique(vals[!is.na(vals)]))
+  scale_of <- function(palette) {
+    leaflet$colorFactor(palette, domain = vals, na.color = NA_COLOR)
+  }
+  pal <- scale_of(
+    viz_helpers$resolve_qualitative_palette(palette, length(levels))
+  )
+  cols <- setNames(pal(levels), levels)
+  # A scale of one colour per level, in the level order leaflet sorts them in.
+  if (isTRUE(layer$reverse) || length(layer$colors)) {
+    cols <- styled_colors(cols, layer)
+    pal <- scale_of(unname(cols))
+  }
   list(
-    pal = leaflet$colorFactor(
-      viz_helpers$resolve_qualitative_palette(palette, n),
-      domain = vals,
-      na.color = NA_COLOR
-    ),
+    pal = pal,
+    colors = cols,
     values = vals,
     type = "Factor",
     convert = blank_to_na
@@ -4996,7 +5013,7 @@ server <- function(
 
       shiny$showModal(shiny$modalDialog(
         title = paste("Mapping:", l$title),
-        size = "s",
+        size = "m",
         easyClose = TRUE,
         if (is_date_profile(prof)) {
           viz_helpers$granularity_select(
@@ -5007,11 +5024,17 @@ server <- function(
             values = values
           )
         },
-        viz_helpers$scale_select(
+        layer_color_controls(
           ns,
-          "map_layer_palette",
+          "map_layer",
+          l,
+          map_layers(),
+          viz_metadata(),
           categories = cats,
-          selected = l$palette
+          drawn = layer_palette(
+            list(palette = l$palette),
+            as.character(shown)
+          )$colors
         ),
         footer = shiny$tagList(
           shiny$modalButton("Cancel"),
@@ -5028,7 +5051,7 @@ server <- function(
         if (!identical(l$id, id)) {
           return(l)
         }
-        l$palette <- input$map_layer_palette %||% l$palette
+        l <- read_layer_colors(input, "map_layer", l, viz_metadata())
         l <- set_layer_granularity(
           l,
           input$map_layer_granularity,

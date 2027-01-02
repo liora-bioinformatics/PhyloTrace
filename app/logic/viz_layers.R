@@ -10,17 +10,26 @@
 box::use(
   bslib[input_switch],
   rlang[`%||%`],
-  shiny[div, icon, tags],
+  shiny[conditionalPanel, div, icon, tagList, tags],
+  shinyWidgets[radioGroupButtons],
 )
 box::use(
   app / logic / date_bins[granularity_label],
   app / logic / field_labels[field_labels_for],
+  app / logic / field_profile[MAX_QUAL_LEVELS],
   app / logic / mapping_engine[
     aesthetic_labels,
+    layer_levels,
     layer_share_peers,
-    normalize_layer_records
+    normalize_layer_records,
+    styled_colors
   ],
-  app / logic / viz_helpers[layer_action_btn],
+  app / logic / viz_helpers[
+    HEX_COLOR_RE,
+    layer_action_btn,
+    scale_select,
+    viz_color
+  ],
 )
 
 #' Canonical shape of one mapping layer.
@@ -35,6 +44,9 @@ LAYER_DEFAULTS <- list(
   title = NA_character_,
   aesthetic = NA_character_,
   palette = "viridis",
+  reverse = FALSE,
+  # Colours picked for single values, a list of hex codes named by value.
+  colors = NULL,
   family = "Gradient",
   n_levels = 1L,
   continuous = FALSE,
@@ -88,6 +100,7 @@ normalize_layers <- function(x, defaults, medium) {
       l$aesthetic <- defaults$aesthetic
       l$auto <- TRUE
     }
+    l$colors <- .real_colors(l$colors)
     l
   })
   out <- Filter(function(l) !is.na(l$field %||% NA), out)
@@ -97,6 +110,17 @@ normalize_layers <- function(x, defaults, medium) {
     out[[i]]$id <- paste0("L", i)
   }
   out
+}
+
+# The entries of a picked-colours list that are colours, or NULL for none. A
+# saved plot can hold anything, and these reach style attributes and scripts.
+.real_colors <- function(x) {
+  ok <- vapply(
+    x,
+    function(v) is.character(v) && length(v) == 1L && grepl(HEX_COLOR_RE, v),
+    logical(1)
+  )
+  if (length(x) && any(ok)) as.list(x)[ok]
 }
 
 # The one-line summary under a layer's title: the channel it draws on, how many
@@ -109,7 +133,11 @@ normalize_layers <- function(x, defaults, medium) {
     if (!is.null(granularity_label(layer$granularity))) {
       paste("by", tolower(granularity_label(layer$granularity)))
     },
-    layer$palette,
+    if (length(layer$colors)) {
+      "picked colours"
+    } else {
+      c(layer$palette, if (isTRUE(layer$reverse)) "reversed")
+    },
     # A guide lists at most `legend_max` values and counts the rest — fewer,
     # where the figure is not tall enough for that many. Said here too, so a
     # short key list beside a long variable does not read as a fault.
@@ -197,17 +225,172 @@ layer_cards <- function(
 #' @return A Shiny tag, or NULL.
 #' @export
 share_switch <- function(ns, id, layers, layer_id, values) {
-  peers <- layer_share_peers(layers, layer_id, values)
-  if (!length(peers$all)) {
+  names <- .share_titles(layers, layer_id, values)
+  if (!length(names)) {
     return(NULL)
   }
-  named <- if (length(peers$shared)) peers$shared else peers$all
-  names <- vapply(layers[named], function(l) l$title, character(1))
   input_switch(
     ns(id),
     paste("Same colours as", paste(names, collapse = ", ")),
-    length(peers$shared) > 0L
+    length(layer_share_peers(layers, layer_id, values)$shared) > 0L
   )
+}
+
+# The variables one layer shares its colours with, or could.
+.share_titles <- function(layers, layer_id, values) {
+  peers <- layer_share_peers(layers, layer_id, values)
+  named <- if (length(peers$shared)) peers$shared else peers$all
+  vapply(layers[named], function(l) l$title, character(1))
+}
+
+#' The edit dialog's colour controls: a palette and its direction, or a colour
+#' for each value.
+#'
+#' Single colours are offered for a variable with at most `MAX_QUAL_LEVELS`
+#' values, and belong to the scale: every layer sharing it is recoloured.
+#'
+#' @param ns Function. Module namespace function (`session$ns`).
+#' @param prefix Character. Start of every input id, e.g. "nj_layer". The
+#'   dialog's date grouping and sharing switch, where it has them, are expected
+#'   at `<prefix>_granularity` and `<prefix>_share`.
+#' @param layer The layer being edited.
+#' @param layers List of all layer records.
+#' @param metadata Metadata frame.
+#' @param categories Palette families to offer.
+#' @param drawn Named colours the engine gives the variable's levels before the
+#'   layer's own direction and picks. Not evaluated for a continuum.
+#' @param reserved Label of the engine's missing-value level.
+#' @return A Shiny tag list. Read back with `read_layer_colors()`.
+#' @export
+layer_color_controls <- function(ns, prefix, layer, layers, metadata, categories,
+                                 drawn, reserved = NULL) {
+  id <- function(x) paste0(prefix, "_", x)
+  note <- function(...) div(class = "small text-muted mb-2", ...)
+  palette <- tagList(
+    scale_select(
+      ns,
+      id("palette"),
+      categories = categories,
+      selected = layer$palette
+    ),
+    input_switch(
+      ns(id("reverse")),
+      "Reverse colour direction",
+      isTRUE(layer$reverse)
+    )
+  )
+  levels <- layer_levels(layer, metadata[[layer$field]])
+  if (!length(levels)) {
+    return(palette)
+  }
+  if (length(levels) > MAX_QUAL_LEVELS) {
+    return(tagList(
+      palette,
+      note(sprintf(
+        "Single colours can be picked for up to %d values. This variable has %d.",
+        MAX_QUAL_LEVELS,
+        length(levels)
+      ))
+    ))
+  }
+
+  # In the legend's order. Each input is numbered by its place in `levels`,
+  # which is how read_layer_colors() finds it again.
+  cols <- styled_colors(drawn, layer, reserved)
+  cols <- cols[!names(cols) %in% reserved]
+  at <- match(trimws(names(cols)), levels)
+  swatches <- div(
+    class = "viz-color-grid mb-3",
+    lapply(which(!is.na(at) & !duplicated(at)), function(i) {
+      viz_color(
+        ns,
+        id(paste0("color_", at[[i]])),
+        levels[[at[[i]]]],
+        # A generated palette carries an alpha byte the picker has no use for.
+        substr(cols[[i]], 1L, 7L)
+      )
+    })
+  )
+  if (!is.null(layer$granularity)) {
+    # The swatches are the intervals of the grouping the dialog opened with.
+    same <- sprintf("input.%s == '%s'", id("granularity"), layer$granularity)
+    swatches <- tagList(
+      conditionalPanel(same, swatches, ns = ns),
+      conditionalPanel(
+        sprintf("!(%s)", same),
+        note("Apply the new grouping first, then pick its colours."),
+        ns = ns
+      )
+    )
+  }
+  shared <- .share_titles(layers, layer$id, metadata)
+  tagList(
+    radioGroupButtons(
+      ns(id("color_mode")),
+      "Colours",
+      choiceNames = c("Colour scale", "Pick each"),
+      choiceValues = c("scale", "each"),
+      selected = if (length(layer$colors)) "each" else "scale",
+      justified = TRUE,
+      size = "sm",
+      width = "100%"
+    ),
+    conditionalPanel(
+      sprintf("input.%s == 'scale'", id("color_mode")),
+      palette,
+      ns = ns
+    ),
+    conditionalPanel(
+      sprintf("input.%s == 'each'", id("color_mode")),
+      swatches,
+      if (length(shared)) {
+        conditionalPanel(
+          sprintf("input.%s", id("share")),
+          note(paste0(
+            "Recolours ",
+            paste(c(layer$title, shared), collapse = ", "),
+            "."
+          )),
+          ns = ns
+        )
+      },
+      ns = ns
+    )
+  )
+}
+
+#' Read `layer_color_controls()` back onto the layer they were drawn for.
+#'
+#' Call before the dialog's new date grouping is set on the layer.
+#'
+#' @param input Shiny input object.
+#' @param prefix,metadata As passed to `layer_color_controls()`.
+#' @param layer The layer as it was when the dialog opened.
+#' @return The layer, updated.
+#' @export
+read_layer_colors <- function(input, prefix, layer, metadata) {
+  read <- function(x) input[[paste0(prefix, "_", x)]]
+  was <- layer$colors
+  layer$palette <- read("palette") %||% layer$palette
+  layer$reverse <- isTRUE(read("reverse") %||% layer$reverse)
+  layer$colors <- NULL
+  # Read only where this dialog offered them: an input outlives the dialog that
+  # last drew it.
+  levels <- layer_levels(layer, metadata[[layer$field]])
+  mode <- read("color_mode") %||% if (length(was)) "each" else "scale"
+  if (
+    !length(levels) ||
+      length(levels) > MAX_QUAL_LEVELS ||
+      !identical(mode, "each")
+  ) {
+    return(layer)
+  }
+  picked <- lapply(seq_along(levels), function(i) {
+    read(paste0("color_", i)) %||% was[[levels[[i]]]]
+  })
+  names(picked) <- levels
+  layer$colors <- .real_colors(picked)
+  layer
 }
 
 #' Whether a layer set already holds this variable.

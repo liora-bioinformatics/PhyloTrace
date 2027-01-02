@@ -2252,3 +2252,55 @@ test_that("turning the tree swaps the page's sides, and only for a linear one", 
     }
   )
 })
+
+test_that("colours picked in the edit dialog reach the tree and a saved plot", {
+  meta <- data.frame(
+    isolate = sprintf("ISO-%02d", 1:80),
+    drug_a = rep(c("R", "S", "I", ""), 20),
+    drug_b = rep(c("S", "I", "R", "R"), 20),
+    stringsAsFactors = FALSE
+  )
+  testServer(
+    visualization_tree$server,
+    args = list(
+      viz_metadata = reactive(meta),
+      field_profiles = reactive(field_profiles(meta)),
+      plot_type = reactiveVal("Tree")
+    ),
+    {
+      set_tree_inputs(session)
+      session$setInputs(nj_layer_add_confirm = c("drug_a", "drug_b"))
+      session$flushReact()
+      l <- nj_layers()[[1]]
+      session$setInputs(
+        nj_layer_edit = l$id,
+        nj_layer_aesthetic = l$aesthetic,
+        nj_layer_palette = l$palette,
+        nj_layer_share = TRUE,
+        nj_layer_color_mode = "each",
+        nj_layer_color_1 = "#FDAE61",
+        nj_layer_color_2 = "#D7191C",
+        nj_layer_color_3 = "#2C7BB6"
+      )
+      session$setInputs(nj_layer_apply = 1)
+      session$flushReact()
+      want <- list(I = "#FDAE61", R = "#D7191C", S = "#2C7BB6")
+      expect_identical(nj_layers()[[1]]$colors, want)
+      expect_identical(nj_layers()[[2]]$colors, want)
+      keys <- vapply(tree_opts()$layers, function(x) x$legend_key, "")
+      expect_length(unique(keys), 1L)
+
+      saved <- jsonlite::parse_json(
+        jsonlite::toJSON(
+          session$getReturned()$snapshot(),
+          auto_unbox = TRUE, null = "null", na = "null"
+        ),
+        simplifyVector = TRUE
+      )
+      nj_layers(list())
+      session$getReturned()$restore(saved)
+      session$flushReact()
+      expect_identical(nj_layers()[[2]]$colors, want)
+    }
+  )
+})

@@ -788,3 +788,59 @@ test_that("layers saved before sharing existed keep their own colours", {
   on <- mapping_engine$settle_layer_sharing(old, old, "L2", TRUE, md)
   expect_true(all(keyed(on, md)))
 })
+
+# --- Colours picked for single values, and the palette's direction -----------
+
+SIR <- list(I = "#FDAE61", R = "#D7191C", S = "#2C7BB6")
+
+test_that("a layer's own colours replace the palette's, never the missing level's", {
+  cols <- c(I = "#111111", R = "#222222", S = "#333333", "Not recorded" = "#9E9E9E")
+  style <- function(...) mapping_engine$styled_colors(cols, list(...), "Not recorded")
+  expect_identical(style(), cols)
+  expect_identical(
+    style(reverse = TRUE),
+    c(I = "#333333", R = "#222222", S = "#111111", "Not recorded" = "#9E9E9E")
+  )
+  # A level nobody picked a colour for keeps the palette's.
+  expect_identical(
+    style(colors = list(R = "#D7191C", "Not recorded" = "#000000")),
+    c(I = "#111111", R = "#D7191C", S = "#333333", "Not recorded" = "#9E9E9E")
+  )
+})
+
+test_that("picked colours and direction belong to the shared scale", {
+  md <- ast_md()
+  prof <- field_profile$field_profiles(md)
+  before <- ast_layers(md)
+  edit <- function(layers, share = TRUE, ...) {
+    after <- layers
+    after[[2]][names(list(...))] <- list(...)
+    after[[2]]$auto <- FALSE
+    out <- mapping_engine$settle_layer_sharing(layers, after, "L2", share, md)
+    mapping_engine$rebalance_layers(out, prof, "amr", md)
+  }
+  picked <- edit(before, colors = SIR, reverse = TRUE)
+  for (i in c(1, 2, 4)) {
+    expect_identical(picked[[i]]$colors, SIR)
+    expect_true(picked[[i]]$reverse)
+  }
+  expect_null(picked[[3]]$colors)
+  expect_identical(keyed(picked, md), c(TRUE, TRUE, FALSE, TRUE))
+
+  # Recoloured on its own, it no longer reads off the others' legend.
+  own <- edit(picked, share = FALSE, colors = rev(stats::setNames(SIR, c("S", "R", "I"))))
+  expect_identical(keyed(own, md), c(TRUE, FALSE, FALSE, TRUE))
+  expect_identical(own[[1]]$colors, SIR)
+  # Back in the group without picking any, it takes the group's.
+  expect_identical(edit(own)[[2]]$colors, SIR)
+})
+
+test_that("picked colours go with the grouping they were picked for", {
+  d <- date_prof()
+  l <- mapping_engine$assign_mapping_layer(d$profile, medium = "amr", values = d$values)
+  l <- mapping_engine$set_layer_granularity(l, "year", d$values)
+  l$colors <- list("2020" = "#112233")
+  same <- mapping_engine$set_layer_granularity(l, "year", d$values)
+  expect_identical(same$colors, l$colors)
+  expect_null(mapping_engine$set_layer_granularity(l, "month", d$values)$colors)
+})
